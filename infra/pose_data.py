@@ -28,6 +28,21 @@ TRAIN_SEED_FIRST = 30000
 EVAL_SEED_FIRST = 32000
 _CLASS_INDEX = {name: index for index, name in enumerate(POSE_CLASSES)}
 _SHAPE_INDEX = {"bolt": 0, "nut": 1, "washer": 2}
+_FIXTURE_GEOMETRY = json.loads(
+    (Path(__file__).resolve().parents[1] / "perception" / "fixture_geometry.json").read_text()
+)
+_FIXTURE_KEYPOINTS = _FIXTURE_GEOMETRY["fixture_keypoints"]
+
+
+def keypoint_names(slots: list[str]) -> list[str]:
+    names = [point["name"] for point in _FIXTURE_KEYPOINTS]
+    for sku in slots:
+        names.append(f"part:{sku}:center")
+        if sku.startswith("bolt_"):
+            names.extend((f"part:{sku}:head", f"part:{sku}:tip"))
+        elif sku.startswith("nut_"):
+            names.append(f"part:{sku}:hex_corner")
+    return names
 
 
 def task_family(task_id: str) -> str:
@@ -199,6 +214,13 @@ def _camera_diagnostics(env: Any, data: Any) -> dict[str, Any]:
             "fovy_deg": fovy,
             "intrinsics": [fy, fy, width / 2.0, height / 2.0],
         }
+        if role in {"left", "right"}:
+            nominal_pos = env._camera_defaults[0][camera_id]
+            nominal_quat = env._camera_defaults[1][camera_id]
+            nominal_rot = np.empty(9, dtype=np.float64)
+            mujoco.mju_quat2Mat(nominal_rot, nominal_quat)
+            result[role]["nominal_position"] = nominal_pos.astype(float).tolist()
+            result[role]["nominal_rotation"] = nominal_rot.reshape(3, 3).astype(float).tolist()
     return result
 
 
@@ -212,6 +234,60 @@ def project_world(point: np.ndarray, camera: dict[str, Any]) -> tuple[float, flo
         return None
     fx, fy, cx, cy = camera["intrinsics"]
     return cx + fx * camera_point[0] / depth, cy - fy * camera_point[1] / depth, depth
+
+
+def _keypoint_world_points(env: Any, data: Any, slots: list[str]) -> tuple[list[str], list[list[float] | None]]:
+    names = keypoint_names(slots)
+    points: list[list[float] | None] = []
+    for item in _FIXTURE_KEYPOINTS:
+        xy = env.fixture_pose.to_world(item["xy"])
+        points.append([float(xy[0]), float(xy[1]), float(item["z"])])
+
+    sku_to_name = {
+        env._parts[name].part.part_id: name
+        for name in _present_names(env)
+    }
+    for sku in slots:
+        name = sku_to_name.get(sku)
+        if name is None:
+            points.append(None)
+            if sku.startswith("bolt_"):
+                points.extend((None, None))
+            elif sku.startswith("nut_"):
+                points.append(None)
+            continue
+        center, rotation = env.part_pose(name, data)
+        points.append(np.asarray(center, dtype=np.float64).tolist())
+        part = env._parts[name].part
+        if part.shape == "bolt":
+            bolt = env.bolt_points(name, data)
+            points.extend((np.asarray(bolt["head"], dtype=np.float64).tolist(),
+                           np.asarray(bolt["tip"], dtype=np.float64).tolist()))
+        elif part.shape == "nut":
+            corner = center + rotation @ np.array([part.across_flats / math.sqrt(3.0), 0.0, 0.0])
+            points.append(np.asarray(corner, dtype=np.float64).tolist())
+    if len(names) != len(points):
+        raise ValueError(f"keypoint schema has {len(names)} names but {len(points)} points")
+    return names, points
+
+
+def _keypoint_labels(env: Any, data: Any, slots: list[str]) -> dict[str, Any]:
+    names, world_points = _keypoint_world_points(env, data, slots)
+    camera_poses = _camera_diagnostics(env, data)
+    views = {}
+    for camera in CAMERA_ROLES:
+        xy, visible, depths = [], [], []
+        pose = camera_poses[camera]
+        for point in world_points:
+            projection = None if point is None else project_world(np.asarray(point), pose)
+            in_frame = (projection is not None and 0.0 <= projection[0] < IMAGE_WIDTH
+                        and 0.0 <= projection[1] < IMAGE_HEIGHT)
+            xy.append([float(projection[0]), float(projection[1])] if in_frame else [0.0, 0.0])
+            visible.append(int(in_frame))
+            depths.append(float(projection[2]) if in_frame else None)
+        views[camera] = {"xy": xy, "visible": visible, "depth_m": depths}
+    return {"names": names, "world_points": world_points, "views": views,
+            "visibility_rule": "positive camera depth and inside 640x360 frame"}
 
 
 def _overlay(frame: np.ndarray, labels: dict[str, Any], camera: dict[str, Any],
@@ -237,6 +313,22 @@ def _overlay(frame: np.ndarray, labels: dict[str, Any], camera: dict[str, Any],
     directory.mkdir(parents=True, exist_ok=True)
     image.save(directory / f"{name}.png", format="PNG")
     return count
+
+
+def _keypoint_overlay(frame: np.ndarray, keypoints: dict[str, Any], camera: str,
+                      directory: Path, name: str) -> None:
+    image = Image.fromarray(frame, mode="RGB")
+    draw = ImageDraw.Draw(image)
+    view = keypoints["views"][camera]
+    for index, (point, visible) in enumerate(zip(view["xy"], view["visible"])):
+        if not visible:
+            continue
+        x, y = point
+        color = (245, 40, 40) if index < len(_FIXTURE_KEYPOINTS) else (30, 220, 80)
+        draw.ellipse((x - 4, y - 4, x + 4, y + 4), fill=color, outline=(0, 0, 0), width=1)
+        draw.text((x + 4, y - 7), str(index), fill=color, stroke_width=1, stroke_fill=(0, 0, 0))
+    directory.mkdir(parents=True, exist_ok=True)
+    image.save(directory / f"{name}.png", format="PNG")
 
 
 def _hover_target(env: Any, rng: np.random.Generator) -> tuple[np.ndarray, float, dict[str, Any]]:
@@ -266,8 +358,16 @@ def _hover_target(env: Any, rng: np.random.Generator) -> tuple[np.ndarray, float
             "tolerance_mm": None,
         }
     target_meta["world_position"] = target.tolist()
-    clearance = float(rng.uniform(0.05, 0.30))
-    target[2] += clearance
+    clearance = float(rng.uniform(0.08, 0.35))
+    target_meta["target_pixel_fraction"] = [
+        float(rng.uniform(0.2, 0.8)), float(rng.uniform(0.2, 0.8)),
+    ]
+    target_meta["tool_yaw_rad"] = float(rng.uniform(-math.pi, math.pi))
+    tilt = math.radians(float(rng.uniform(0.0, 15.0)))
+    tilt_direction = float(rng.uniform(-math.pi, math.pi))
+    target_meta["tool_tilt_rad"] = [
+        tilt * math.cos(tilt_direction), tilt * math.sin(tilt_direction),
+    ]
     return target, clearance, target_meta
 
 
@@ -279,45 +379,165 @@ def _wrist_offset(env: Any, target: np.ndarray) -> list[float]:
     return (rotation.T @ (target - env.data.site_xpos[env.tip])).astype(float).tolist()
 
 
-def _solve_hover_ik(env: Any, target: np.ndarray, rng: np.random.Generator) -> tuple[np.ndarray, float]:
+def _rotation_error(target: np.ndarray, current: np.ndarray) -> np.ndarray:
+    relative = target @ current.T
+    cosine = float(np.clip((np.trace(relative) - 1.0) / 2.0, -1.0, 1.0))
+    angle = math.acos(cosine)
+    skew = np.array([relative[2, 1] - relative[1, 2],
+                     relative[0, 2] - relative[2, 0],
+                     relative[1, 0] - relative[0, 1]])
+    if angle < 1e-8:
+        return 0.5 * skew
+    sine = math.sin(angle)
+    if abs(sine) < 1e-7:
+        axis = np.linalg.eigh(0.5 * (relative + relative.T))[1][:, -1]
+        return axis * angle
+    return skew * (0.5 * angle / sine)
+
+
+def _solve_hover_ik_once(env: Any, target: np.ndarray, clearance: float,
+                         target_meta: dict[str, Any], rng: np.random.Generator,
+                         *, _placement_attempt: int = 0) -> tuple[np.ndarray, float]:
     import mujoco
     from rc_engine.embodiment import HOME_Q
 
     model, data = env.model, env.data
     joint_count = 6
-    qadr = [int(model.jnt_qposadr[model.joint(name).id])
-            for name in ("shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint",
-                         "wrist_1_joint", "wrist_2_joint", "wrist_3_joint")]
-    lo, hi = model.jnt_range[:joint_count].T
+    joint_ids = [model.joint(name).id for name in (
+        "shoulder_pan_joint", "shoulder_lift_joint", "elbow_joint",
+        "wrist_1_joint", "wrist_2_joint", "wrist_3_joint",
+    )]
+    qadr = [int(model.jnt_qposadr[joint_id]) for joint_id in joint_ids]
+    lo, hi = model.jnt_range[joint_ids].T
+    tool_body = model.body("tool0").id
+    camera_id = model.camera("wrist").id
+    data.qpos[qadr] = HOME_Q
+    mujoco.mj_forward(model, data)
+    home_rotation = data.xmat[tool_body].reshape(3, 3).copy()
+    local_camera_rotation = np.empty(9, dtype=np.float64)
+    mujoco.mju_quat2Mat(local_camera_rotation, model.cam_quat[camera_id])
+    local_camera_rotation = local_camera_rotation.reshape(3, 3)
+    tool_yaw = float(target_meta["tool_yaw_rad"])
+    tilt_x, tilt_y = target_meta["tool_tilt_rad"]
+    c, s = math.cos(tool_yaw), math.sin(tool_yaw)
+    yaw_rotation = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+    rx = np.array([[1.0, 0.0, 0.0], [0.0, math.cos(tilt_x), -math.sin(tilt_x)],
+                   [0.0, math.sin(tilt_x), math.cos(tilt_x)]])
+    ry = np.array([[math.cos(tilt_y), 0.0, math.sin(tilt_y)], [0.0, 1.0, 0.0],
+                   [-math.sin(tilt_y), 0.0, math.cos(tilt_y)]])
+    desired_rotation = yaw_rotation @ home_rotation @ rx @ ry
+    desired_camera_rotation = desired_rotation @ local_camera_rotation
+    fovy = float(model.cam_fovy[camera_id])
+    focal = IMAGE_HEIGHT / (2.0 * math.tan(math.radians(fovy) / 2.0))
+    target_u = target_meta["target_pixel_fraction"][0] * IMAGE_WIDTH
+    target_v = target_meta["target_pixel_fraction"][1] * IMAGE_HEIGHT
+    camera_ray = np.array([(target_u - IMAGE_WIDTH / 2.0) / focal,
+                           -(target_v - IMAGE_HEIGHT / 2.0) / focal, -1.0])
+    world_ray = desired_camera_rotation @ camera_ray
+    if world_ray[2] >= -1e-4:
+        raise RuntimeError("requested wrist view does not point toward the target")
+    camera_origin = target - world_ray * (clearance / -float(world_ray[2]))
+    desired_position = camera_origin - desired_rotation @ model.cam_pos[camera_id]
     best_q = np.asarray(HOME_Q, dtype=np.float64)
-    best_error = math.inf
-    for attempt in range(5):
+    best_position_error = math.inf
+    best_score = math.inf
+    jacp, jacr = (np.zeros((3, model.nv), dtype=np.float64) for _ in range(2))
+    for attempt in range(12):
         q = np.asarray(HOME_Q, dtype=np.float64).copy()
         if attempt:
-            q += rng.uniform(-0.35, 0.35, joint_count)
+            q += rng.uniform(-0.7, 0.7, joint_count)
         q = np.clip(q, lo + 0.02, hi - 0.02)
-        jacp = np.zeros((3, model.nv), dtype=np.float64)
-        for _ in range(100):
+        for _ in range(90):
             data.qpos[qadr] = q
             mujoco.mj_forward(model, data)
-            error = target - data.site_xpos[env.tip]
-            error_norm = float(np.linalg.norm(error))
-            if error_norm < best_error:
-                best_error, best_q = error_norm, q.copy()
-            if error_norm <= 0.012:
+            position_error = desired_position - data.xpos[tool_body]
+            rotation_error = _rotation_error(desired_rotation, data.xmat[tool_body].reshape(3, 3))
+            position_norm = float(np.linalg.norm(position_error))
+            rotation_norm = float(np.linalg.norm(rotation_error))
+            score = position_norm + 0.12 * rotation_norm
+            if score < best_score:
+                best_position_error, best_score, best_q = position_norm, score, q.copy()
+            if position_norm <= 0.004 and rotation_norm <= math.radians(2.0):
                 break
-            mujoco.mj_jacSite(model, data, jacp, None, env.tip)
-            jacobian = jacp[:, :joint_count]
-            damped = jacobian @ jacobian.T + 0.0025 * np.eye(3)
+            mujoco.mj_jacBody(model, data, jacp, jacr, tool_body)
+            jacobian = np.vstack((jacp[:, :joint_count], 0.12 * jacr[:, :joint_count]))
+            error = np.concatenate((position_error, 0.12 * rotation_error))
+            damped = jacobian @ jacobian.T + 0.001 * np.eye(6)
             delta = jacobian.T @ np.linalg.solve(damped, error)
             q = np.clip(q + np.clip(delta, -0.12, 0.12), lo + 0.02, hi - 0.02)
     data.qpos[qadr] = best_q
     data.ctrl[:joint_count] = best_q
     data.qvel[:joint_count] = 0.0
     mujoco.mj_forward(model, data)
-    if best_error > 0.045:
-        raise RuntimeError(f"engine-model IK missed hover target by {best_error:.3f} m")
-    return best_q, best_error
+    actual_rotation = data.xmat[tool_body].reshape(3, 3)
+    rotation_residual = float(np.linalg.norm(_rotation_error(desired_rotation, actual_rotation)))
+    camera_position = data.cam_xpos[camera_id]
+    camera_rotation = data.cam_xmat[camera_id].reshape(3, 3)
+    tool_approach = actual_rotation[:, 2]
+    tilt_deg = math.degrees(math.acos(float(np.clip(-tool_approach[2], -1.0, 1.0))))
+    camera_height = float(camera_position[2] - target[2])
+    camera_info = _camera_diagnostics(env, data)["wrist"]
+    projected = project_world(target, camera_info)
+    if best_position_error > 0.02 or rotation_residual > math.radians(5.0):
+        raise RuntimeError(f"engine-model pose IK missed hover target: {best_position_error:.3f} m, "
+                           f"{math.degrees(rotation_residual):.1f} deg")
+    if not 0.08 <= camera_height <= 0.35 or tilt_deg > 15.5:
+        raise RuntimeError(f"wrist hover pose outside height/tilt limits: {camera_height:.3f} m, "
+                           f"{tilt_deg:.1f} deg")
+    if projected is None or not (0.2 * IMAGE_WIDTH <= projected[0] <= 0.8 * IMAGE_WIDTH
+                                 and 0.2 * IMAGE_HEIGHT <= projected[1] <= 0.8 * IMAGE_HEIGHT):
+        if _placement_attempt < 5:
+            if projected is None:
+                corrected = rng.uniform(0.3, 0.7, size=2)
+            else:
+                requested = np.asarray(target_meta["target_pixel_fraction"], dtype=np.float64)
+                actual = np.asarray(projected[:2], dtype=np.float64) / np.array([IMAGE_WIDTH, IMAGE_HEIGHT])
+                corrected = np.clip(requested + requested - actual, 0.23, 0.77)
+                if np.allclose(corrected, requested):
+                    corrected = rng.uniform(0.3, 0.7, size=2)
+            target_meta["target_pixel_fraction"] = corrected.tolist()
+            return _solve_hover_ik_once(env, target, clearance, target_meta, rng,
+                                       _placement_attempt=_placement_attempt + 1)
+        actual_pixel = None if projected is None else projected[:2]
+        raise RuntimeError(
+            "hover target fell outside the central 60% of the wrist frame after placement retries: "
+            f"requested={target_meta['target_pixel_fraction']}, actual={actual_pixel}"
+        )
+    target_meta["actual_camera_height_m"] = camera_height
+    target_meta["actual_tool_tilt_deg"] = tilt_deg
+    target_meta["actual_target_pixel"] = [float(projected[0]), float(projected[1])]
+    return best_q, best_position_error
+
+
+def _solve_hover_ik(env: Any, target: np.ndarray, clearance: float,
+                    target_meta: dict[str, Any], rng: np.random.Generator) -> tuple[np.ndarray, float]:
+    last_error: RuntimeError | None = None
+    target = np.asarray(target, dtype=np.float64)
+    for target_attempt in range(3):
+        if target_attempt:
+            target, clearance, replacement = _hover_target(env, rng)
+            target_meta.clear()
+            target_meta.update(replacement)
+        for pose_attempt in range(4):
+            if pose_attempt:
+                clearance = float(rng.uniform(0.08, 0.35))
+                target_meta["target_pixel_fraction"] = [
+                    float(rng.uniform(0.2, 0.8)), float(rng.uniform(0.2, 0.8)),
+                ]
+                target_meta["tool_yaw_rad"] = float(rng.uniform(-math.pi, math.pi))
+                tilt = math.radians(float(rng.uniform(0.0, 15.0)))
+                tilt_direction = float(rng.uniform(-math.pi, math.pi))
+                target_meta["tool_tilt_rad"] = [
+                    tilt * math.cos(tilt_direction), tilt * math.sin(tilt_direction),
+                ]
+            try:
+                result = _solve_hover_ik_once(env, target, clearance, target_meta, rng)
+                target_meta["hover_clearance_m"] = clearance
+                target_meta["hover_retry_count"] = target_attempt * 4 + pose_attempt
+                return result
+            except RuntimeError as error:
+                last_error = error
+    raise RuntimeError(f"could not solve a reachable wrist hover pose after retries: {last_error}")
 
 
 def _record(env: Any, seed: int, group: str, data: Any, frames: dict[str, np.ndarray],
@@ -325,6 +545,7 @@ def _record(env: Any, seed: int, group: str, data: Any, frames: dict[str, np.nda
             clearance_m: float | None = None, target_offset: list[float] | None = None,
             target_meta: dict[str, Any] | None = None, room: str | None = None) -> dict[str, Any]:
     labels = _scene_labels(env, data, goal_scene=goal_scene, slots=slots)
+    labels["keypoints"] = _keypoint_labels(env, data, slots)
     labels["wrist_offset"] = target_offset or [0.0, 0.0, 0.0]
     labels["wrist_offset_valid"] = int(target_offset is not None)
     return {
@@ -383,7 +604,9 @@ def generate_experiment(root: Path, train_per_task: int = 120, eval_seeds: int =
     eval_scene_count = 0
     home_records = wrist_records = goal_records = 0
     ik_errors: list[float] = []
+    hover_checks: list[dict[str, Any]] = []
     overlay_written = False
+    keypoint_overlay_written = False
     train_seeds = list(range(TRAIN_SEED_FIRST, TRAIN_SEED_FIRST + train_per_task))
     eval_seed_list = list(range(EVAL_SEED_FIRST, EVAL_SEED_FIRST + eval_seeds))
     room_counts: Counter[str] = Counter()
@@ -421,6 +644,8 @@ def generate_experiment(root: Path, train_per_task: int = 120, eval_seeds: int =
                     current_home_labels = _scene_labels(env, env.data, goal_scene=False, slots=slots)
                     goal_data = env._goal_data
                     goal_labels = _scene_labels(env, goal_data, goal_scene=True, slots=slots)
+                    current_home_labels["keypoints"] = _keypoint_labels(env, env.data, slots)
+                    goal_labels["keypoints"] = _keypoint_labels(env, goal_data, slots)
                     if not overlay_written and task_id == PUBLIC_IDS[0] and split == "train":
                         for camera in ("left", "right"):
                             camera_data = _camera_diagnostics(env, env.data)[camera]
@@ -444,8 +669,14 @@ def generate_experiment(root: Path, train_per_task: int = 120, eval_seeds: int =
                             home_records += 1
                         else:
                             target, clearance, target_meta = _hover_target(env, rng)
-                            _qpos, ik_error = _solve_hover_ik(env, target, rng)
+                            _qpos, ik_error = _solve_hover_ik(env, target, clearance, target_meta, rng)
+                            clearance = float(target_meta["hover_clearance_m"])
                             ik_errors.append(ik_error)
+                            hover_checks.append({
+                                "height_m": target_meta["actual_camera_height_m"],
+                                "tilt_deg": target_meta["actual_tool_tilt_deg"],
+                                "pixel": target_meta["actual_target_pixel"],
+                            })
                             target_offset = _wrist_offset(
                                 env, np.asarray(target_meta["world_position"], dtype=np.float64)
                             )
@@ -465,6 +696,17 @@ def generate_experiment(root: Path, train_per_task: int = 120, eval_seeds: int =
                         goal_record["labels"] = goal_labels
                         goal_record["slots"] = slots
                         train_writer.add(goal_record, goal_frames)
+                        if not keypoint_overlay_written and group == "current_wrist":
+                            for camera in CAMERA_ROLES:
+                                _keypoint_overlay(
+                                    frames[camera], record["labels"]["keypoints"], camera, overlay_dir,
+                                    f"keypoints-{task_id}-{seed}-wrist-{camera}",
+                                )
+                                _keypoint_overlay(
+                                    goal_frames[camera], goal_record["labels"]["keypoints"], camera,
+                                    overlay_dir, f"keypoints-{task_id}-{seed}-goal-{camera}",
+                                )
+                            keypoint_overlay_written = True
                         train_scene_count += 1
                     else:
                         home_record = _record(env, seed, "current_home", env.data, obs.images, slots,
@@ -475,8 +717,16 @@ def generate_experiment(root: Path, train_per_task: int = 120, eval_seeds: int =
                         hover_rng = np.random.default_rng(np.random.SeedSequence([seed, room_code, 3]))
                         target, clearance, target_meta = _hover_target(env, hover_rng)
                         _qpos, ik_error = _solve_hover_ik(
-                            env, target, np.random.default_rng(np.random.SeedSequence([seed, room_code, 9])))
+                            env, target, clearance, target_meta,
+                            np.random.default_rng(np.random.SeedSequence([seed, room_code, 9])),
+                        )
+                        clearance = float(target_meta["hover_clearance_m"])
                         ik_errors.append(ik_error)
+                        hover_checks.append({
+                            "height_m": target_meta["actual_camera_height_m"],
+                            "tilt_deg": target_meta["actual_tool_tilt_deg"],
+                            "pixel": target_meta["actual_target_pixel"],
+                        })
                         target_offset = _wrist_offset(
                             env, np.asarray(target_meta["world_position"], dtype=np.float64)
                         )
@@ -529,6 +779,8 @@ def generate_experiment(root: Path, train_per_task: int = 120, eval_seeds: int =
                                 "goal": eval_scene_count},
         },
         "slots": slots,
+        "keypoint_names": keypoint_names(slots),
+        "fixture_geometry": "perception/fixture_geometry.json",
         "pose_classes": list(POSE_CLASSES),
         "resolution": [IMAGE_WIDTH, IMAGE_HEIGHT],
         "jpeg_quality": 90,
@@ -540,6 +792,32 @@ def generate_experiment(root: Path, train_per_task: int = 120, eval_seeds: int =
             "median": float(np.median(ik_errors)) if ik_errors else None,
             "p90": float(np.percentile(ik_errors, 90)) if ik_errors else None,
             "max": float(max(ik_errors)) if ik_errors else None,
+        },
+        "wrist_hover_checks": {
+            "count": len(hover_checks),
+            "camera_height_m": {
+                "min": float(min(item["height_m"] for item in hover_checks)) if hover_checks else None,
+                "median": float(np.median([item["height_m"] for item in hover_checks]))
+                if hover_checks else None,
+                "max": float(max(item["height_m"] for item in hover_checks)) if hover_checks else None,
+            },
+            "tool_tilt_deg": {
+                "median": float(np.median([item["tilt_deg"] for item in hover_checks]))
+                if hover_checks else None,
+                "p90": float(np.percentile([item["tilt_deg"] for item in hover_checks], 90))
+                if hover_checks else None,
+                "max": float(max(item["tilt_deg"] for item in hover_checks)) if hover_checks else None,
+            },
+            "target_pixel_fraction": {
+                "u_min": float(min(item["pixel"][0] for item in hover_checks) / IMAGE_WIDTH)
+                if hover_checks else None,
+                "u_max": float(max(item["pixel"][0] for item in hover_checks) / IMAGE_WIDTH)
+                if hover_checks else None,
+                "v_min": float(min(item["pixel"][1] for item in hover_checks) / IMAGE_HEIGHT)
+                if hover_checks else None,
+                "v_max": float(max(item["pixel"][1] for item in hover_checks) / IMAGE_HEIGHT)
+                if hover_checks else None,
+            },
         },
         "projection_overlays": sorted(path.name for path in overlay_dir.glob("*.png")),
         "errors": errors,

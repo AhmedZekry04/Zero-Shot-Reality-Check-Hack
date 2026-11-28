@@ -1,0 +1,31 @@
+{
+  "source": "reality-check-contestants/engine/rc_engine/assets/fixture/fixture_v3.json",
+  "units": "m",
+  "fixture_frame": "origin at footprint centre on table, +x toward block, z up",
+  "seats": [
+    {"name": "bore_m24", "kind": "bore", "xy": [0.0072, 0.086], "top_z": 0.115, "floor_z": 0.04},
+    {"name": "bore_m16", "kind": "bore", "xy": [0.0072, 0.0035], "top_z": 0.115, "floor_z": 0.06},
+    {"name": "bore_m30", "kind": "bore", "xy": [0.0072, -0.0825], "top_z": 0.115, "floor_z": 0.01},
+    {"name": "hex_m30", "kind": "hex_pocket", "xy": [0.07735, 0.0775], "top_z": 0.115, "floor_z": 0.102},
+    {"name": "hex_m36", "kind": "hex_pocket", "xy": [0.07735, -0.005], "top_z": 0.115, "floor_z": 0.1},
+    {"name": "hex_m24", "kind": "hex_pocket", "xy": [0.07735, -0.0825], "top_z": 0.115, "floor_z": 0.105}
+  ],
+  "tray": {
+    "center_xy": [-0.0735, 0.0],
+    "top_z": 0.022,
+    "floor_z": 0.004
+  },
+  "fixture_keypoints": [
+    {"name": "seat:bore_m24", "xy": [0.0072, 0.086], "z": 0.115, "seat": "bore_m24"},
+    {"name": "seat:bore_m16", "xy": [0.0072, 0.0035], "z": 0.115, "seat": "bore_m16"},
+    {"name": "seat:bore_m30", "xy": [0.0072, -0.0825], "z": 0.115, "seat": "bore_m30"},
+    {"name": "seat:hex_m30", "xy": [0.07735, 0.0775], "z": 0.115, "seat": "hex_m30"},
+    {"name": "seat:hex_m36", "xy": [0.07735, -0.005], "z": 0.115, "seat": "hex_m36"},
+    {"name": "seat:hex_m24", "xy": [0.07735, -0.0825], "z": 0.115, "seat": "hex_m24"},
+    {"name": "fixture:tray_center", "xy": [-0.0735, 0.0], "z": 0.004, "seat": "tray"},
+    {"name": "fixture:block_corner_0", "xy": [-0.024, -0.113], "z": 0.115},
+    {"name": "fixture:block_corner_1", "xy": [0.123, -0.113], "z": 0.115},
+    {"name": "fixture:block_corner_2", "xy": [0.123, 0.113], "z": 0.115},
+    {"name": "fixture:block_corner_3", "xy": [-0.024, 0.113], "z": 0.115}
+  ]
+}

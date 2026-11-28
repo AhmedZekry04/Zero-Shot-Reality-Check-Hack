@@ -1,0 +1,19 @@
+{
+  "source": "reality-check-contestants/engine/rc_engine/assets/fasteners/manifest.json",
+  "units": "m",
+  "parts": {
+    "bolt_m16x50": {"shape": "bolt", "lying_z": 0.012, "standing_z": 0.03, "on_edge_z": 0.012, "hex_corner_radius": 0.01385640646055102},
+    "bolt_m24x70": {"shape": "bolt", "lying_z": 0.018, "standing_z": 0.0425, "on_edge_z": 0.018, "hex_corner_radius": 0.02078460969082653},
+    "bolt_m30x100": {"shape": "bolt", "lying_z": 0.023, "standing_z": 0.05935, "on_edge_z": 0.023, "hex_corner_radius": 0.02655840859056815},
+    "nut_m24": {"shape": "nut", "lying_z": 0.01075, "standing_z": 0.018, "on_edge_z": 0.018, "hex_corner_radius": 0.02078460969082653},
+    "nut_m30": {"shape": "nut", "lying_z": 0.0128, "standing_z": 0.023, "on_edge_z": 0.023, "hex_corner_radius": 0.02655840859056815},
+    "nut_m36": {"shape": "nut", "lying_z": 0.0155, "standing_z": 0.0275, "on_edge_z": 0.0275, "hex_corner_radius": 0.03175426480542942},
+    "nut_m12": {"shape": "nut", "lying_z": 0.0054, "standing_z": 0.009, "on_edge_z": 0.009, "hex_corner_radius": 0.010392304845413264},
+    "nut_m16": {"shape": "nut", "lying_z": 0.0074, "standing_z": 0.012, "on_edge_z": 0.012, "hex_corner_radius": 0.01385640646055102},
+    "nut_m20": {"shape": "nut", "lying_z": 0.009, "standing_z": 0.015, "on_edge_z": 0.015, "hex_corner_radius": 0.017320508075688773},
+    "washer_m33": {"shape": "washer", "lying_z": 0.0025, "standing_z": 0.03, "on_edge_z": 0.03, "hex_corner_radius": 0.0},
+    "washer_m12": {"shape": "washer", "lying_z": 0.00125, "standing_z": 0.012, "on_edge_z": 0.012, "hex_corner_radius": 0.0},
+    "washer_m16": {"shape": "washer", "lying_z": 0.0015, "standing_z": 0.015, "on_edge_z": 0.015, "hex_corner_radius": 0.0},
+    "washer_m20": {"shape": "washer", "lying_z": 0.0015, "standing_z": 0.0185, "on_edge_z": 0.0185, "hex_corner_radius": 0.0}
+  }
+}

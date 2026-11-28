@@ -105,3 +105,110 @@ The final 20,000-step model still misses the original fixture gate (all view-gro
 - Final checkpoint: private Modal volume `perception-v1/sanity-fixed-20261128/checkpoints/pose_model.pt`
 - Final metrics: private Modal volume `perception-v1/sanity-fixed-20261128/checkpoints/metrics.json`
 - Local overlay and metrics evidence: `/home/ubuntu/perception-v1-evidence/sanity-fixed-20261128/`
+
+## Phase 1b — keypoint heatmaps and camera geometry
+
+### Camera prerequisite and implementation
+
+The v13 engine check passed before Phase 1b work continued. The wrist camera is mounted rigidly on `tool0`; per-episode camera offsets are applied only to `left` and `right`. Across 16 episodes and four arm qpos configurations per episode, the wrist-camera pose matched mount-body FK to a maximum position residual of `1.11e-16 m` and rotation residual of `5.12e-6°`. Its `fovy=61.1°` and native `640×360` resolution are fixed, giving `fx=fy=304.9705 px`. No wrist jitter was found.
+
+`perception/keypoint_net.py` adds a shared-weight ResNet-18/FPN per-view heatmap model, fully convolutional at stride 4 on native `640×360` inputs. Its 36 channels cover six seat-mouth centers, tray center, four fixture corners, 13 SKU centers, six bolt head/tip points, and six nut hex corners. Gaussian targets use σ=2 output pixels; targets are emitted only when in frame and in front of the camera. No depth/segmentation visibility pass was added; occlusion is not explicitly masked. Decoding is argmax plus a local 5×5 soft-argmax.
+
+`perception/geometry.py` is NumPy-only: camera projection/back-projection, fixed wrist FK composition, robust weighted fixture fitting, nominal side-camera estimates, and multi-view triangulation. `fixture_geometry.json` vendors the fixture/seat planes; `part_geometry.json` vendors SKU-specific resting heights. Plane estimates cover lying, standing, and on-edge parts; leaning/seated parts use triangulation. Side-view back-projection deliberately uses nominal extrinsics, so it is coarse under side-camera jitter.
+
+`infra/pose_data.py` now labels every view using its actual episode camera pose, including side-camera jitter. It renders in-process without physics stepping, saving judged-path EGL frames as q=90 JPEG shards. It retains all four rooms, clutter and size-distinct same-type parts, and uses `train_multi_nut_*` only in the held-out family. The scaled split has 70.5% wrist-hover current views; hover targets are sampled 8–35 cm above seats/parts, with randomized yaw, ≤15° tilt, and central-60%-of-frame projection constraints. Data remains in the private Modal volume; no datasets or weights were added to Git.
+
+### Sanity generation and projected-label visual check
+
+| Run | Modal run | Configuration/result | Wall time | Estimated cost |
+|---|---|---|---:|---:|
+| `phase1b-sanity-1795884549` | `ap-81GWtyNrqOh8NCSJrUiwPW` | A10; 21 train scenes / 42 records and 24 eval scenes / 72 records; all four rooms; no errors | 23.19 s | ~$0.009 |
+
+The 36 sanity hover checks measured camera height min/median/max `0.0815/0.2070/0.3456 m`, tool tilt median/p90/max `6.30/12.62/13.91°`, and projected target fractions spanning `u=0.2046–0.7918`, `v=0.2070–0.7988`. IK position residual was `0.0695/0.1360/0.4368 mm` median/p90/max for this sample. Four overlays were visually checked and the markers aligned with the visible features:
+
+- `/home/ubuntu/perception-v1-evidence/phase1b-sanity-1795884549/overlays/overlays/keypoints-bolt_to_tray-30000-wrist-wrist.png`
+- `/home/ubuntu/perception-v1-evidence/phase1b-sanity-1795884549/overlays/overlays/keypoints-bolt_to_tray-30000-wrist-left.png`
+- `/home/ubuntu/perception-v1-evidence/phase1b-sanity-1795884549/overlays/overlays/keypoints-bolt_to_tray-30000-goal-wrist.png`
+- `/home/ubuntu/perception-v1-evidence/phase1b-sanity-1795884549/overlays/overlays/keypoints-bolt_to_tray-30000-goal-left.png`
+
+### Generation attempts and scaled dataset
+
+Two initial scale attempts exposed rare hover-pose failures. Run `ap-SWUPP0sxmZo813oRIuNSqX` (`phase1b-scale-1795884663`; app interval 49 s) failed with `hover target fell outside the central 60% of the wrist frame`. Run `ap-iS8p7u2NAdaCOQlZvuWWfK` (`phase1b-scale-retry-1795884800`; app interval 54 s) failed with `engine-model pose IK missed hover target: 0.033 m, 5.6 deg`. Pixel-placement correction and retries across target, clearance, yaw, and tilt were added. A separate local IK smoke check then solved 659 placements with no failures in 58.79 s; its RNG sequence was not an exact replay of production eval.
+
+| Run | Modal run | Configuration/result | Wall time | Estimated cost |
+|---|---|---|---:|---:|
+| First scale attempt | `ap-SWUPP0sxmZo813oRIuNSqX` | Failed on central-frame guard; 6 A10 worker containers | 49 s app interval | ~$0.12 upper bound |
+| Retry | `ap-iS8p7u2NAdaCOQlZvuWWfK` | Failed on IK reachability; 6 A10 worker containers | 54 s app interval | ~$0.13 upper bound |
+| `phase1b-scale-final-1795885005` | `ap-Z8OPdvuHKHRuRa8Qp5ZCW1` | 24 A10 task workers, 6 containers; 19,992 train scenes / 39,984 records and 384 eval scenes / 1,152 records; no generation errors | 622.64 s | ~$1.47 upper bound |
+
+The successful train split uses seeds 30000–30951 across 21 task IDs; the eval split uses seeds 32000–32015 across 24 task IDs and holds out `multi_nut`. Train current views comprise 14,093 wrist-hover and 5,899 home records (70.5%/29.5%); there are 19,992 goal records. Eval has 384 records each for current-home, current-wrist, and goal, with 96 scenes per room in the eval split. Each room has 4,998 train scenes. The generator recorded 14,477 hover IK residuals: `0.0699 mm` median, `0.1794 mm` p90, `18.443 mm` maximum. The maximum is below the generator's 20 mm rejection threshold; it is a tail diagnostic, not evidence that every hover reached its requested pose to sub-mm precision.
+
+### H100 training and held-out metrics
+
+The 100-step H100 smoke (`ap-D2y0TxfdrPFwD5O6U9zQwt`, sanity tag, batch 4) completed in 11.33 s of function wall time (6.19 s training loop). Its 128-record validation error was 259.98 px; this only exercised the training/evaluation code and is not a model-quality result. The scaled run trained on the full dataset with batch 16, AdamW at `2e-4`, weighted sigmoid heatmap MSE, and brightness/contrast/color jitter, small crops with point transforms, and Gaussian blur. It requested 20,000 steps and early-stopped at 8,000 after four stale validation checks. The selected checkpoint is the best state at step 6,000 (`2.005 px` on the 128-record monitor); step 8,000 measured `1.999 px`, an improvement smaller than the configured `0.01 px` minimum delta. Validation error improved from `36.72 px` at step 500 to about `2 px` at the plateau.
+
+| Run | Modal run | Configuration/result | Function wall time | Estimated cost |
+|---|---|---|---:|---:|
+| H100 smoke | `ap-D2y0TxfdrPFwD5O6U9zQwt` | 100 steps, batch 4; code-path smoke only | 11.33 s | ~$0.015 |
+| Scaled H100 train/eval | `ap-oHO9RJUYkwnY2y838CXUF5` | 8,000 completed / 20,000 requested steps, batch 16; selected best state at step 6,000 | 1,136.86 s (685.93 s training loop) | ~$1.53 |
+| Post-hoc held-out evaluation | `ap-Uja44nzAvGnWeB5PgMlhlB` | H100, batch 16; reused selected checkpoint, added nut-yaw metrics by view group; no retraining | 138.33 s | ~$0.186 |
+
+All pixel errors below are median/p90 in input-image pixels over visible labelled points. The standard eval includes held-out seeds and all four rooms; the `multi_nut` family is also reported separately below.
+
+| View group | Left | Right | Wrist |
+|---|---:|---:|---:|
+| Current-home | 0.59 / 1.69 | 0.50 / 1.19 | 0.67 / 1.73 |
+| Current-wrist | 0.68 / 2.40 | 0.61 / 2.09 | 2.41 / 21.72 |
+| Goal | 0.67 / 1.57 | 0.57 / 1.23 | 0.60 / 1.67 |
+
+Wrist-hover geometry on the full eval set:
+
+| Metric | Count | Median / p90 |
+|---|---:|---:|
+| Back-projected seat-center xy error | 1,069 seat points | 1.86 / 5.09 mm |
+| Robust fixture-fit xy error | 215 fits | 1.29 / 3.18 mm |
+| Robust fixture-fit yaw error | 215 fits | 0.41 / 1.32° |
+| Triangulated nut symmetry-yaw error in current-wrist records | 280 nuts | 9.25 / 24.57° |
+| Nut-pocket tolerance hit rate (±2.5 mm) | 364 / 549 | 66.3% |
+| Bolt-hole tolerance hit rate (±2 mm) | 291 / 520 | 56.0% |
+
+The current-wrist nut-yaw estimate triangulates the predicted center and hex-corner keypoints from at least two of the three views in each wrist-hover record, using the actual episode camera poses. It is a multi-view result on wrist-hover samples, not a wrist-camera-only yaw estimate. Across all eligible eval records, triangulated nut-yaw median/p90 by group is current-home `8.59/22.56°` (384), current-wrist `9.25/24.57°` (280), and goal `1.96/7.35°` (428).
+
+Part-center xy error using SKU resting-height planes, median/p90:
+
+| Shape | Count | Wrist-hover error (mm) |
+|---|---:|---:|
+| Bolt | 112 | 3.70 / 13.12 |
+| Nut | 212 | 2.05 / 11.02 |
+| Washer | 155 | 1.28 / 4.67 |
+
+Room and hover-height breakdowns for wrist-hover seat-center error; fixture-fit xy and yaw are shown alongside. Counts are labelled seat points and fixture fits, respectively.
+
+| Breakdown | Seat xy median / p90 (mm) | Fixture xy median / p90 (mm) | Fixture yaw median / p90 (°) |
+|---|---:|---:|---:|
+| Industrial bay | 1.84 / 4.45 | 1.15 / 2.29 | 0.34 / 1.16 |
+| Office | 1.91 / 5.53 | 1.41 / 3.78 | 0.39 / 1.29 |
+| Real cell | 1.86 / 4.43 | 1.29 / 3.16 | 0.45 / 1.32 |
+| Workshop | 1.76 / 5.18 | 1.24 / 3.20 | 0.62 / 1.41 |
+| 8–15 cm | 1.97 / 4.66 | 1.60 / 3.32 | 0.65 / 1.44 |
+| 15–25 cm | 1.71 / 4.03 | 1.19 / 2.63 | 0.40 / 1.18 |
+| 25–35 cm | 1.94 / 6.28 | 1.19 / 4.02 | 0.35 / 1.28 |
+
+Nominal-side-camera estimates on current-wrist records remain coarse. Left-view fixture-fit xy error is `46.62/92.07 mm` median/p90 versus `20.71/36.11 mm` for right. Part-center xy median/p90 is left: bolt `53.86/152.49 mm`, nut `48.96/146.07 mm`, washer `43.16/134.96 mm`; right: bolt `22.50/36.10 mm`, nut `23.74/37.16 mm`, washer `23.63/39.86 mm`. Multi-view triangulation is much better when parts are visible in at least two views: bolt `1.55/4.08 mm`, nut `1.16/3.42 mm`, washer `0.92/3.10 mm`; triangulated nut symmetry-yaw error is `4.61/20.81°`.
+
+### Held-out `multi_nut` family and gate
+
+The held-out family contains 48 scenes, across all four rooms. Wrist-camera pixel error is `0.65/6.42 px` for current-home, `2.65/51.48 px` for current-wrist, and `0.55/1.42 px` for goal (median/p90). Its wrist-hover seat-center xy error is `2.07/7.83 mm` (139 points), fixture-fit xy is `1.80/4.80 mm` (28 fits), and fixture-fit yaw is `0.57/1.83°`. Current-wrist triangulated nut-yaw error is `9.19/24.10°` (89 nuts). Nut-pocket and bolt-hole rates are 44/75 (58.7%) and 28/64 (43.8%). Multi-view part-center xy is `1.07/2.39 mm` for nuts and `0.86/2.84 mm` for washers; triangulated nut-yaw error across all record groups is `5.45/20.68°`. The family’s wrist-hover seat median/p90 by room is industrial bay `1.67/3.48 mm`, office `3.66/15.70 mm`, real cell `2.71/8.26 mm`, and workshop `1.64/14.13 mm`; by hover height it is 8–15 cm `2.15/82.39 mm`, 15–25 cm `1.75/3.67 mm`, and 25–35 cm `2.82/17.82 mm`.
+
+**The next-phase gate did not pass:** overall wrist-hover seat xy is `1.86 mm` median / `5.09 mm` p90, versus required ≤1.5 / ≤2.5 mm. Current-wrist wrist-camera keypoint p90 is also 21.72 px, with the p90 dominated by a long error tail; the nut-pocket and bolt-hole hit rates are 66.3% and 56.0%. This establishes that the keypoint-plus-geometry path improves the precision route but does not yet meet the specified tolerance gate. No policy or expert integration was started.
+
+### Cost basis, artifacts, and cleanup
+
+No actual dollar charges were captured. Estimates use Modal's published rates checked on 2026-11-28: A10G `$0.000306/GPU-s`, H100 `$0.001097/GPU-s`, CPU `$0.0000131/core-s`, and memory `$0.00000222/GiB-s`. For the parallel scale-generation estimate, the 622.64 s wall time is multiplied by six concurrent A10 worker allocations (4 CPU, 16 GiB each), giving a conservative upper bound of ~$1.47; the failed-attempt bounds similarly use six workers for their app intervals. Training estimates use the full function wall time and its allocation (H100, 8 CPU, 64 GiB). Volume/network charges and actual billing differences are excluded; estimates are not invoices.
+
+- Dataset: private Modal volume `zeroshot-eval-artifacts`, `perception-v1/phase1b-scale-final-1795885005/`
+- Checkpoint: private Modal volume `perception-v1/phase1b-scale-final-1795885005/checkpoints/keypoint_model.pt`
+- Full metrics JSON: private Modal volume `perception-v1/phase1b-scale-final-1795885005/checkpoints/keypoint_metrics.json`
+- Local metrics evidence: `/home/ubuntu/perception-v1-evidence/phase1b-scale-final-1795885005/keypoint_metrics_with_yaw.json`
+
+All Modal runs owned by this handoff completed or stopped; no Modal apps were left running.

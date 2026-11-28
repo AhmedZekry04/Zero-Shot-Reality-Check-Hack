@@ -32,6 +32,11 @@ if modal.is_local():
         .add_local_file(REPO / "infra/perception_pack.py", "/submission/infra/perception_pack.py")
         .add_local_file(REPO / "infra/training_pack.py", "/submission/infra/training_pack.py")
         .add_local_file(REPO / "perception/__init__.py", "/submission/perception/__init__.py")
+        .add_local_file(REPO / "perception/fixture_geometry.json", "/submission/perception/fixture_geometry.json")
+        .add_local_file(REPO / "perception/geometry.py", "/submission/perception/geometry.py")
+        .add_local_file(REPO / "perception/keypoint_net.py", "/submission/perception/keypoint_net.py")
+        .add_local_file(REPO / "perception/part_geometry.json", "/submission/perception/part_geometry.json")
+        .add_local_file(REPO / "perception/train_keypoints.py", "/submission/perception/train_keypoints.py")
         .add_local_file(REPO / "perception/pose_net.py", "/submission/perception/pose_net.py")
         .add_local_file(REPO / "perception/train_pose.py", "/submission/perception/train_pose.py")
         .add_local_dir(BUNDLE / "engine/rc_engine", "/opt/rc-eval/rc_engine", ignore=["**/__pycache__"])
@@ -39,7 +44,7 @@ if modal.is_local():
         .add_local_dir(BUNDLE / "checks/rc_checks/rc_checks", "/opt/rc-eval/rc_checks", ignore=["**/__pycache__"])
     )
 
-app = modal.App("zeroshot-perception-v1", image=image)
+app = modal.App("zeroshot-perception-keypoints-v1b", image=image)
 artifacts = modal.Volume.from_name("zeroshot-eval-artifacts", create_if_missing=True)
 DATA_ROOT = Path("/eval-data/perception-v1")
 
@@ -111,6 +116,7 @@ def aggregate_task_shards(tag: str, summaries: list[dict]) -> dict:
     ik_errors = []
     overlays = []
     slots = None
+    keypoint_names = None
     for summary in summaries:
         task_id = (summary["eval"]["tasks"] or summary["train"]["tasks"])[0]
         task_root = task_roots / task_id
@@ -118,6 +124,10 @@ def aggregate_task_shards(tag: str, summaries: list[dict]) -> dict:
             slots = summary["slots"]
         elif slots != summary["slots"]:
             raise ValueError("task shards disagree on per-SKU slot ordering")
+        if keypoint_names is None:
+            keypoint_names = summary["keypoint_names"]
+        elif keypoint_names != summary["keypoint_names"]:
+            raise ValueError("task shards disagree on keypoint channel ordering")
         train_tasks.update(summary["train"]["tasks"])
         eval_tasks.update(summary["eval"]["tasks"])
         train_scenes += summary["train"]["scene_samples"]
@@ -159,6 +169,8 @@ def aggregate_task_shards(tag: str, summaries: list[dict]) -> dict:
             },
         },
         "slots": slots,
+        "keypoint_names": keypoint_names,
+        "fixture_geometry": "perception/fixture_geometry.json",
         "pose_classes": list(POSE_CLASSES),
         "resolution": [IMAGE_WIDTH, IMAGE_HEIGHT],
         "jpeg_quality": 90,
@@ -197,6 +209,22 @@ def train_model(tag: str, steps: int, batch: int, gpu_name: str) -> dict:
     return result
 
 
+def train_keypoint_model(tag: str, steps: int, batch: int, gpu_name: str) -> dict:
+    from perception.train_keypoints import train_keypoint_model as run_training
+
+    setup()
+    artifacts.reload()
+    root = DATA_ROOT / tag
+    started = time.monotonic()
+    result = run_training(root, steps=steps, batch_size=batch, output=root / "checkpoints")
+    result["training"]["requested_gpu"] = gpu_name
+    result["training"]["run_wall_s"] = time.monotonic() - started
+    result = json.loads(json.dumps(result))
+    (root / "checkpoints" / "keypoint_metrics.json").write_text(json.dumps(result, indent=2))
+    artifacts.commit()
+    return result
+
+
 @app.function(gpu=["L4", "A10G"], cpu=8, memory=32768, timeout=14400,
               volumes={"/eval-data": artifacts})
 def train_small_gpu(tag: str, steps: int, batch: int) -> dict:
@@ -206,6 +234,48 @@ def train_small_gpu(tag: str, steps: int, batch: int) -> dict:
 @app.function(gpu="H100", cpu=8, memory=65536, timeout=14400, volumes={"/eval-data": artifacts})
 def train_h100(tag: str, steps: int, batch: int) -> dict:
     return train_model(tag, steps, batch, "H100")
+
+
+@app.function(gpu="H100", cpu=8, memory=65536, timeout=21600, volumes={"/eval-data": artifacts})
+def train_keypoints_h100(tag: str, steps: int, batch: int) -> dict:
+    return train_keypoint_model(tag, steps, batch, "H100")
+
+
+@app.function(gpu="H100", cpu=8, memory=65536, timeout=21600, volumes={"/eval-data": artifacts})
+def evaluate_keypoints_h100(tag: str, batch: int) -> dict:
+    from perception.train_keypoints import evaluate_keypoint_checkpoint
+
+    started = time.monotonic()
+    setup()
+    artifacts.reload()
+    root = DATA_ROOT / tag
+    metrics_path = root / "checkpoints" / "keypoint_metrics.json"
+    metrics = json.loads(metrics_path.read_text())
+    evaluation_started = time.monotonic()
+    evaluation = evaluate_keypoint_checkpoint(
+        root, root / "checkpoints" / "keypoint_model.pt", batch_size=batch,
+    )
+    evaluation_wall_s = time.monotonic() - evaluation_started
+    metrics["evaluation"] = evaluation
+    metrics["posthoc_evaluation_wall_s"] = time.monotonic() - started
+    metrics_path.write_text(json.dumps(metrics, indent=2))
+    artifacts.commit()
+    return {
+        "posthoc_evaluation_wall_s": metrics["posthoc_evaluation_wall_s"],
+        "evaluation_wall_s": evaluation_wall_s,
+        "current_wrist_nut_yaw_symmetry_deg": (
+            evaluation["geometry"]["wrist_hover"]["triangulated_nut_yaw_symmetry_deg"]
+        ),
+        "nut_yaw_symmetry_deg_by_view_group": (
+            evaluation["geometry"]["triangulated_nut_yaw_symmetry_deg_by_view_group"]
+        ),
+    }
+
+
+@app.function(gpu=["L4", "A10G"], cpu=8, memory=32768, timeout=21600,
+              volumes={"/eval-data": artifacts})
+def train_keypoints_a10(tag: str, steps: int, batch: int) -> dict:
+    return train_keypoint_model(tag, steps, batch, "L4/A10G Modal fallback")
 
 
 @app.local_entrypoint()
@@ -228,6 +298,13 @@ def main(mode: str = "small", tag: str = "small", train_per_task: int = 100, eva
         result = train_small_gpu.remote(tag, steps, batch)
     elif mode == "train-h100":
         result = train_h100.remote(tag, steps, batch)
+    elif mode == "keypoints-train-h100":
+        result = train_keypoints_h100.remote(tag, steps, batch)
+    elif mode == "keypoints-eval-h100":
+        result = evaluate_keypoints_h100.remote(tag, batch)
+    elif mode == "keypoints-train-a10":
+        result = train_keypoints_a10.remote(tag, steps, batch)
     else:
-        raise ValueError("mode must be small, generate, scale-generate, train-small or train-h100")
+        raise ValueError("mode must be small, generate, scale-generate, train-small, train-h100, "
+                         "keypoints-train-h100, keypoints-eval-h100 or keypoints-train-a10")
     print(json.dumps(result, indent=2))
