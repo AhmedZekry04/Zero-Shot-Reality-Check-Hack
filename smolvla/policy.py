@@ -14,6 +14,7 @@ from PIL import Image, ImageOps
 from rc_sdk.policy import Policy
 
 from smolvla.data import CAMERAS, LIVE_KEYS, SIZE
+from smolvla.safety import HOME_Q, safe_delta
 
 
 def format_chunk(actions: torch.Tensor, prefix: int) -> dict:
@@ -68,6 +69,8 @@ class UR12eSmolVLA(Policy):
         )
         self.episode = None
         self.memo = None
+        self.target = HOME_Q.copy()
+        self.pending = []
         zero = torch.zeros((3, SIZE, SIZE), dtype=torch.uint8)
         self.predict({"observation.state": torch.zeros(7), "task": "Pick up the bolt.",
                       **dict.fromkeys(LIVE_KEYS, zero)}, "warmup", 0)
@@ -93,6 +96,11 @@ class UR12eSmolVLA(Policy):
         if episode != self.episode or step == 0:
             self.policy.reset()
             self.episode = episode
+            self.target = HOME_Q.copy()
+            self.pending = []
+        elif self.memo is not None:
+            applied = min(len(self.pending), max(0, step - self.memo[1]))
+            self.target += np.sum(self.pending[:applied], axis=0) if applied else 0.
         proprio = obs["proprio"]
         frame = {
             "observation.state": torch.tensor([*proprio["joint_pos"], proprio["gripper"]], dtype=torch.float32),
@@ -100,5 +108,14 @@ class UR12eSmolVLA(Policy):
             **{key: image_tensor(obs["images"][view]) for key, view in zip(LIVE_KEYS, CAMERAS)},
         }
         action = self.predict(frame, episode, step)
+        reference = self.target.copy()
+        measured = np.array(proprio["joint_pos"], dtype=np.float64)
+        self.pending = []
+        for element in action["actions"]:
+            delta = safe_delta(reference, element["values"], measured)
+            reference += delta
+            measured += 0.4 * (reference - measured)
+            self.pending.append(delta)
+            element["values"] = delta.tolist()
         self.memo = (episode, step, action)
         return action

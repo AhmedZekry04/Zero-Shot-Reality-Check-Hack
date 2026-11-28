@@ -1,8 +1,11 @@
 import unittest
+from unittest.mock import Mock, patch
 
+import numpy as np
 import torch
 
-from smolvla.policy import format_chunk
+from smolvla.policy import UR12eSmolVLA, format_chunk
+from smolvla.safety import FLANGE_STEP, HOME_Q, JOINT_HIGH, JOINT_LOW, MARGIN, box_margin, joint_origins, safe_delta
 
 
 class ActionContractTest(unittest.TestCase):
@@ -21,6 +24,36 @@ class ActionContractTest(unittest.TestCase):
                               (torch.full((16, 7), float("nan")), 8)]:
             with self.assertRaises(ValueError):
                 format_chunk(chunk, prefix)
+
+    def test_command_envelope(self):
+        target = HOME_Q.copy()
+        for _ in range(100):
+            step = safe_delta(target, [0.05, 0.05, -0.05, 0.05, 0, 0], target)
+            end = target + step
+            self.assertLessEqual(np.linalg.norm(joint_origins(end)[-1] - joint_origins(target)[-1]),
+                                 FLANGE_STEP)
+            self.assertGreater(box_margin(joint_origins(end)), 0)
+            self.assertTrue(np.all(end >= JOINT_LOW + MARGIN - 1e-8))
+            self.assertTrue(np.all(end <= JOINT_HIGH - MARGIN + 1e-8))
+            target = end
+
+    def test_partial_chunk_advances_only_applied_commands(self):
+        policy = UR12eSmolVLA()
+        policy.policy = Mock()
+        policy.memo, policy.episode = None, None
+        policy.predict = Mock(side_effect=lambda *_: format_chunk(
+            torch.tensor([[0.001, 0, 0, 0, 0, 0, 0.5]] * 3), 3))
+        obs = {"episode_id": "one", "step": 0, "instruction": "test",
+               "proprio": {"joint_pos": HOME_Q.tolist(), "gripper": 0.5},
+               "images": dict.fromkeys(("wrist", "left", "right"), "unused")}
+        with patch("smolvla.policy.image_tensor"):
+            first = policy.act(obs)
+            self.assertIs(policy.act(obs), first)
+            np.testing.assert_array_equal(policy.target, HOME_Q)
+            policy.act({**obs, "step": 2})
+            np.testing.assert_allclose(policy.target, HOME_Q + [0.002, 0, 0, 0, 0, 0])
+            policy.act({**obs, "episode_id": "two"})
+            np.testing.assert_array_equal(policy.target, HOME_Q)
 
 
 if __name__ == "__main__":

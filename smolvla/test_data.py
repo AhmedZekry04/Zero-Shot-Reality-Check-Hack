@@ -5,10 +5,21 @@ from pathlib import Path
 
 import numpy as np
 
-from smolvla.data import FPS, GOAL_KEYS, LIVE_KEYS, REPO_ID, SIZE, convert, shard_episodes
+from smolvla.data import FPS, GOAL_KEYS, LIVE_KEYS, PACK_REVISION, REPO_ID, SIZE, convert, shard_episodes
 
 
 class ShardTest(unittest.TestCase):
+    def test_rejects_pre_attachment_receipt(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            stem = "train_stand_0_25000-25000"
+            (root / f"{stem}_part00.npz").touch()
+            receipt = {"task": "train_stand_0", "noise": 0, "reference_revision": "46885d9",
+                       "first": 25000, "last": 25000}
+            (root / f"{stem}.json").write_text(json.dumps(receipt))
+            with self.assertRaisesRegex(ValueError, "exact-command training-only receipt"):
+                convert(root, root / "dataset")
+
     def test_episodes_keep_control_labels_and_use_goal_seed(self):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "demo.npz"
@@ -32,7 +43,7 @@ class ShardTest(unittest.TestCase):
             root = Path(temp)
             stem = "train_stand_0_25000-25000"
             receipt = {"task": "train_stand_0", "noise": 0, "reference_revision": "46885d9",
-                       "first": 25000, "last": 25000}
+                       "contestant_pack": PACK_REVISION, "first": 25000, "last": 25000}
             (root / f"{stem}.json").write_text(json.dumps(receipt))
             colors = np.repeat([40, 80, 120], 3).astype(np.uint8)
             images = np.broadcast_to(colors, (3, SIZE, SIZE, 9)).copy()

@@ -12,6 +12,7 @@ CAMERAS = ("wrist", "left", "right")
 LIVE_KEYS = tuple(f"observation.images.camera{i}" for i in range(1, 4))
 GOAL_KEYS = tuple(f"observation.images.goal_camera{i}" for i in range(1, 4))
 SIZE = 224
+PACK_REVISION = "a4979fcf6edbb147c6e76ac9f7c1f22112e00589"
 JOINTS = ("shoulder_pan", "shoulder_lift", "elbow", "wrist_1", "wrist_2", "wrist_3")
 
 
@@ -60,6 +61,7 @@ def convert(source: Path, output: Path, limit: int = 0) -> dict:
         task = receipt["task"]
         if (task not in valid_tasks or receipt.get("noise") != 0
                 or receipt.get("reference_revision") != "46885d9"
+                or receipt.get("contestant_pack") != PACK_REVISION
                 or not FIRST_SEED <= receipt["first"] <= receipt["last"] <= LAST_SEED
                 or stem != f"{task}_{receipt['first']}-{receipt['last']}"):
             raise ValueError(f"{path} does not have an exact-command training-only receipt")
@@ -119,7 +121,7 @@ def convert(source: Path, output: Path, limit: int = 0) -> dict:
     if not provenance:
         raise ValueError("no eligible episodes to convert")
     result = {"episodes": len(provenance), "frames": sum(row["frames"] for row in provenance),
-              "fps": FPS, "source": str(source), "records": provenance}
+              "fps": FPS, "source": str(source), "contestant_pack": PACK_REVISION, "records": provenance}
     (output / "conversion.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
 

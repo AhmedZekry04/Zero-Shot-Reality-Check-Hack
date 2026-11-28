@@ -11,9 +11,10 @@ from pathlib import Path
 import modal
 
 ROOT = Path(__file__).resolve().parents[1]
-BUNDLE = Path(os.environ.get("RC_BUNDLE", ROOT.parent / "reality-check-contestants"))
+BUNDLE = Path(os.environ.get("RC_BUNDLE", ROOT.parent / "rc-pack-attached/reality-check-practice"))
 REFERENCE = Path(os.environ.get("RC_REFERENCE", ROOT.parent / "Zero-Shot-SmolVLA-reference"))
 REFERENCE_REVISION = "46885d9"
+PACK_REVISION = "a4979fcf6edbb147c6e76ac9f7c1f22112e00589"
 BASE_ID = "lerobot/smolvla_base"
 BASE_REV = "5e8d12a6e2975b0e5e5fce7c8caf47c371d257b6"
 VLM_ID = "HuggingFaceTB/SmolVLM2-500M-Video-Instruct"
@@ -22,6 +23,8 @@ ARTIFACTS = Path("/smolvla-data")
 SOURCE = Path("/source")
 image = None
 if modal.is_local():
+    if (BUNDLE / "PUBLISHED_FROM").read_text().strip() != PACK_REVISION:
+        raise ValueError(f"RC_BUNDLE must be the attached contestant pack {PACK_REVISION}")
     revision = subprocess.check_output(
         ["git", "-C", str(REFERENCE), "rev-parse", "--short=7", "HEAD"], text=True
     ).strip()
@@ -47,9 +50,9 @@ if modal.is_local():
         .add_local_dir(BUNDLE / "runner/rc_runner", "/bundle/rc_runner", ignore=["**/__pycache__"])
         .add_local_dir(BUNDLE / "checks/rc_checks/rc_checks", "/bundle/rc_checks", ignore=["**/__pycache__"])
         .add_local_dir(ROOT / "smolvla", "/source/smolvla", ignore=["**/__pycache__"])
-        .add_local_dir(ROOT / "scripts", "/source/scripts", ignore=["**/__pycache__"])
-        .add_local_dir(ROOT / "rc_sdk", "/source/rc_sdk", ignore=["**/__pycache__"])
-        .add_local_file(ROOT / "examples/smolvla/smolvla.py", "/source/base_example.py")
+        .add_local_dir(BUNDLE / "starter/scripts", "/source/scripts", ignore=["**/__pycache__"])
+        .add_local_dir(BUNDLE / "starter/rc_sdk", "/source/rc_sdk", ignore=["**/__pycache__"])
+        .add_local_file(BUNDLE / "starter/examples/smolvla/smolvla.py", "/source/base_example.py")
         .add_local_file(BUNDLE / "runtime/release.json", "/opt/rc-eval/release.json")
     )
     for path in refs:
@@ -88,19 +91,23 @@ def collect_shard(tag: str, task: str, first: int, last: int) -> dict:
     stem = root / f"{task}_{first}-{last}"
     receipt = stem.with_suffix(".json")
     if receipt.is_file():
-        return json.loads(receipt.read_text())
+        result = json.loads(receipt.read_text())
+        if result.get("contestant_pack") != PACK_REVISION:
+            raise ValueError(f"stale demonstration receipt: {receipt}; use a new tag")
+        return result
     pack_dir = write_pack(Path("/scratch/smolvla-training-pack"))
     env = {**os.environ, "MUJOCO_GL": "osmesa", "PYOPENGL_PLATFORM": "osmesa", "LP_NUM_THREADS": "2"}
-    run_python("-m", "tools.expert", "--task", task, "--seeds", f"{first}-{last}",
+    run_python("-m", "smolvla.expert", "--task", task, "--seeds", f"{first}-{last}",
                "--task-packs", str(pack_dir), "--out", str(stem), "--noise", "0",
-               "--keep", "success", "--render-width", "224", "--square-frames", "224", env=env)
+               "--keep", "success", "--goal-views", "--render-width", "224", "--square-frames", "224", env=env)
     frames, episodes = 0, 0
     for shard in root.glob(f"{stem.name}_part*.npz"):
         with np.load(shard) as data:
             frames += len(data["eps"])
             episodes += len(np.unique(data["eps"]))
     result = {"task": task, "first": first, "last": last, "frames": frames, "episodes": episodes,
-              "noise": 0, "reference_revision": REFERENCE_REVISION, "seconds": time.monotonic() - started}
+              "noise": 0, "reference_revision": REFERENCE_REVISION,
+              "contestant_pack": PACK_REVISION, "seconds": time.monotonic() - started}
     receipt.write_text(json.dumps(result))
     data_volume.commit()
     return result
@@ -140,11 +147,18 @@ def stage_models() -> None:
 
 
 @app.local_entrypoint()
-def prepare(tag: str = "exact-r1", first: int = 25000, last: int = 25003,
-            tasks: str = "", shard_size: int = 4) -> None:
+def prepare(tag: str = "a4979fc-exact-r2", first: int = 25000, last: int = 25000,
+            tasks: str = "", shard_size: int = 1, smoke: bool = False, output: str = "") -> None:
     staging = stage_models.spawn()
     collect_all(tag, first, last, tasks, shard_size)
     staging.get()
+    if smoke:
+        smoke_tag = f"{tag}-smoke"
+        dataset = convert_data.remote(tag, 8)
+        result = train_model.remote(tag, dataset, smoke_tag, 200, 8, 1e-4, 1200)
+        print(json.dumps(result), flush=True)
+        selftest.remote(smoke_tag)
+        evaluate(smoke_tag, "9000", 120, "bolt_to_tray", 0, output)
 
 
 @app.function(cpu=8, memory=24576, timeout=2700, block_network=True,
@@ -153,7 +167,10 @@ def convert_data(tag: str, episode_limit: int) -> str:
     data = ARTIFACTS / valid_tag(tag)
     name = f"lerobot-{episode_limit}" if episode_limit else "lerobot"
     target = data / name
-    if (target / "conversion.json").is_file():
+    receipt = target / "conversion.json"
+    if receipt.is_file():
+        if json.loads(receipt.read_text()).get("contestant_pack") != PACK_REVISION:
+            raise ValueError(f"stale dataset receipt: {receipt}; use a new tag")
         return name
     scratch = Path("/scratch/smolvla-convert") / name
     run_python("-m", "smolvla.data", str(data / "demos"), str(scratch), "--limit", str(episode_limit))
@@ -172,6 +189,8 @@ def train_model(data_tag: str, dataset: str, tag: str, steps: int, batch: int,
     if target.exists():
         raise FileExistsError(target)
     source = ARTIFACTS / valid_tag(data_tag) / valid_tag(dataset)
+    if json.loads((source / "conversion.json").read_text()).get("contestant_pack") != PACK_REVISION:
+        raise ValueError(f"stale training dataset: {source}; use a new tag")
     scratch = Path("/scratch/smolvla-train")
     shutil.copytree(source, scratch / "data")
     run_python("-m", "smolvla.train", "--data", str(scratch / "data"), "--base", str(models / "base"),
@@ -194,7 +213,7 @@ def prepare_submission(repo: Path, *, example: bool = False) -> Path:
     module = "base_example:ExamplePolicy" if example else "smolvla.policy:UR12eSmolVLA"
     repo.mkdir(parents=True)
     (repo / "smolvla").mkdir()
-    for name in ("policy.py", "data.py"):
+    for name in ("policy.py", "data.py", "safety.py"):
         shutil.copyfile(SOURCE / "smolvla" / name, repo / "smolvla" / name)
     if example:
         shutil.copyfile(SOURCE / "base_example.py", repo / "base_example.py")
@@ -210,9 +229,15 @@ def selftest(tag: str) -> None:
     weights = ARTIFACTS / valid_tag(tag) / "weights"
     shutil.copytree(SOURCE / "scripts", repo / "scripts")
     shutil.copytree(SOURCE / "rc_sdk", repo / "rc_sdk")
-    subprocess.run([sys.executable, str(repo / "scripts/selftest.py"), "--weights", str(weights)],
-                   cwd=repo, env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"},
-                   check=True)
+    result = subprocess.run(
+        [sys.executable, str(repo / "scripts/selftest.py"), "--weights", str(weights)],
+        cwd=repo, env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"},
+        stdout=subprocess.PIPE, text=True,
+    )
+    print(result.stdout, end="", flush=True)
+    result.check_returncode()
+    if not result.stdout.rstrip().endswith("\nALL PASS"):
+        raise RuntimeError("attached-pack self-test did not complete load() and act()")
 
 
 @app.function(gpu=["L4", "A10G"], cpu=4, memory=16384, timeout=2700, max_containers=8,
@@ -223,11 +248,22 @@ def eval_task(tag: str, task: str, seeds: str, max_steps: int, prefix: int) -> d
     from rc_runner.practice import act_timing
 
     setup()
-    repo = prepare_submission(Path("/scratch/smolvla-eval-repo"))
-    saved = ARTIFACTS / valid_tag(tag) / "weights"
+    example = tag == "base-example"
+    repo = prepare_submission(Path("/scratch/smolvla-eval-repo"), example=example)
+    saved = ARTIFACTS / "base" if example else ARTIFACTS / valid_tag(tag) / "weights"
     weights = Path("/scratch/smolvla-eval-weights")
     weights.mkdir()
     for path in saved.iterdir():
+        if example and path.name in {"config.json", "policy_preprocessor.json"}:
+            config = json.loads(path.read_text())
+            if path.name == "config.json":
+                config["vlm_model_name"] = str(weights / "vlm")
+            else:
+                for step in config["steps"]:
+                    if step.get("registry_name") == "tokenizer_processor":
+                        step["config"]["tokenizer_name"] = str(weights / "vlm")
+            (weights / path.name).write_text(json.dumps(config))
+            continue
         (weights / path.name).symlink_to(path)
     if prefix:
         (weights / "inference.json").write_text(json.dumps({"prefix": prefix}))
@@ -281,7 +317,8 @@ def evaluate(tag: str, seeds: str, max_steps: int, tasks: str, prefix: int, outp
         "p50_ms": latencies[(len(latencies) - 1) // 2] if latencies else None,
         "p95_ms": latencies[(95 * len(latencies) - 1) // 100] if latencies else None,
     }
-    report = {"tag": tag, "seeds": seeds, "max_steps": max_steps or 1200, "prefix": prefix or 8,
+    report = {"tag": tag, "contestant_pack": PACK_REVISION, "seeds": seeds, "max_steps": max_steps or 1200,
+              "prefix": 1 if tag == "base-example" else prefix or 8,
               "public_points": public, "mock_points": mock, "estimated_overall_mock_proxy": estimate,
               "act": timings, "tasks": by_task}
     if output:
@@ -291,7 +328,7 @@ def evaluate(tag: str, seeds: str, max_steps: int, tasks: str, prefix: int, outp
 
 
 @app.local_entrypoint()
-def experiment(data_tag: str = "exact-r1", tag: str = "smoke-r1", steps: int = 200,
+def experiment(data_tag: str = "a4979fc-exact-r2", tag: str = "a4979fc-exact-r2-smoke", steps: int = 200,
                batch: int = 8, lr: float = 1e-4, max_seconds: int = 5400, episode_limit: int = 8,
                seeds: str = "9000", max_steps: int = 120, tasks: str = "bolt_to_tray",
                output: str = "", evaluate_only: bool = False, prefix: int = 0) -> None:
@@ -301,3 +338,10 @@ def experiment(data_tag: str = "exact-r1", tag: str = "smoke-r1", steps: int = 2
         print(json.dumps(result), flush=True)
     selftest.remote(tag)
     evaluate(tag, seeds, max_steps, tasks, prefix, output)
+
+
+@app.local_entrypoint()
+def initial(output: str = "", seeds: str = "9000", max_steps: int = 120,
+            tasks: str = "bolt_to_tray") -> None:
+    stage_models.remote()
+    evaluate("base-example", seeds, max_steps, tasks, 0, output)
