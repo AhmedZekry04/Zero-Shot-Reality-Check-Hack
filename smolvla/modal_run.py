@@ -539,12 +539,17 @@ def train_final(dataset_uri: str, manifest_sha256: str, action_mode: str = "delt
         print(json.dumps({"checkpoint_tag": output, **result}, indent=2), flush=True)
 
 
-def prepare_submission(repo: Path, *, example: bool = False, abs_targets: bool = False) -> Path:
+def prepare_submission(repo: Path, *, example: bool = False, abs_targets: bool = False,
+                       tray_transport: bool = False) -> Path:
+    if tray_transport and (example or abs_targets):
+        raise ValueError("tray transport requires a delta SmolVLA checkpoint")
     module = ("base_example:ExamplePolicy" if example else
+              "smolvla.tray_transport:TrayTransportPolicy" if tray_transport else
               "smolvla.abs_adapter:AbsoluteUR12eSmolVLA" if abs_targets else "smolvla.policy:UR12eSmolVLA")
     repo.mkdir(parents=True)
     (repo / "smolvla").mkdir()
-    for name in ("policy.py", "data.py", "safety.py") + (("abs_adapter.py",) if abs_targets else ()):
+    extras = ("tray_transport.py", "tray_vision.py") if tray_transport else ("abs_adapter.py",) if abs_targets else ()
+    for name in ("policy.py", "data.py", "safety.py", *extras):
         shutil.copyfile(SOURCE / "smolvla" / name, repo / "smolvla" / name)
     if example:
         shutil.copyfile(SOURCE / "base_example.py", repo / "base_example.py")
@@ -570,10 +575,11 @@ def checkpoint_weights(tag: str) -> Path:
 
 @app.function(gpu=["L4", "A10G"], cpu=4, memory=16384, timeout=2400, block_network=True,
               volumes={str(ARTIFACTS): model_volume.with_mount_options(read_only=True)})
-def selftest(tag: str) -> None:
+def selftest(tag: str, tray_transport: bool = False) -> None:
     weights = checkpoint_weights(tag)
     repo = prepare_submission(Path("/scratch/smolvla-selftest"),
-                              abs_targets=inference_settings(weights).get("action_mode") == "abs")
+                              abs_targets=inference_settings(weights).get("action_mode") == "abs",
+                              tray_transport=tray_transport)
     shutil.copytree(SOURCE / "scripts", repo / "scripts")
     shutil.copytree(SOURCE / "rc_sdk", repo / "rc_sdk")
     result = subprocess.run(
@@ -590,15 +596,15 @@ def selftest(tag: str) -> None:
 @app.function(gpu=["L4", "A10G"], cpu=4, memory=16384, timeout=2700, max_containers=8,
               block_network=True, volumes={str(ARTIFACTS): model_volume.with_mount_options(read_only=True)})
 def eval_task(tag: str, task: str, seeds: str, max_steps: int, prefix: int, trace: bool = False,
-              motion: str = "") -> dict:
+              motion: str = "", tray_transport: bool = False) -> dict:
     started = time.monotonic()
     with TemporaryDirectory(prefix="smolvla-eval-", dir="/scratch") as work:
-        result = eval_in_scratch(Path(work), tag, task, seeds, max_steps, prefix, trace, motion)
+        result = eval_in_scratch(Path(work), tag, task, seeds, max_steps, prefix, trace, motion, tray_transport)
     return {**result, "compute_seconds": time.monotonic() - started}
 
 
 def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
-                    prefix: int, trace: bool, motion: str) -> dict:
+                    prefix: int, trace: bool, motion: str, tray_transport: bool = False) -> dict:
     import infra.eval as harness
     from infra.modal_eval import run_harness, setup
     from rc_runner.practice import act_timing
@@ -610,7 +616,8 @@ def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
     saved = ARTIFACTS / "base" if example else checkpoint_weights(tag)
     settings = inference_settings(saved)
     prefix = 1 if example else evaluation_prefix(settings, prefix)
-    repo = prepare_submission(work / "repo", example=example, abs_targets=settings.get("action_mode") == "abs")
+    repo = prepare_submission(work / "repo", example=example, abs_targets=settings.get("action_mode") == "abs",
+                              tray_transport=tray_transport)
     weights = work / "weights"
     weights.mkdir()
     for path in saved.iterdir():
@@ -765,7 +772,7 @@ def diagnose_motion(output: str, tag: str = "a4979fc-synthetic-baseline-r1") -> 
 
 
 def evaluate(tag: str, seeds: str, max_steps: int, tasks: str, prefix: int, output: str,
-             motion: str = "", max_containers: int = 0, protocol: str = "") -> dict:
+             motion: str = "", max_containers: int = 0, protocol: str = "", tray_transport: bool = False) -> dict:
     from statistics import mean
 
     sys.path.insert(0, str(REFERENCE))
@@ -778,7 +785,7 @@ def evaluate(tag: str, seeds: str, max_steps: int, tasks: str, prefix: int, outp
     by_task = {}
     worker = eval_task.with_options(max_containers=max_containers) if max_containers else eval_task
     for task_result in worker.starmap(
-        [(tag, task, seeds, max_steps, prefix, False, motion) for task in chosen], order_outputs=False
+        [(tag, task, seeds, max_steps, prefix, False, motion, tray_transport) for task in chosen], order_outputs=False
     ):
         name, stats = next(iter(task_result["tasks"].items()))
         by_task[name] = task_result
@@ -820,6 +827,8 @@ def evaluate(tag: str, seeds: str, max_steps: int, tasks: str, prefix: int, outp
               "act": timings, "summaries": summaries, "tasks": by_task}
     if protocol:
         report["benchmark_protocol"] = protocol
+    if tray_transport:
+        report["tray_transport"] = True
     if output:
         Path(output).write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({key: value for key, value in report.items() if key != "tasks"}), flush=True)
@@ -864,7 +873,7 @@ def real_baseline(tag: str = "a4979fc-real-baseline-r1", data_tag: str = "a4979f
 
 @app.local_entrypoint()
 def rescore(output: str, tag: str = "a4979fc-synthetic-baseline-r1", max_containers: int = 0,
-            protocol: str = "comparison") -> None:
+            protocol: str = "comparison", tray_transport: bool = False) -> None:
     from smolvla.final_data import COMPARISON_SEEDS, SELECTION_SEEDS
 
     if not 0 <= max_containers <= 8:
@@ -874,9 +883,9 @@ def rescore(output: str, tag: str = "a4979fc-synthetic-baseline-r1", max_contain
     group = SELECTION_SEEDS if protocol == "held-out" else COMPARISON_SEEDS
     screen = protocol == "screen"
     seeds = str(group.start) if screen else f"{group.start}-{group.stop - 1}"
-    selftest.remote(tag)
+    selftest.remote(tag, tray_transport)
     evaluate(tag, seeds, 600 if screen else 0, "", 8, output, motion="summary",
-             max_containers=max_containers, protocol=protocol)
+             max_containers=max_containers, protocol=protocol, tray_transport=tray_transport)
 
 
 @app.local_entrypoint()
