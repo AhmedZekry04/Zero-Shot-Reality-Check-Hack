@@ -16,10 +16,10 @@ from .pose_estimator import frame_triplet
 from .scene_perception import PartPose, ScenePerception
 from .skills import (
     CLOSING_LOCAL, DOWN, J1_RANGE, J3_RANGE, TABLE_Z, UP, MotionLimiter, arm_box_margin, arm_box_path_margin,
-    axis_turn, grasp_target,
+    axis_turn, grasp_target, palm_down_rotation,
     ROBOT_HOME_Q, limit_joint_step, palm_kinematics, yaw,
 )
-from .topdown import inventory as topdown_inventory, merge as topdown_merge
+from .topdown import NUTS as NUT_DIMS, inventory as topdown_inventory, merge as topdown_merge
 
 MIN_CONFIDENCE = 0.50
 # Active perception: at HOME the parked gripper hides parts from the left camera and the wrist camera sees the
@@ -31,6 +31,8 @@ SURVEY = __import__("os").environ.get("ZS_SURVEY", "1") != "0"  # A/B switch for
 TOPDOWN = __import__("os").environ.get("ZS_TOPDOWN", "1") != "0"  # classical wrist inventory (policy/topdown.py)
 DIAG = __import__("os").environ.get("ZS_DIAG", "0") == "1"  # evaluation-only logging
 CARRIED_REFINE = __import__("os").environ.get("ZS_CARRIED_REFINE", "1") != "0"
+TIP_OVER = __import__("os").environ.get("ZS_TIP", "1") != "0"  # push nuts standing on a flat over before picking
+CLOSED_PAD_TIP = 0.1381  # palm to closed fingertips (engine, 2F-140 closed); open: OPEN_PAD_TIP 0.1146
 ACT_BUDGET = 90.0
 STOP_PLANNING = 85.0
 FLANGE_SPEED_CAP = 0.40  # actual flange speed overshoots the commanded cap on abrupt changes; stop is 0.6
@@ -38,6 +40,16 @@ _FAST = __import__("os").environ.get("ZS_FAST", "1") != "0"
 LINEAR_STEP, ANGULAR_STEP, JOINT_STEP = (0.015, 0.045, 0.025) if _FAST else (0.006, 0.04, 0.02)  # per 50 ms step; big joint steps peak the flange over 0.6 m/s between 5 ms checks
 ORDER_WORDS = re.compile(r"\\b(then|before|after|first|followed)\\b", re.I)
 FLAT_HEIGHT = {"nut_m24": 0.01075, "nut_m30": 0.0128, "nut_m36": 0.0155, "washer_m33": 0.003}
+
+
+RING_PREFER = {"value": None}  # "nut" / "washer": which big ring (M36 nut, M33 washer) the instruction asks for
+
+
+def _ring_preference(instruction):
+    text = instruction.lower()
+    nut = bool(re.search(r"\bnuts?\b", text))
+    washer = bool(re.search(r"\b(?:washers?|rings?|spacers?)\b", text))
+    return "nut" if nut and not washer else "washer" if washer and not nut else None
 
 
 def _usable(poses):
@@ -62,7 +74,8 @@ def _wrist_rgb(obs):
 
 
 def _topdown_detections(obs, fixture):
-    return topdown_inventory(_wrist_rgb(obs), obs["proprio"]["joint_pos"], fixture=fixture)
+    return topdown_inventory(_wrist_rgb(obs), obs["proprio"]["joint_pos"], fixture=fixture,
+                             prefer=RING_PREFER["value"])
 
 
 def _topdown_poses(obs, fixture, *, detections=None):
@@ -189,6 +202,8 @@ def _destination(step, item, seats, support, fixture, grasp_axis):
         return center + (height - 0.017) * UP, UP, fixture[2] + np.pi / 6
     if seat.kind in ("tray", "hole_vertical") and item.kind == "washer":
         return center + height * UP, UP, None
+    if seat.kind == "tray" and item.kind == "nut":
+        return center + height * UP, UP, None
     return None
 
 
@@ -206,7 +221,7 @@ class AssemblyPlanner(CameraPlanner):
         position, rotation, jacobian = palm_kinematics(self.commanded)
         linear = waypoint.position - position
         angular = Rotation.from_matrix(waypoint.rotation @ rotation.T).as_rotvec()
-        linear *= min(0.5, LINEAR_STEP / max(np.linalg.norm(linear), 1e-9))
+        linear *= min(0.5, (getattr(waypoint, "speed", 0.0) or LINEAR_STEP) / max(np.linalg.norm(linear), 1e-9))
         angular *= min(0.5, ANGULAR_STEP / max(np.linalg.norm(angular), 1e-9))
         delta = jacobian.T @ np.linalg.solve(jacobian @ jacobian.T + 1e-4 * np.eye(6),
                                             np.r_[linear, angular])
@@ -233,6 +248,35 @@ class AssemblyPlanner(CameraPlanner):
         lift[2] = max(palm[2], TABLE_Z + 0.20)
         obs = yield _Move(lift, rotation, float(obs["proprio"]["gripper"] > 0.5))
         obs = yield _Move(lift, rotation, 1.0, hold=8)
+        return obs
+
+    def _tip_over(self, obs, part):
+        """Push a nut standing on one of its flats over onto a face: closed fingertips at 72% of its height move
+        slowly along its axis (PLA friction 1.2, so it tips long before it slides), away from the fixture."""
+        af, th = (v / 1000 for v in NUT_DIMS[part.part.part_id])
+        d = np.asarray(part.axis, float).copy()
+        d[2] = 0.0
+        d /= max(np.linalg.norm(d), 1e-9)
+        c = np.asarray(part.part.position, float).copy()
+        fixture = self.perception.fixture
+        if fixture is not None and (c[:2] - np.asarray(fixture[:2])) @ d[:2] < 0:
+            d = -d
+        _, reference, _ = palm_kinematics(obs["proprio"]["joint_pos"])
+        rotation = palm_down_rotation(np.cross(UP, d), reference, CLOSING_LOCAL)
+        palm_z = TABLE_Z + 0.72 * af + CLOSED_PAD_TIP
+        start = c - d * (th / 2 + 0.030)
+        end = c + d * (th / 2 + 0.012)
+        start[2] = end[2] = palm_z
+        above = start + 0.08 * UP
+        if DIAG:
+            print(f"[diag] tip_over {part.part.part_id} at={np.round(c, 3).tolist()} dir={np.round(d[:2], 2).tolist()}",
+                  flush=True)
+        obs = yield _Move(above, rotation, 0.0)
+        obs = yield _Move(above, rotation, 0.0, hold=8)
+        obs = yield _Move(start, rotation, 0.0, tolerance=0.004)
+        obs = yield _Move(end, rotation, 0.0, tolerance=0.004, speed=0.004)
+        lift = end + 0.12 * UP
+        obs = yield _Move(lift, rotation, 1.0)
         return obs
 
     def _survey(self, obs, xy):
@@ -264,6 +308,7 @@ class AssemblyPlanner(CameraPlanner):
     def _sequence(self, obs):
         self.stop_reason = None
         self.failures = []
+        RING_PREFER["value"] = _ring_preference(obs.get("instruction", ""))
         try:
             current, seats, goal = self.perception.start(obs)
         except (OSError, KeyError, ValueError):
@@ -323,6 +368,24 @@ class AssemblyPlanner(CameraPlanner):
             if part is None or (step.on_part_id and support is None):
                 self._note("missing_target_or_support")
                 continue
+            if (TIP_OVER and part.part.kind == "nut" and part.axis is not None and part.part.part_id in NUT_DIMS
+                    and abs(float(part.axis[2])) < 0.5):
+                try:
+                    obs = yield from self._tip_over(obs, part)
+                    if SURVEY:
+                        obs = yield from self._survey(obs, self._survey_point)
+                    learned = self.perception.coarse(self._frames(obs), obs["proprio"]["joint_pos"])
+                    measured = _topdown_poses(obs, None) if (SURVEY and TOPDOWN) else {}
+                    current = _usable(_combine(learned, measured).values())
+                except WaypointTimeout:
+                    self._note("tip_over_timeout")
+                part = current.get(step.part_id)
+                if DIAG and part is not None:
+                    print(f"[diag] after tip_over axis={None if part.axis is None else np.round(part.axis, 2).tolist()} "
+                          f"yaw={part.yaw_rad}", flush=True)
+                if part is None:
+                    self._note("missing_after_tip_over")
+                    continue
             failed = False
             for attempt in range(4):
                 try:

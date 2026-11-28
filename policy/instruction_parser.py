@@ -223,7 +223,7 @@ def parse_instruction(
         guessed = False
         if not plural and len(candidates) > 1 and confidence:
             top = max(confidence.get(p.part_id, 0.0) for p in candidates)
-            candidates = [p for p in candidates if confidence.get(p.part_id, 0.0) >= top - 0.2]
+            candidates = [p for p in candidates if confidence.get(p.part_id, 0.0) >= top - 0.07]
         if not plural and len(candidates) > 1:
             chosen = _goal_part(candidates, goal_by_id, motion)
             guessed = True

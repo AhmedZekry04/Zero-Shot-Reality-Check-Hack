@@ -33,7 +33,8 @@ V_MIN = 110                     # minimum brightness of a (possibly shadowed) pa
 WORKSPACE = ((0.43, 1.02), (-0.66, 0.42))   # bench area, base frame x and y (m); x < 0.43 holds a bolt-like room feature at (0.40, -0.20)
 MIN_SCORE = 0.15
 MIN_AREA_PX = 30
-HEX_HARMONIC = 0.085            # 6th-harmonic amplitude / mean radius separating a hexagon from a circle
+HEX_HARMONIC = 0.085
+LARGE_RING_HEX = float(__import__("os").environ.get("ZS_RING", "0.063"))  # M33 washer <= 0.061, M36 nut >= 0.065
 
 
 @dataclass(frozen=True)
@@ -104,7 +105,7 @@ def _width_profile(points, axis2d):
     return width(a), width(b), lo, hi
 
 
-def classify_blob(camera, contour, filled_area_px, hole_area_px, image_shape):
+def classify_blob(camera, contour, filled_area_px, hole_area_px, image_shape, prefer=None):
     """Return a Detection for one blob, or None if it does not look like a kit part."""
     px = contour.reshape(-1, 2).astype(float)
     if len(px) < 8:
@@ -162,7 +163,11 @@ def classify_blob(camera, contour, filled_area_px, hole_area_px, image_shape):
     eq_d = np.sqrt(4 * area_mm2 / np.pi)
     amp6, corner = _harmonic6(pts)
     if hole_frac >= 0.06:   # ring: nut (hexagon) or washer (circle)
-        hexagonal = amp6 >= HEX_HARMONIC
+        # large rings: the M33 washer reads amp6 <= 0.061 and the M36 nut (chamfered, looks round) >= 0.065
+        threshold = HEX_HARMONIC
+        if eq_d >= 52:  # the M36 nut or the M33 washer; the instruction's part kind decides the ambiguous band
+            threshold = {"nut": 0.040, "washer": HEX_HARMONIC}.get(prefer, LARGE_RING_HEX)
+        hexagonal = amp6 >= threshold
         if hexagonal:
             sku = min(NUTS, key=lambda k: abs(NUTS[k][0] * 1.02 - eq_d))
             af, th = NUTS[sku]
@@ -196,7 +201,7 @@ def classify_blob(camera, contour, filled_area_px, hole_area_px, image_shape):
                      None, {"eq_d": eq_d, "amp6": amp6, "unresolved_hole": 1.0}, 0.25)
 
 
-def inventory(rgb, joints, *, fixture=None, camera=None):
+def inventory(rgb, joints, *, fixture=None, camera=None, prefer=None):
     """All kit parts visible in a wrist image taken at `joints`. `fixture` (x, y, yaw) masks the fixture footprint."""
     camera = camera_rig(np.asarray(joints, float))[1] if camera is None else camera
     mask = part_mask(rgb)
@@ -215,7 +220,7 @@ def inventory(rgb, joints, *, fixture=None, camera=None):
         while child != -1:
             hole += cv2.contourArea(contours[child])
             child = hierarchy[0][child][0]
-        det = classify_blob(camera, contour, filled, hole, rgb.shape)
+        det = classify_blob(camera, contour, filled, hole, rgb.shape, prefer)
         if det is None:
             continue
         (x0, x1), (y0, y1) = WORKSPACE

@@ -75,6 +75,7 @@ class _Move:
     grip: float
     tolerance: float = 0.009
     hold: int = 0
+    speed: float = 0.0  # metres per 50 ms step; 0 keeps the planner default
 
 
 class CameraPlanner:
