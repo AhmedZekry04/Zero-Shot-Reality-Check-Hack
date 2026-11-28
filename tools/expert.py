@@ -408,7 +408,7 @@ def main():
             acts += ex.buf_act
             eps += [k] * len(ex.buf_act)
             instr += [ex.instruction] * len(ex.buf_act)
-            if len(set(eps)) >= 25:
+            if len(set(eps)) >= 10:
                 flush()
     flush()
     print(f"{a.task}: {stats} | samples {total} | {time.time() - t0:.0f}s", flush=True)

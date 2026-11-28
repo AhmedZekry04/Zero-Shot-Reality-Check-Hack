@@ -22,8 +22,22 @@ from safetensors.torch import save_file
 from policy.net import CHUNK, HOME_Q, MAX_STEP, BCNet, instruction_features
 
 
-def load(paths):
-    parts = [np.load(p) for p in paths]
+def load(paths, drop=None):
+    """Concatenate expert .npz files. `drop` maps a file stem ("t2a" for t2a.npz / t2a_partNN.npz) to the
+    episode ids (seeds) to leave out, e.g. failed attempts that should not be imitated."""
+    import os
+    import re
+
+    drop = drop or {}
+    parts = []
+    for p in paths:
+        d = dict(np.load(p))
+        stem = re.sub(r"_part\d+$", "", os.path.basename(p)[:-4])
+        if stem in drop:
+            keep = ~np.isin(d["eps"], np.asarray(drop[stem]))
+            d = {k: v[keep] for k, v in d.items()}
+        if len(d["acts"]):
+            parts.append(d)
     cat = {k: np.concatenate([d[k] for d in parts]) for k in ("imgs", "props", "acts", "eps", "instr")}
     # make episode ids unique across files
     offset, eps = 0, []
@@ -42,9 +56,10 @@ def main():
     ap.add_argument("--steps", type=int, default=15000)
     ap.add_argument("--batch", type=int, default=256)
     ap.add_argument("--exec-steps", type=int, default=4)
+    ap.add_argument("--drop", default="", help="JSON file {file_stem: [episode ids]} of episodes to leave out")
     a = ap.parse_args()
     files = sorted(glob.glob(f"{a.data}/*.npz"))
-    d = load(files)
+    d = load(files, json.loads(Path(a.drop).read_text()) if a.drop else None)
     imgs, props, acts, eps, instr = d["imgs"], d["props"], d["acts"], d["eps"], d["instr"]
     n = len(acts)
     targets = np.zeros((n, CHUNK, 7), np.float32)
