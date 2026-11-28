@@ -68,6 +68,10 @@ python tools/train_bc.py --data data/v1 --out runs/isaac_v1                # sam
 # or inside Modal: mount the volume at /data and pass --data /data/render/v1
 ```
 
+Checked: `train_bc.py` from `devin/1795870157-hidden-task-eval` loads `render/v1` (5,249 samples, 33 episodes) and trains
+on it. On `dev`, `policy/net.py` uses `img.view(...)`, which fails on the non-contiguous augmented crop with any
+data. PR #1 already changes it to `reshape`.
+
 To mix the frames with MuJoCo data, put both sets of `.npz` files in one `--data` directory. Episode ids are the seeds,
 so give the two sets disjoint seed ranges. The `goals`/`goal_eps` keys match the goal-conditioned loader on
 `devin/1795870157-hidden-task-eval`.
