@@ -764,7 +764,8 @@ class Expert:
                 return False
             g, kind = pos, "flat"
             r_g = r_now
-            z = EXPERT_TABLE_Z + pad + 0.001
+            support_z = pos[2] - 0.5 * part.thickness
+            z = (support_z if support_z > EXPERT_TABLE_Z + 0.02 else EXPERT_TABLE_Z) + pad + 0.001
         else:  # nut
             g, kind = pos, "nut"
             closing = rot @ self.nut_flat_normal_body(name)

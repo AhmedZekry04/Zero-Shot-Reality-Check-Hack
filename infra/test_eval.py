@@ -854,7 +854,7 @@ class EvaluationTest(unittest.TestCase):
 
         expert = Expert.__new__(Expert)
         expert.env = Mock()
-        expert.env._parts = {"washer": SimpleNamespace(part=SimpleNamespace(shape="washer"))}
+        expert.env._parts = {"washer": SimpleNamespace(part=SimpleNamespace(shape="washer", thickness=0.004))}
         expert.env.part_pose.return_value = np.zeros(3), np.eye(3)
         expert.palm = Mock(return_value=(np.zeros(3), np.eye(3)))
         expert.pad_tip = 0.15
@@ -865,6 +865,15 @@ class EvaluationTest(unittest.TestCase):
                          if call.kwargs["label"] in ("descend", "close")]
         self.assertEqual(len(grasp_heights), 4)
         np.testing.assert_allclose(grasp_heights, EXPERT_TABLE_Z + expert.pad_tip + 0.001)
+
+        expert.go.reset_mock()
+        support = EXPERT_TABLE_Z + 0.10
+        expert.env.part_pose.return_value = np.array([0.5, -0.1, support + 0.002]), np.eye(3)
+        self.assertFalse(expert.pick("washer"))
+        grasp_heights = [call.args[1] for call in expert.go.call_args_list
+                         if call.kwargs["label"] in ("descend", "close")]
+        self.assertEqual(len(grasp_heights), 4)
+        np.testing.assert_allclose(grasp_heights, support + expert.pad_tip + 0.001)
 
     def test_expert_eval_uses_default_safety_without_an_opt_in_flag(self):
         from contextlib import redirect_stderr, redirect_stdout
