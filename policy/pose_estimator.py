@@ -53,7 +53,15 @@ class PoseEstimator:
 
     @torch.inference_mode()
     def estimate(self, obs: dict, *, goal: bool = False) -> dict[str, PoseEstimate]:
-        frames = frame_triplet(obs["goal" if goal else "images"])
+        if goal and not self.supports_goal:
+            raise ValueError("pose checkpoint was not trained on goal views")
+        if goal:
+            try:
+                frames = frame_triplet(obs["goal"])
+            except KeyError as exc:
+                raise ValueError("goal pose inference requires all goal images") from exc
+        else:
+            frames = frame_triplet(obs["images"])
         joints = [0.0] * 6 if goal else obs["proprio"]["joint_pos"]
         if self.keypoints:
             pixels, visibility, corrections = self.landmarks(frames)

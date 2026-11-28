@@ -1906,6 +1906,10 @@ class EvaluationTest(unittest.TestCase):
                         self.assertIs(estimator.supports_goal, count > 0)
                         if count:
                             CameraPolicy().load()
+                            with self.assertRaisesRegex(ValueError, "requires all goal images"):
+                                estimator.estimate({}, goal=True)
+                            with self.assertRaisesRegex(ValueError, "requires all goal images"):
+                                estimator.estimate({"goal": {}}, goal=True)
                         else:
                             with self.assertRaisesRegex(ValueError, "not trained on goal views"):
                                 estimator.estimate({}, goal=True)
