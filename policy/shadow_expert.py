@@ -305,6 +305,8 @@ class ObservedExpert(Expert):
             position, _ = self.env.part_pose(name)
             if self._wrist_down(position[:2], max(.25, position[2] + .21), "hover refine"):
                 self._refine(held=False)
+            if self.env.part(name).part.shape == "washer":
+                self.orient_for_pick()
         return super()._grasp_part(name, adjustment, near_head=near_head)
 
     def _resolve_part(self, sku, pending):
@@ -491,13 +493,13 @@ class ObservedExpert(Expert):
                 return "missing_target_or_support"
             kind = self.env.seats[goal.seat].kind if goal.seat else ""
             for attempt in range(3):
-                if self.env._goal_ok(goal):
-                    break
                 if attempt:
                     if self.grasp is not None:
                         self.release()
                     if not self._refine(held=False):
                         return "unconfirmed_retry"
+                if self.env._goal_ok(goal):
+                    break
                 if self.pick(goal.part, for_bore=kind == "hole_vertical" and not goal.on,
                              for_pocket=kind == "hex_pocket", near_head=bool(goal.on)):
                     if kind == "hex_pocket" and goal.part not in self.env.measured_nut_yaw:

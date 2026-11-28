@@ -30,29 +30,34 @@ class EvaluationTest(unittest.TestCase):
                           np.array([0., 0., 1.]), None, .9)
         obs = dict(instruction="Center the washer over the largest hole, then insert the M30 bolt through it.",
                    proprio=dict(joint_pos=ROBOT_HOME_Q, joint_vel=[0.] * 6, gripper=1.))
-        for observed, reobserved, dropped in ((True, False, False), (False, True, False),
-                                               (False, False, False), (False, False, True)):
-            with self.subTest(observed=observed, reobserved=reobserved, dropped=dropped):
+        for observed, reobserved, outcome in ((True, False, "placed"), (False, True, "placed"),
+                                               (False, False, "placed"), (False, False, "dropped"),
+                                               (False, False, "failed")):
+            with self.subTest(observed=observed, reobserved=reobserved, outcome=outcome):
                 perception = Mock(fixture=fixture, native_wrist=False, goal_motion=None)
                 perception.start.return_value = ([bolt, washer], seat_observations(fixture), [])
                 expert = ObservedExpert(ShadowScene(load_scene_model()), perception, Mock())
                 expert.pick = Mock(return_value=True)
                 expert._confirm_release = Mock(return_value=reobserved)
+                expert._refine = Mock(return_value=False)
 
                 def place(name, goal, kind):
-                    if dropped:
+                    if outcome == "dropped":
                         raise HeldPartDropped
                     target, _ = expert.env.seated_pose(goal)
                     rotation = np.eye(3) if name == "washer_m33" else np.array([[0, 0, -1], [0, 1, 0], [1, 0, 0]])
                     expert.env.set_pose(name, target, rotation)
                     expert.measured_release = observed
+                    return outcome == "placed"
 
                 expert.place = place
                 completed = observed or reobserved
-                want = "held_part_dropped" if dropped else "plan_complete" if completed else "unconfirmed_release"
+                want = {"dropped": "held_part_dropped", "failed": "unconfirmed_retry"}.get(
+                    outcome, "plan_complete" if completed else "unconfirmed_release")
                 self.assertEqual(expert.run_observed(obs, ROBOT_HOME_Q), want)
                 self.assertEqual(expert.pick.call_count, 2 if completed else 1)
-                self.assertEqual(expert._confirm_release.call_count, 0 if observed or dropped else 2 if completed else 1)
+                self.assertEqual(expert._confirm_release.call_count,
+                                 0 if observed or outcome != "placed" else 2 if completed else 1)
 
     def test_release_confirmation_refines_only_from_a_reached_hover(self):
         from unittest.mock import Mock
@@ -139,6 +144,36 @@ class EvaluationTest(unittest.TestCase):
                 np.testing.assert_allclose(expert.env.fixture, expected)
                 tray, = [seat for seat in seat_observations(expected) if seat.kind == "tray"]
                 np.testing.assert_allclose(expert.env.seats["tray"].xy, tray.position[:2])
+
+    def test_observed_washer_grasp_restores_pick_orientation_after_wrist_motion(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.scene_model import load_scene_model
+        from policy.shadow_expert import ObservedExpert, Part, ShadowScene
+
+        expert = ObservedExpert(ShadowScene(load_scene_model()), Mock(native_wrist=True), Mock())
+        name = "washer_m33"
+        expert.env._parts[name] = SimpleNamespace(part=Part.from_sku(name))
+        expert.env.set_pose(name, np.array([.65, -.3, .003]), np.eye(3))
+        calls = Mock()
+        expert._wrist_down = calls.hover
+        expert._refine = calls.refine
+        expert.orient_for_pick = calls.orient
+        with patch("policy.skills.Expert._grasp_part", side_effect=calls.grasp):
+            calls.hover.return_value = True
+            expert._grasp_part(name)
+            self.assertEqual([call[0] for call in calls.mock_calls], ["hover", "refine", "orient", "grasp"])
+            calls.reset_mock()
+            calls.hover.return_value = False
+            expert._grasp_part(name)
+            self.assertEqual([call[0] for call in calls.mock_calls], ["hover", "orient", "grasp"])
+            calls.reset_mock()
+            expert.perception.native_wrist = False
+            expert._grasp_part(name)
+            self.assertEqual([call[0] for call in calls.mock_calls], ["grasp"])
 
     def test_observed_expert_does_not_seat_nut_at_unmeasured_yaw(self):
         from dataclasses import replace
