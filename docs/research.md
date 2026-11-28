@@ -121,6 +121,7 @@ not submission scores.
 | Matched BC | 1,035 demos / 290,030 frames | 357.74 s / H100 | 24.32 | 0.42 | 6.25% (2/32) | 14.5 ms | 2.80 s | 2,702 MiB |
 | Matched Goal-CNN | same | 521.26 s / H100 | 13.02 | 0.68 | 3.13% (1/32) | 22.3 ms | 2.79 s | 2,701 MiB |
 | Matched Goal-attention | same | 527.04 s / H100 | 14.00 | 0.37 | 3.13% (1/32) | 24.5 ms | 2.83 s | 2,702 MiB |
+| π0.5 LoRA pilot (RTX PRO 6000 eval) | 187 demos / 50,701 frames | 340.35 s / H100 | 0.053 | 0.096 | 0% (0/32) | 168.9 ms | 77.62 s | 12,725 MiB |
 
 The leaderboard baseline is a submission reference only: the participant bundle does not
 identify its policy or weights. No learned checkpoint here has demonstrated that it clears 55.
@@ -315,6 +316,16 @@ fits the timing budget by projection, but has not been tested for closed-loop in
 accuracy; the short probe was not run on the judge's Blackwell GPU. Keep π0.5 fourth: the
 timing is workable for a long prefix, but UR12e adaptation, normalization and goal handling
 must be validated before it can displace either lightweight candidate.
+
+The closed-loop rank-16 LoRA pilot used 187 successful 224×224 demonstrations,
+300 H100 updates, and the same scored public and mock harness on an NVIDIA RTX
+PRO 6000 Blackwell Server Edition. All 32 repetitions scored without protocol
+failures; the maximum cumulative `/act` time was 12.473 s against a 90 s budget.
+Public points were 0.053 versus Goal-CNN's 13.02, and no task completed. The
+pilot used a smaller dataset than Goal-CNN, so this is not an equal-data
+architecture comparison. Do not scale up or submit this pilot. The report and
+the Gemma terms and notice are in the private `v13-pi05-lora-r1/pi05-pilot`
+artifacts; redistribution is unconfirmed.
 
 ### H100 training notes for agents
 
