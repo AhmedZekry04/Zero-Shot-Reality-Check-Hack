@@ -840,6 +840,36 @@ class EvaluationTest(unittest.TestCase):
         np.testing.assert_array_equal(contiguous_chunk_mask(segments)[:, :3],
                                       [[True, True, False], [True, False, False], [True, False, False]])
 
+    def test_recorder_v2_probe_renders_saved_physics_not_live_state(self):
+        from unittest.mock import patch
+
+        import mujoco
+        import numpy as np
+        from rc_engine.tasks import builtin_catalog
+
+        from tools.recorder_v2 import frames, render_state
+
+        env = builtin_catalog().make("bolt_to_tray")
+        try:
+            model, data = env.model, env.data
+            env._refresh_scene_kinematics()
+            spec = mujoco.mjtState.mjSTATE_INTEGRATION
+            saved = np.empty(mujoco.mj_stateSize(model, spec))
+            mujoco.mj_getState(model, data, saved, spec)
+            camera = model.camera("wrist").id
+
+            def sample_pose(render_data, _camera, size):
+                return np.broadcast_to(render_data.cam_xpos[camera], (*size[::-1], 3)).copy()
+
+            with patch.object(env, "_grab", side_effect=sample_pose):
+                expected = frames(env)
+                data.qpos[0] += 0.2
+                env._refresh_scene_kinematics()
+                self.assertFalse(np.array_equal(frames(env), expected))
+                np.testing.assert_array_equal(render_state(env, saved), expected)
+        finally:
+            env.close()
+
     def test_recorder_v2_official_instruction_pool_contains_no_metric_skus(self):
         from .training_pack import pack
 

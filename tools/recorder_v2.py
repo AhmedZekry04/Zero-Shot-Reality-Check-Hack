@@ -21,6 +21,14 @@ def frames(env):
     return np.concatenate([env._grab(env.data, name, (WIDTH, HEIGHT)) for name in CAMS], axis=-1)
 
 
+def render_state(env, state):
+    """Render a captured integration state on a reset probe environment."""
+    mujoco.mj_setState(env.model, env.data, np.asarray(state, dtype=np.float64),
+                       mujoco.mjtState.mjSTATE_INTEGRATION)
+    env._refresh_scene_kinematics()
+    return frames(env)
+
+
 def pose_label(env, name):
     body = env.part_body[name]
     part = env._parts[name].part

@@ -57,8 +57,7 @@ def make_expert(task, recorder=None):
                   a4979fc_guard=True, recorder=recorder)
 
 
-def render_probe(backend, fixtures):
-    os.environ["MUJOCO_GL"] = os.environ["PYOPENGL_PLATFORM"] = backend
+def render_probe(fixtures):
     from tools.recorder_v2 import frames
 
     class Probe:
@@ -67,7 +66,8 @@ def render_probe(backend, fixtures):
 
         def capture(self, expert, _delta, _grip):
             if expert.steps in (0, 24, 80):
-                self.samples.append((expert.steps, expert.env.state_hash(), frames(expert.env).tobytes()))
+                snapshot = expert.env.replay_snapshot()
+                self.samples.append((expert.steps, snapshot["state"], frames(expert.env).tobytes()))
 
     samples = {}
     for task, seed in fixtures:
@@ -86,28 +86,35 @@ def render_probe(backend, fixtures):
 
 @app.function(cpu=2, memory=4096, timeout=600)
 def probe_osmesa(fixtures):
-    return render_probe("osmesa", fixtures)
+    os.environ["MUJOCO_GL"] = os.environ["PYOPENGL_PLATFORM"] = "osmesa"
+    return render_probe(fixtures)
 
 
 @app.function(gpu=GPU, cpu=2, memory=4096, timeout=600)
 def probe_egl(fixtures, cpu_samples):
+    os.environ["MUJOCO_GL"] = os.environ["PYOPENGL_PLATFORM"] = "egl"
     import numpy as np
     from infra.recording_schema import HEIGHT, WIDTH
+    from tools.recorder_v2 import render_state
 
-    egl_samples = render_probe("egl", fixtures)
     diffs = []
     for task, seed in fixtures:
-        for (step, hash_a, x), (step_b, hash_b, y) in zip(cpu_samples[(task, seed)], egl_samples[(task, seed)], strict=True):
-            if (step, hash_a) != (step_b, hash_b):
-                raise RuntimeError("Mismatch in probe physics; cannot compare pixels")
-            a, b = (np.frombuffer(frame, dtype=np.uint8).reshape(HEIGHT, WIDTH, 9) for frame in (x, y))
-            views = []
-            for index, name in enumerate(("wrist", "left", "right")):
-                i = index * 3
-                diff = np.abs(a[..., i:i + 3].astype(np.int16) - b[..., i:i + 3])
-                views.append(dict(camera=name, mean_abs=float(diff.mean()), max_abs=int(diff.max()),
-                                  changed_fraction=float((diff != 0).any(axis=-1).mean())))
-            diffs.append(dict(task=task, seed=seed, step=step, views=views))
+        expert = make_expert(task)
+        env = expert.env
+        try:
+            env.reset(seed, {"profile": "public"})
+            for step, state, rgb in cpu_samples[(task, seed)]:
+                a = np.frombuffer(rgb, dtype=np.uint8).reshape(HEIGHT, WIDTH, 9)
+                b = render_state(env, state)
+                views = []
+                for index, name in enumerate(("wrist", "left", "right")):
+                    i = index * 3
+                    diff = np.abs(a[..., i:i + 3].astype(np.int16) - b[..., i:i + 3])
+                    views.append(dict(camera=name, mean_abs=float(diff.mean()), max_abs=int(diff.max()),
+                                      changed_fraction=float((diff != 0).any(axis=-1).mean())))
+                diffs.append(dict(task=task, seed=seed, step=step, views=views))
+        finally:
+            env.close()
     return diffs
 
 
