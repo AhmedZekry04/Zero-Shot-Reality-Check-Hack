@@ -81,6 +81,10 @@ class AssemblyPlanner(CameraPlanner):
         self.perception = perception
         self.stop_reason = None
 
+    def _frames(self, obs):
+        native_wrist = getattr(self.perception, "native_wrist", False) is True
+        return frame_triplet(obs["images"], native_wrist=native_wrist)
+
     def _command_delta(self, _joints, waypoint):
         position, rotation, jacobian = palm_kinematics(self.commanded)
         linear = waypoint.position - position
@@ -114,7 +118,7 @@ class AssemblyPlanner(CameraPlanner):
         for index, step in enumerate(steps):
             joints = obs["proprio"]["joint_pos"]
             if index:
-                current = _usable(self.perception.coarse(frame_triplet(obs["images"]), joints).values())
+                current = _usable(self.perception.coarse(self._frames(obs), joints).values())
             part = current.get(step.part_id)
             support = current.get(step.on_part_id)
             if step.on_part_id in prior:
@@ -160,7 +164,7 @@ class AssemblyPlanner(CameraPlanner):
                 and np.any(np.abs(local) > np.array([.125, .115]) + .06))
 
     def _missed_placement(self, obs, step, center, fixture):
-        frames = frame_triplet(obs["images"])
+        frames = self._frames(obs)
         joints = obs["proprio"]["joint_pos"]
         candidate = self.perception.coarse(frames, joints).get(step.part_id)
         if candidate is None or candidate.probability < MIN_CONFIDENCE:
@@ -195,7 +199,7 @@ class AssemblyPlanner(CameraPlanner):
         else:
             target, rotation = grasp
             obs = yield _Move(target + 0.10 * UP, rotation, 1.0)
-        frames = frame_triplet(obs["images"])
+        frames = self._frames(obs)
         joints = obs["proprio"]["joint_pos"]
         refined = self.perception.refine_part(frames, joints, part)
         if attempt and (refined is part or refined.probability < MIN_CONFIDENCE):
@@ -242,7 +246,7 @@ class AssemblyPlanner(CameraPlanner):
         raised[2] = max(raised[2], hover[2])
         obs = yield _Move(raised, carried_rotation, 0.0)
         obs = yield _Move(hover, rotation, 0.0)
-        frames = frame_triplet(obs["images"])
+        frames = self._frames(obs)
         joints = obs["proprio"]["joint_pos"]
         if step.target_seat_id and part.part.kind in ("bolt", "washer"):
             palm, _, _ = palm_kinematics(joints)

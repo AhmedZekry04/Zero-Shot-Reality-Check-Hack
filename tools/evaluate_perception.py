@@ -16,15 +16,16 @@ from rc_engine.tasks import builtin_catalog
 
 from infra.recording_schema import PHASES
 from infra.suite import MOCK, PACK, PUBLIC
-from policy.camera_geometry import camera_rig, project
+from policy.camera_geometry import calibrated_rig, camera_rig, project
 from policy.fixture_pose import SEATS, seat_observations
+from policy.pose_estimator import RGBViews
 from policy.scene_perception import ScenePerception
 from policy.skills import CLOSING_LOCAL, arm_box_margin, palm_down_rotation, palm_kinematics
 from policy.skills import branch_ik
-from tools.check_side_calibration import BASE, images
+from tools.check_side_calibration import BASE, images, rig
 
 
-def hover(env, point):
+def hover(env, point, *, render=images):
     """Render a pre-contact view from reachable IK, without changing parts or stepping physics."""
     home = env.data.qpos[:6].copy()
     _, r, _ = palm_kinematics(home)
@@ -48,13 +49,17 @@ def hover(env, point):
     env.data.qpos[:6] = q
     mujoco.mj_forward(env.model, env.data)
     try:
-        return q, images(env)
+        return q, render(env)
     finally:
         env.data.qpos[:6] = home
         mujoco.mj_forward(env.model, env.data)
 
 
-def capture(task, first, last, path):
+def native_images(env):
+    return RGBViews(images(env), env._grab(env.data, "wrist", (512, 288)))
+
+
+def capture(task, first, last, path, *, native=False):
     catalog = builtin_catalog()
     load_packs(PACK, catalog)
     env = catalog.make(task)
@@ -64,7 +69,8 @@ def capture(task, first, last, path):
     try:
         for seed in range(first, last + 1):
             env.reset(seed, {"profile": "public"})
-            frames, joints = images(env), env.data.qpos[:6].copy()
+            render = native_images if native else images
+            frames, joints = render(env), env.data.qpos[:6].copy()
             names, positions, axes, yaws = [], [], [], []
             hover_frames, hover_joints, hover_valid = [], [], []
             for part in env.task.parts:
@@ -74,18 +80,24 @@ def capture(task, first, last, path):
                 axis, angle = part_orientation(part.part.shape, rot)
                 axes.append(axis)
                 yaws.append(angle)
-                q, frame = hover(env, pt)
+                q, frame = hover(env, pt, render=render)
                 hover_frames.append(frame if frame is not None else frames)
                 hover_joints.append(q)
                 hover_valid.append(frame is not None)
             goal = next((env.seats[g.seat] for g in env.task.goals if g.seat), env.seats["tray"])
             seat_q, seat_frame = hover(env, np.r_[goal.xy, goal.top_z])
+            extra = {}
+            if native:
+                extra = dict(wrist=frames.wrist, hover_wrist=[frame.wrist for frame in hover_frames],
+                             cameras=rig(env))
+                frames = frames.standard
+                hover_frames = [frame.standard for frame in hover_frames]
             np.savez_compressed(path / f"{seed}.npz", frames=frames, joints=joints, names=names, xyz=positions,
                                 axes=axes, yaws=yaws, hover_frames=hover_frames, hover_joints=hover_joints,
                                 hover_valid=hover_valid, fixture=[env.fixture_pose.x, env.fixture_pose.y,
                                                                   env.fixture_pose.yaw],
                                 seat_frame=seat_frame if seat_frame is not None else frames,
-                                seat_q=seat_q, seat_valid=seat_frame is not None)
+                                seat_q=seat_q, seat_valid=seat_frame is not None, **extra)
     finally:
         env.close()
     print(f"{task}: cached {last - first + 1} seeds in [{first}, {last}]", flush=True)
@@ -131,11 +143,25 @@ def fixture_rows(fixture, truth, label, task, seed):
                    yaw=angle_delta(fixture[2], truth[2]) if name in fit else None)
 
 
-def evaluate(root, weights):
+def calibration_rows(model, frames, truth, joints, task, seed, counts):
+    learned = model.detector.side_correction(frames)
+    selected = "runtime" if model.detector.learned_calibration else "bench"
+    for method, delta in ((selected, model.correction), ("learned", np.insert(learned, 1, 0., axis=0))):
+        estimated = calibrated_rig(joints, delta)
+        for i, name in enumerate(("left", "right")):
+            index = 2 * i
+            rel = truth[index, 3:12].reshape(3, 3).T @ estimated[index, 3:12].reshape(3, 3)
+            yield dict(method=method, side=name, task=task, seed=seed, inliers=counts[i],
+                       mm=float(1000 * np.linalg.norm(truth[index, :3] - estimated[index, :3])),
+                       deg=float(np.rad2deg(np.linalg.norm(cv2.Rodrigues(rel)[0]))),
+                       bounded=bool(np.isfinite(delta[index]).all() and np.max(np.abs(delta[index])) <= 2))
+
+
+def evaluate(root, weights, *, tasks=PUBLIC + MOCK):
     model = ScenePerception(weights, device="cpu")
-    timings, rows = defaultdict(list), []
+    timings, rows, calibration = defaultdict(list), [], []
     unmatched = Counter()
-    for task in PUBLIC + MOCK:
+    for task in tasks:
         paths = sorted((root / task).glob("*.npz"))
         catalog = builtin_catalog()
         load_packs(PACK, catalog)
@@ -154,7 +180,11 @@ def evaluate(root, weights):
                     d["yaws"] = [np.arctan2(a[1], a[0]) if s.startswith("bolt_") and
                                  np.linalg.norm(a[:2]) > 0.25 else np.nan
                                  for s, a in zip(d["names"], d["axes"], strict=True)]
-            timing(model.calibrate, timings, "calibrate_with_fixture", frames, joints)
+            counts = timing(model.calibrate, timings, "calibrate_with_fixture", frames, joints)
+            if "cameras" in d and model.detector.metric_offsets:
+                calibration.extend(calibration_rows(model, frames, d["cameras"], joints, task, seed, counts))
+            if "wrist" in d and model.detector.native_wrist:
+                frames = RGBViews(frames, d["wrist"])
             coarse = timing(model.coarse, timings, "coarse", frames, joints)
             unmatched.update(sku.split("_", 1)[0] for sku in set(coarse) - set(d["names"]))
             fixture_refined = (timing(model.refine_fixture, timings, "refine_fixture", d["seat_frame"], d["seat_q"])
@@ -163,15 +193,18 @@ def evaluate(root, weights):
             rows.extend(fixture_rows(fixture_refined, d["fixture"], "wrist", task, seed))
             for i, sku in enumerate(d["names"]):
                 fit = coarse.get(sku)
+                hover_frame = d["hover_frames"][i]
+                if "hover_wrist" in d and model.detector.native_wrist:
+                    hover_frame = RGBViews(hover_frame, d["hover_wrist"][i])
                 refined = (timing(model.refine_part, timings, "refine_part",
-                                  d["hover_frames"][i], d["hover_joints"][i], fit)
+                                  hover_frame, d["hover_joints"][i], fit)
                            if fit is not None and d["hover_valid"][i] else fit)
                 for stage, estimate in (("coarse", fit), ("wrist", refined)):
                     rows.append(part_row(estimate, d["xyz"][i], d["yaws"][i], stage, sku, task, seed,
                                          stage == "wrist" and refined is not fit))
         env.close()
         print(f"Scored {task}: {len(paths)} episodes", flush=True)
-    return dict(rows=rows, timings=timings, unmatched_task_sku=unmatched)
+    return dict(rows=rows, timings=timings, unmatched_task_sku=unmatched, calibration=calibration)
 
 
 def evaluate_recorder(root, weights):

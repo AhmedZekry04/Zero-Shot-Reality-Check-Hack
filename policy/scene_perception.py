@@ -12,7 +12,7 @@ from .camera_geometry import calibrated_rig, project, triangulate
 from .fixture_pose import estimate_fixture, seat_observations
 from .goal_difference import goal_differences
 from .instruction_parser import PartObservation
-from .pose_estimator import PoseEstimator, frame_triplet
+from .pose_estimator import PoseEstimator, frame_triplet, standard_frames
 from .side_calibration import SIZE, SideCalibrator
 from .skills import ROBOT_HOME_Q, TABLE_Z
 
@@ -141,11 +141,21 @@ class ScenePerception:
         weights = Path(weights or os.environ.get("RC_WEIGHTS_DIR", "/weights"))
         self.calibrator = SideCalibrator(weights)
         self.detector = PoseEstimator(weights, device=device)
+        self.native_wrist = self.detector.native_wrist
         self.correction = None
         self.fixture = None
 
     def calibrate(self, frames, joints):
+        frames = standard_frames(frames)
         self.correction, counts = self.calibrator.estimate(frames)
+        modes = self.detector.learned_calibration
+        selected = [i for i, (name, count) in enumerate(zip(("left", "right"), counts, strict=True))
+                    if modes.get(name) == "always" or (modes.get(name) == "fallback" and not count)]
+        if selected:
+            learned = self.detector.side_correction(frames)
+            for i in selected:
+                if np.isfinite(learned[i]).all() and np.max(np.abs(learned[i])) <= 2:
+                    self.correction[2 * i] = learned[i]
         self.fixture = estimate_fixture(frames, self.rig(joints))
         return counts
 
@@ -172,22 +182,23 @@ class ScenePerception:
                    for other in result.values()):
                 continue
             axis = _axis(xy[:, k], confidence[:, k], cameras, support, p, sku)
-            result[sku] = _part_pose(sku, p, axis, max(confidence[support, k, 0]), frames, cameras,
+            result[sku] = _part_pose(sku, p, axis, max(confidence[support, k, 0]), standard_frames(frames), cameras,
                                      tuple(np.flatnonzero(support)))
         return result
 
     def start(self, obs):
         """Calibrate at HOME; pass each PartPose.part and the returned seats to the parser."""
-        frames = frame_triplet(obs["images"])
+        native_wrist = getattr(self, "native_wrist", False)
+        frames = frame_triplet(obs["images"], native_wrist=native_wrist)
         joints = obs["proprio"]["joint_pos"]
         self.calibrate(frames, joints)
         current = self.coarse(frames, joints)
         seats = seat_observations(self.fixture) if self.fixture is not None else []
-        goal_frames = frame_triplet(obs["goal"])
+        goal_frames = frame_triplet(obs["goal"], native_wrist=native_wrist)
         goal = self.coarse(goal_frames, ROBOT_HOME_Q)
         views = (0, 1, 2) if np.max(np.abs(np.asarray(joints) - ROBOT_HOME_Q)) < .01 else (0, 2)
         self.goal_motion = goal_differences(
-            frames, goal_frames, self.rig(joints),
+            standard_frames(frames), standard_frames(goal_frames), self.rig(joints),
             {name: pose.part for name, pose in current.items()},
             {name: pose.part for name, pose in goal.items()}, views,
         )
@@ -207,14 +218,14 @@ class ScenePerception:
         point, support = fit
         axis = _axis(xy[:, part], confidences[:, part], cameras, support, point, sku)
         refined = _part_pose(sku, point, axis if axis is not None else coarse.axis,
-                             coarse.probability, frames, cameras, (1,))
+                             coarse.probability, standard_frames(frames), cameras, (1,))
         return replace(refined, yaw_rad=coarse.yaw_rad) if refined.yaw_rad is None else refined
 
     def refine_fixture(self, frames, joints):
         """Add a wrist silhouette to the fixed bench cameras while approaching a seat."""
         if self.fixture is None:
             return None
-        fitted = estimate_fixture(frames, self.rig(joints), prior=self.fixture, views=(0, 1, 2))
+        fitted = estimate_fixture(standard_frames(frames), self.rig(joints), prior=self.fixture, views=(0, 1, 2))
         if fitted is None or np.linalg.norm(fitted[:2] - self.fixture[:2]) > 0.03:
             return self.fixture
         return fitted

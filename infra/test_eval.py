@@ -11,6 +11,75 @@ from .suite import DEFAULT_SEEDS, MOCK, PACK, PUBLIC, suite_mean, summarize
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_scene_checkpoint_decodes_native_wrist_and_keeps_standard_fallback(self):
+        import base64
+        from io import BytesIO
+        from unittest.mock import Mock
+
+        import numpy as np
+        from PIL import Image
+        import torch
+
+        from policy.pose_estimator import PoseEstimator, RGBViews, frame_triplet
+
+        def image(size):
+            with BytesIO() as buffer:
+                Image.new("RGB", size).save(buffer, format="JPEG")
+                return base64.b64encode(buffer.getvalue())
+
+        field = {name: image((640, 360)) for name in ("left", "wrist", "right")}
+        views = frame_triplet(field, native_wrist=True)
+        self.assertIsInstance(views, RGBViews)
+        self.assertEqual(views.wrist.shape, (288, 512, 3))
+        self.assertEqual(views.standard.shape, (3, 144, 256, 3))
+        self.assertIsInstance(frame_triplet(field), np.ndarray)
+        field["wrist"] = image((256, 144))
+        self.assertIsInstance(frame_triplet(field, native_wrist=True), np.ndarray)
+
+        def model(frames):
+            batch, n, height, width, _ = frames.shape
+            logits = torch.tensor([0., 1., 2.]).expand(batch, n, 1, 3) + n
+            return torch.zeros((batch, n, 1, 3, height // 4, width // 4)), logits, torch.zeros((batch, n, 6))
+
+        detector = PoseEstimator.__new__(PoseEstimator)
+        detector.device, detector.keypoints, detector.metric_offsets = "cpu", True, True
+        detector.part_ids = ["bolt_m24x70"]
+        detector.model = Mock(side_effect=model)
+        xy, prob, offsets = detector.landmarks(views)
+        self.assertEqual(xy.shape, (3, 1, 3, 2))
+        self.assertEqual(offsets.shape, (3, 6))
+        self.assertLess(prob[1, 0, 0], prob[0, 0, 0])
+        self.assertGreater(prob[1, 0, 1], prob[1, 0, 2])
+        self.assertEqual([tuple(c.args[0].shape) for c in detector.model.call_args_list],
+                         [(1, 2, 144, 256, 3), (1, 1, 288, 512, 3)])
+
+    def test_scene_uses_only_enabled_finite_learned_side_corrections(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.camera_geometry import POSITION_SCALE, ROTATION_SCALE
+        from policy.pose_estimator import PoseEstimator
+        from policy.scene_perception import ScenePerception
+        from policy.skills import ROBOT_HOME_Q
+
+        detector = PoseEstimator.__new__(PoseEstimator)
+        detector.metric_offsets = True
+        offsets = np.array([POSITION_SCALE] * 3 + [ROTATION_SCALE] * 3)
+        np.testing.assert_allclose(detector._normalize_offsets(offsets), 1)
+        scene = ScenePerception.__new__(ScenePerception)
+        scene.calibrator = Mock()
+        scene.detector = Mock()
+        scene.detector.learned_calibration = {"left": "fallback", "right": "always"}
+        scene.detector.side_correction.return_value = np.array([[.5] * 6, [np.nan] * 6])
+        scene.calibrator.estimate.side_effect = [(np.zeros((3, 6)), (17, 20)), (np.zeros((3, 6)), (0, 20))]
+        with patch("policy.scene_perception.estimate_fixture", return_value=None):
+            scene.calibrate(None, ROBOT_HOME_Q)
+            np.testing.assert_array_equal(scene.correction, np.zeros((3, 6)))
+            scene.calibrate(None, ROBOT_HOME_Q)
+        np.testing.assert_allclose(scene.correction[0], .5)
+        np.testing.assert_array_equal(scene.correction[1:], np.zeros((2, 6)))
+
     def test_scene_batch_prefetch_reuses_one_block_and_keeps_episodes_disjoint(self):
         from concurrent.futures import ThreadPoolExecutor
 
