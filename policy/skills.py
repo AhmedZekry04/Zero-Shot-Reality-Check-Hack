@@ -69,37 +69,6 @@ def palm_kinematics(joints):
     return position, rotation @ yaw(-math.pi / 2 + TOOL_MOUNT_YAW), jacobian
 
 
-def arm_box_points(joints):
-    position = np.zeros(3)
-    rotation = yaw(math.pi)
-    points = []
-    for offset, mount, joint in zip(JOINT_OFFSETS, JOINT_ROTATIONS, joints, strict=True):
-        position = position + rotation @ offset
-        rotation = rotation @ mount
-        points.append(position.copy())
-        rotation = rotation @ yaw(float(joint))
-    points.append(position.copy())
-    return np.asarray(points)
-
-
-def arm_box_margin(joints):
-    points = arm_box_points(joints)
-    return min(float((sign * (points[:, axis] - bound)).min())
-               for axis, bound, sign in SAFETY_PLANES.values())
-
-
-def arm_box_path_margin(start, end):
-    start, end = np.asarray(start), np.asarray(end)
-    count = max(1, math.ceil(np.max(np.abs(end - start)) / 0.02))
-    margin = math.inf
-    for fraction in np.linspace(0.0, 1.0, count + 1):
-        joints = start + fraction * (end - start)
-        if not (J1_RANGE[0] <= joints[0] <= J1_RANGE[1] and J3_RANGE[0] <= joints[2] <= J3_RANGE[1]):
-            return -math.inf
-        margin = min(margin, arm_box_margin(joints))
-    return margin
-
-
 def flange_jacobian(joints):
     origins, axes, _ = arm_chain(joints)
     return np.cross(axes, origins[-1] - origins).T
