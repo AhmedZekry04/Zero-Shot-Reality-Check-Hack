@@ -46,20 +46,24 @@ checkpoints or datasets in the Git tree.
 ### Synthetic training and H100
 
 ```sh
-modal run infra/modal_eval.py --mode collect --tag v13-synthetic-r2-fast \
+modal run infra/modal_eval.py --mode collect --tag v13-synthetic-transit \
   --train-seeds 20000-20031 --shard-size 8
 for arch in goal-cnn goal-attention; do
-  modal run infra/modal_eval.py --mode train-h100 --tag v13-synthetic-r2-fast \
+  modal run infra/modal_eval.py --mode train-h100 --tag v13-synthetic-transit \
     --arch "$arch" --steps 3000 --batch 256
-  modal run infra/modal_eval.py --mode eval --tag v13-synthetic-r2-fast --arch "$arch"
+  modal run infra/modal_eval.py --mode eval --tag v13-synthetic-transit --arch "$arch"
 done
 ```
 
 The CPU run attempts 640 episodes (18 training-only tasks plus two public tasks, 32 seeds
 each) on at most 24 workers. Those task compositions do not duplicate the mock pack,
 and seeds 20000–29999 are reserved for collection. The volume stores the generated pack,
-shard receipts, successfully solved demos and the aggregate `collection.json`. The noisy
-control trajectory is screened headless and deterministically replayed for recording, with
+shard receipts, successfully solved demos and one aggregate `collection-*.json` per batch.
+Use `--tasks` to collect specific public, mock or synthetic task IDs and `--collect-gpu` to
+render on up to 16 L4 workers. Use non-overlapping seed ranges for top-up batches of the same
+task. These seed-held-out mock comparisons are not composition-held-out.
+DART noise is injected only on marked hover, lift or carry motions. The noisy control
+trajectory is screened headless and deterministically replayed for recording, with
 three 192×108 renders resized to the existing 96×54 input and full-size engine goal views.
 Retained demonstration counts depend on expert completion. Use a fresh tag when changing
 the pack, scene settings or shard layout. H100 workers cache decoded `uint8` frames on

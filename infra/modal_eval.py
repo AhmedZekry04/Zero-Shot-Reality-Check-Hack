@@ -67,7 +67,18 @@ def demos(tag: str, train_seeds: str) -> dict:
 
 @app.function(cpu=2, memory=4096, timeout=1800, max_containers=24, volumes={"/eval-data": artifacts})
 def collect_shard(tag: str, task: str, first: int, last: int) -> dict:
+    return record_shard(tag, task, first, last, "osmesa")
+
+
+@app.function(gpu="L4", cpu=2, memory=4096, timeout=1800, max_containers=16, volumes={"/eval-data": artifacts})
+def collect_shard_l4(tag: str, task: str, first: int, last: int) -> dict:
+    return record_shard(tag, task, first, last, "egl")
+
+
+def record_shard(tag: str, task: str, first: int, last: int, backend: str) -> dict:
     import numpy as np
+
+    from infra.suite import MOCK, PACK
     from infra.training_pack import FIRST_SEED, LAST_SEED, write_pack
 
     if not FIRST_SEED <= first <= last <= LAST_SEED:
@@ -79,8 +90,8 @@ def collect_shard(tag: str, task: str, first: int, last: int) -> dict:
     receipt = data / f"{prefix}.json"
     if receipt.exists():
         return json.loads(receipt.read_text())
-    task_packs = write_pack(Path("/scratch/training-pack"))
-    env = {**os.environ, "MUJOCO_GL": "osmesa", "LP_NUM_THREADS": "2"}
+    task_packs = PACK if task in MOCK else write_pack(Path("/scratch/training-pack"))
+    env = {**os.environ, "MUJOCO_GL": backend, "LP_NUM_THREADS": "2"}
     py("-m", "tools.expert", "--task", task, "--seeds", f"{first}-{last}",
        "--task-packs", str(task_packs), "--out", str(data / prefix), "--noise", "0.03",
        "--keep", "success", "--goal-views", "--render-width", "192", "--max-steps", "1200", env=env)
@@ -96,30 +107,37 @@ def collect_shard(tag: str, task: str, first: int, last: int) -> dict:
     return result
 
 
-def collect(tag: str, train_seeds: str, shard_size: int) -> dict:
-    from infra.suite import PUBLIC
+def collect(tag: str, train_seeds: str, shard_size: int, task_arg: str = "", gpu: bool = False) -> dict:
+    from hashlib import sha256
+
+    from infra.suite import MOCK, PUBLIC
     from infra.training_pack import FIRST_SEED, LAST_SEED, pack
 
     first, last = map(int, train_seeds.split("-"))
     if not FIRST_SEED <= first <= last <= LAST_SEED or not 1 <= shard_size <= 25:
         raise ValueError("train-seeds must be in 20000–29999 and shard-size must be 1–25")
-    tasks = [task["task_id"] for task in pack()["tasks"]] + list(PUBLIC)
-    args = [(tag, task, start, min(start + shard_size - 1, last)) for task in tasks
-            for start in range(first, last + 1, shard_size)]
-    shards = list(collect_shard.starmap(args))
+    defaults = [task["task_id"] for task in pack()["tasks"]] + list(PUBLIC)
+    tasks = task_arg.split(",") if task_arg else defaults
+    if len(tasks) != len(set(tasks)) or not set(tasks).issubset(defaults + list(MOCK)):
+        raise ValueError("collection requires distinct known task IDs")
+    args = [(tag, task, start, min(start + shard_size - 1, last))
+            for start in range(first, last + 1, shard_size) for task in tasks]
+    worker = collect_shard_l4 if gpu else collect_shard
+    shards = list(worker.starmap(args))
     result = {"tag": tag, **{k: sum(row[k] for row in shards) for k in ("attempted", "episodes", "frames")},
               "shards": shards}
-    save_collection.remote(tag, result)
+    task_key = sha256(",".join(sorted(tasks)).encode()).hexdigest()[:12]
+    save_collection.remote(tag, f"collection-{first}-{last}-{task_key}.json", result)
     return result
 
 
 @app.function(cpu=1, memory=1024, timeout=120, volumes={"/eval-data": artifacts})
-def save_collection(tag: str, result: dict) -> None:
+def save_collection(tag: str, receipt: str, result: dict) -> None:
     from infra.training_pack import write_pack
 
     root = Path("/eval-data") / tag
     write_pack(root / "training-pack")
-    (root / "collection.json").write_text(json.dumps(result, indent=2))
+    (root / receipt).write_text(json.dumps(result, indent=2))
     artifacts.commit()
 
 
@@ -315,7 +333,7 @@ def probe_pi05() -> dict:
 @app.local_entrypoint()
 def main(mode: str = "smoke", tag: str = "v13-first", arch: str = "bc", train_seeds: str = "100-131",
          seeds: str = "9000-9003", tasks: str = "", max_steps: int = 0, steps: int = 1000,
-         batch: int = 64, output: str = "", shard_size: int = 12, data_tag: str = "") -> None:
+         batch: int = 64, output: str = "", shard_size: int = 12, data_tag: str = "", collect_gpu: bool = False) -> None:
     for name in (tag, data_tag or tag):
         if Path(name).name != name or name in {"", ".", ".."}:
             raise ValueError("tag and data-tag must be directory names")
@@ -330,7 +348,7 @@ def main(mode: str = "smoke", tag: str = "v13-first", arch: str = "bc", train_se
     elif mode == "demos":
         result = demos.remote(tag, train_seeds)
     elif mode == "collect":
-        result = collect(tag, train_seeds, shard_size)
+        result = collect(tag, train_seeds, shard_size, tasks, collect_gpu)
     elif mode == "train-h100" and arch in {"goal-cnn", "goal-attention"}:
         result = train_h100.remote(tag, arch, steps, batch, data_tag)
     elif mode in {"experiment", "eval"} and arch in {"bc", "goal-cnn", "goal-attention"}:

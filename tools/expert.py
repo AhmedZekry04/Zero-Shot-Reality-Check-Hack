@@ -162,7 +162,7 @@ class Expert:
         if res.done or self.success or self.steps >= self.max_steps:
             raise EpisodeDone
 
-    def go(self, xy, z, r_des, grip, hold=0, vmax=0.30, tol=0.010, max_steps=180, label=""):
+    def go(self, xy, z, r_des, grip, hold=0, vmax=0.30, tol=0.010, max_steps=180, label="", *, transit=False):
         """Move the palm site to (xy, z) with orientation r_des; or hold still for `hold` steps."""
         wp = np.array([xy[0], xy[1], z])
         still, done, n = 0, 0, 0
@@ -173,7 +173,7 @@ class Expert:
             vstep = vmax * 0.05
             self.setp = wp if dist <= vstep else self.setp + delta * (vstep / dist)
             dq = np.clip(self.ik(self.q_tgt, self.setp, r_des) - self.q_tgt, -0.9 * MAXD, 0.9 * MAXD)
-            self.step(dq, grip, noisy=(hold == 0))
+            self.step(dq, grip, noisy=transit and hold == 0)
             n += 1
             pos = self.palm()[0]
             still = still + 1 if np.linalg.norm(pos - last) < 0.0004 else 0
@@ -238,10 +238,10 @@ class Expert:
             r_g = self.r_closing(closing, r_now)
             top = pos[2] + 0.5 * part.thickness
             z = top - 0.010 + pad
-        self.go(g[:2], z + 0.10, r_g, 1.0, label=f"hover {kind}")
+        self.go(g[:2], z + 0.10, r_g, 1.0, label=f"hover {kind}", transit=True)
         self.go(g[:2], z, r_g, 1.0, vmax=0.15, label="descend")
         self.go(g[:2], z, r_g, 0.0, hold=15, label="close")
-        self.go(g[:2], max(z, TABLE_Z) + 0.17, r_g, 0.0, label="lift")
+        self.go(g[:2], max(z, TABLE_Z) + 0.17, r_g, 0.0, label="lift", transit=True)
         return env.part_pose(name)[0][2] > pos[2] + 0.035
 
     def nut_flat_normal_body(self, name) -> np.ndarray:
@@ -276,7 +276,7 @@ class Expert:
             r_c = r_now
         high = TABLE_Z + 0.32
         offset = palm_now[2] - pos_now[2]
-        self.go(seat_pos[:2], high, r_c, 0.0, label="carry")
+        self.go(seat_pos[:2], high, r_c, 0.0, label="carry", transit=True)
         self.go(seat_pos[:2], seat_pos[2] + offset + 0.03, r_c, 0.0, vmax=0.2, label="lower")
         self.go(seat_pos[:2], self.palm()[0][2], r_c, 1.0, hold=12, label="release")
         self.go(seat_pos[:2], high, r_c, 1.0, label="retreat")
@@ -294,7 +294,7 @@ class Expert:
         r_c = rz(dyaw) @ r_now
         offset = palm_now[2] - pos_now[2]
         high = TABLE_Z + 0.32
-        self.go(seat_pos[:2], high, r_c, 0.0, label="carry")
+        self.go(seat_pos[:2], high, r_c, 0.0, label="carry", transit=True)
         self.go(seat_pos[:2], seat_pos[2] + offset + 0.04, r_c, 0.0, vmax=0.2, label="above pocket")
         self.go(seat_pos[:2], seat_pos[2] + offset + 0.004, r_c, 0.0, vmax=0.05, tol=0.004, label="lower")
         self.go(seat_pos[:2], self.palm()[0][2], r_c, 1.0, hold=12, label="release")
@@ -317,10 +317,10 @@ class Expert:
             p = anchor + delta @ (palm - anchor)
             self.go(p[:2], p[2], delta @ r, 0.0, tol=0.005, max_steps=32, label="tilt bolt")
 
-    def move_part(self, name, pos, *, speed=0.1, hold=0):
+    def move_part(self, name, pos, *, speed=0.1, hold=0, transit=False):
         palm, r = self.palm()
         p = palm + pos - self.env.part_pose(name)[0]
-        self.go(p[:2], p[2], r, 0.0, vmax=speed, tol=0.0015, hold=hold, label="position part")
+        self.go(p[:2], p[2], r, 0.0, vmax=speed, tol=0.0015, hold=hold, label="position part", transit=transit)
 
     def release(self):
         palm, r = self.palm()
@@ -376,14 +376,15 @@ class Expert:
             ranked.append((score, waypoints))
         _, waypoints = min(ranked, key=lambda candidate: candidate[0])
         for p, orient in waypoints:
-            self.go(p[:2], p[2], orient, 0.0, vmax=0.20, tol=0.003, max_steps=24, label="approach bore")
+            self.go(p[:2], p[2], orient, 0.0, vmax=0.20, tol=0.003, max_steps=24, label="approach bore",
+                    transit=True)
 
     def place_washer(self, name, goal):
         env = self.env
         target, _ = env.seated_pose(goal)
         above = target.copy()
         above[2] = env.bolt_points(goal.on)["tip"][2] + 0.025 if goal.on else target[2] + 0.06
-        self.move_part(name, above, speed=0.22)
+        self.move_part(name, above, speed=0.22, transit=True)
         self.move_part(name, above, speed=0.12, hold=8)
         if goal.on:
             engage = target.copy()
@@ -407,9 +408,9 @@ class Expert:
         if standing:
             current = env.part_pose(name)[0]
             transit = max(current[2], above[2], 0.24)
-            self.move_part(name, np.array([current[0], current[1], transit]), speed=0.22)
-            self.move_part(name, np.array([above[0], above[1], transit]), speed=0.20)
-        self.move_part(name, above, speed=0.15 if standing else 0.22)
+            self.move_part(name, np.array([current[0], current[1], transit]), speed=0.22, transit=True)
+            self.move_part(name, np.array([above[0], above[1], transit]), speed=0.20, transit=True)
+        self.move_part(name, above, speed=0.15 if standing else 0.22, transit=not (standing or goal.on))
         self.move_part(name, above, speed=0.11, hold=8)
         if not standing:
             self.move_part(name, target + (env.task.part(name).part.length - 0.014) * UP, speed=0.045)

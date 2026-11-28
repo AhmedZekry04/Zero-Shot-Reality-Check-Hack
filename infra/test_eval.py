@@ -80,6 +80,24 @@ class EvaluationTest(unittest.TestCase):
         self.assertEqual((expert.steps, expert.score, expert.success), (1, 2.5, False))
         expert.env.step.assert_called_once()
 
+    def test_expert_noise_requires_transit_and_non_hold(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from tools.expert import Expert
+
+        expert = Expert.__new__(Expert)
+        expert.debug = False
+        expert.palm = Mock(return_value=(np.zeros(3), np.eye(3)))
+        expert.q_tgt, expert.setp = np.zeros(6), np.zeros(3)
+        expert.ik = Mock(return_value=np.zeros(6))
+        expert.step = Mock()
+        expert.go([0, 0], 0, np.eye(3), 1.0, max_steps=1, transit=True)
+        expert.go([0, 0], 0, np.eye(3), 1.0, max_steps=1)
+        expert.go([0, 0], 0, np.eye(3), 1.0, hold=1, transit=True)
+        self.assertEqual([call.kwargs["noisy"] for call in expert.step.call_args_list], [True, False, False])
+
     def test_expert_threads_bolt_through_washer(self):
         from rc_engine.packs import load_packs
         from rc_engine.tasks import builtin_catalog
