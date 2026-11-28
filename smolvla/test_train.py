@@ -5,7 +5,20 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from smolvla.train import save_weights
+import torch
+
+from smolvla.train import phase_query_weights, save_weights
+
+
+class PhaseSamplingTest(unittest.TestCase):
+    def test_weights_cover_transition_chunks_and_restart_each_episode(self):
+        episodes = [{"dataset_from_index": 0, "dataset_to_index": 81},
+                    {"dataset_from_index": 81, "dataset_to_index": 90}]
+        grips = [1.] * 20 + [0.] * 50 + [1.] * 20
+        weights, counts = phase_query_weights(episodes, 8, grips)
+        self.assertEqual(counts, [3, 4, 2, 4])
+        phases = [0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 3, 0, 0]
+        torch.testing.assert_close(weights, torch.tensor([counts[i] ** -.5 for i in phases], dtype=torch.double))
 
 
 class CheckpointTest(unittest.TestCase):

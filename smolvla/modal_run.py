@@ -388,7 +388,7 @@ def real_dataset(tag: str = "a4979fc-real-v3") -> dict:
                        "/smolvla-models": model_volume})
 def train_model(data_tag: str, dataset: str, tag: str, steps: int, batch: int,
                 lr: float, max_seconds: int, final_export: dict | None = None, checkpoint_every: int = 0,
-                tracking_error_input: bool = False) -> dict:
+                tracking_error_input: bool = False, phase_balanced: bool = False) -> dict:
     import torch
 
     started = time.monotonic()
@@ -413,11 +413,11 @@ def train_model(data_tag: str, dataset: str, tag: str, steps: int, batch: int,
         raise ValueError(f"stale training dataset: {source}; use a new tag")
     with TemporaryDirectory(prefix="smolvla-train-", dir="/scratch") as work:
         return train_in_scratch(Path(work), source, models, target, steps, batch, lr, max_seconds,
-                                real, final_export, started, checkpoint_every, tracking_error_input)
+                                real, final_export, started, checkpoint_every, tracking_error_input, phase_balanced)
 
 
 def train_in_scratch(scratch, source, models, target, steps, batch, lr, max_seconds, real,
-                     final_export, started, checkpoint_every=0, tracking_error_input=False):
+                     final_export, started, checkpoint_every=0, tracking_error_input=False, phase_balanced=False):
     data = scratch / "data"
     shutil.copytree(source, data)
     feedback_prefix = 0
@@ -436,6 +436,7 @@ def train_in_scratch(scratch, source, models, target, steps, batch, lr, max_seco
                "--checkpoint-every", str(checkpoint_every),
                *(("--feedback-prefix", str(feedback_prefix)) if feedback_prefix else ()),
                *(("--tracking-error-input",) if tracking_error_input else ()),
+               *(("--phase-balanced",) if phase_balanced else ()),
                *(("--workers", "2") if real is not None else ()),
                env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
     training = scratch / "out" / "training.json"
@@ -467,7 +468,7 @@ def train_in_scratch(scratch, source, models, target, steps, batch, lr, max_seco
 
 @app.function(cpu=4, memory=16384, timeout=7200)
 def preflight_export(dataset_uri: str, digest: str, mode: str, output: str = "",
-                     tracking_error_input: bool = False) -> dict:
+                     tracking_error_input: bool = False, phase_balanced: bool = False) -> dict:
     from smolvla.final_data import copy_export, pinned_manifest, source_uri, validate
 
     try:
@@ -486,6 +487,8 @@ def preflight_export(dataset_uri: str, digest: str, mode: str, output: str = "",
             copy_export(source, checked, manifest)
             mocks = json.loads(Path("/reference/infra/mock_tasks/suite.json").read_text())["tasks"]
             report = validate(checked, dataset_uri, digest, mode, mocks, tracking_error_input=tracking_error_input)
+            if phase_balanced and not report.get("feedback_prefix"):
+                raise ValueError("phase-balanced sampling requires feedback-aligned demonstrations")
             if output:
                 if (Path("/smolvla-models") / output).exists():
                     raise FileExistsError(f"checkpoint already exists: {output}")
@@ -508,7 +511,7 @@ def preflight_export(dataset_uri: str, digest: str, mode: str, output: str = "",
 @app.local_entrypoint()
 def train_final(dataset_uri: str, manifest_sha256: str, action_mode: str = "delta",
                 tag: str = "", dataset_ready: bool = False, checkpoint_every: int = 0,
-                tracking_error_input: bool = False) -> None:
+                tracking_error_input: bool = False, phase_balanced: bool = False) -> None:
     """Preflight a pinned export; train only with explicit confirmation and a new tag."""
     from smolvla.final_data import source_uri
 
@@ -526,13 +529,13 @@ def train_final(dataset_uri: str, manifest_sha256: str, action_mode: str = "delt
         volumes[str(ARTIFACTS)] = data_volume
         volumes["/smolvla-models"] = model_volume.with_mount_options(read_only=True)
     report = preflight_export.with_options(volumes=volumes).remote(
-        dataset_uri, manifest_sha256, action_mode, output, tracking_error_input)
+        dataset_uri, manifest_sha256, action_mode, output, tracking_error_input, phase_balanced)
     print(json.dumps(report, indent=2), flush=True)
     if not report["ok"]:
         raise ValueError("final dataset preflight failed")
     if dataset_ready:
         result = train_model.remote(output, "validated", output, 3500, 8, 1e-4, 5400, report, checkpoint_every,
-                                    tracking_error_input)
+                                    tracking_error_input, phase_balanced)
         print(json.dumps({"checkpoint_tag": output, **result}, indent=2), flush=True)
 
 

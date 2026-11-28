@@ -14,7 +14,7 @@ from lerobot.datasets import LeRobotDataset
 from lerobot.datasets.compute_stats import get_feature_stats
 from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
 from lerobot.policies.smolvla.processor_smolvla import make_smolvla_pre_post_processors
-from torch.utils.data import DataLoader, Subset
+from torch.utils.data import DataLoader, Subset, WeightedRandomSampler
 
 from smolvla.data import FPS, LIVE_KEYS, REPO_ID, SIZE
 from smolvla.policy import state_with_tracking_error
@@ -43,6 +43,22 @@ def query_indices(episodes, prefix):
     return [i for ep in episodes for i in range(ep["dataset_from_index"], ep["dataset_to_index"], prefix)]
 
 
+def phase_query_weights(episodes, prefix, gripper):
+    phases = []
+    for episode in episodes:
+        start, end = episode["dataset_from_index"], episode["dataset_to_index"]
+        close = next((i for i in range(start, end) if gripper[i] < 0.5), end)
+        release = next((i for i in range(end - 1, close, -1)
+                        if gripper[i] >= 0.5 > gripper[i - 1]), end)
+        for i in range(start, end, prefix):
+            phases.append(3 if release < end and i + CHUNK > release
+                          else 0 if i + CHUNK <= close or close == end
+                          else 1 if i < close + CHUNK else 2)
+    phases = torch.tensor(phases, dtype=torch.long)
+    counts = phases.bincount(minlength=4)
+    return counts[phases].double().rsqrt(), counts.tolist()
+
+
 def save_weights(policy, preprocess, postprocess, base, weights):
     vlm_path = policy.config.vlm_model_name
     try:
@@ -64,7 +80,7 @@ def save_weights(policy, preprocess, postprocess, base, weights):
 
 def train(data: Path, base: Path, output: Path, steps: int, batch: int, workers: int,
           learning_rate: float, max_seconds: int, seed: int, checkpoint_every: int = 0,
-          feedback_prefix: int = 0, tracking_error_input: bool = False) -> dict:
+          feedback_prefix: int = 0, tracking_error_input: bool = False, phase_balanced: bool = False) -> dict:
     if steps < 1 or batch < 1 or workers < 0 or max_seconds < 1 or learning_rate <= 0 or checkpoint_every < 0:
         raise ValueError("invalid training hyperparameters")
     started = time.monotonic()
@@ -77,6 +93,8 @@ def train(data: Path, base: Path, output: Path, steps: int, batch: int, workers:
         raise ValueError("invalid training feedback prefix")
     if tracking_error_input and not feedback_prefix:
         raise ValueError("tracking error input requires feedback-aligned demonstrations")
+    if phase_balanced and not feedback_prefix:
+        raise ValueError("phase-balanced sampling requires feedback-aligned demonstrations")
     action_key = "adapter_intent" if feedback_prefix else "action"
     camera_keys = REAL_CAMERAS if real else LIVE_KEYS
     dataset = LeRobotDataset(
@@ -85,7 +103,13 @@ def train(data: Path, base: Path, output: Path, steps: int, batch: int, workers:
     )
     queries = query_indices(dataset.meta.episodes, feedback_prefix) if feedback_prefix else None
     samples = Subset(dataset, queries) if queries is not None else dataset
-    loader = DataLoader(samples, batch_size=batch, shuffle=True, num_workers=workers,
+    sampler = phase_counts = None
+    if phase_balanced:
+        actions = dataset.hf_dataset.select_columns([action_key]).with_format(None)[:][action_key]
+        weights, phase_counts = phase_query_weights(dataset.meta.episodes, feedback_prefix,
+                                                    [action[6] for action in actions])
+        sampler = WeightedRandomSampler(weights, len(samples), replacement=True)
+    loader = DataLoader(samples, batch_size=batch, shuffle=sampler is None, sampler=sampler, num_workers=workers,
                         pin_memory=True, persistent_workers=workers > 0,
                         collate_fn=partial(collate, camera_keys=camera_keys, action_key=action_key,
                                            tracking_error_input=tracking_error_input))
@@ -158,6 +182,7 @@ def train(data: Path, base: Path, output: Path, steps: int, batch: int, workers:
         **({"feedback_prefix": feedback_prefix, "training_queries": len(samples), "training_action": action_key}
            if feedback_prefix else {}),
         **({"tracking_error_input": True} if tracking_error_input else {}),
+        **({"phase_balanced": True, "phase_query_counts": phase_counts} if phase_balanced else {}),
         "loss_first": losses[0], "loss_last_25_mean": sum(losses[-25:]) / len(losses[-25:]),
         "loop_seconds": loop_seconds, "train_seconds": time.monotonic() - started,
         "peak_allocated_gpu_mib": round(peak_mib, 1), "gpu": torch.cuda.get_device_name(),
@@ -181,4 +206,5 @@ if __name__ == "__main__":
     parser.add_argument("--checkpoint-every", type=int, default=0)
     parser.add_argument("--feedback-prefix", type=int, default=0)
     parser.add_argument("--tracking-error-input", action="store_true")
+    parser.add_argument("--phase-balanced", action="store_true")
     print(json.dumps(train(**vars(parser.parse_args())), indent=2), flush=True)
