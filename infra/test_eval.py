@@ -426,7 +426,7 @@ class EvaluationTest(unittest.TestCase):
             jacr[:] = np.eye(6)[3:]
 
         expert.m, expert.ikd, expert.tip = Mock(), Mock(), 0
-        with patch("tools.expert.mujoco.mj_jacSite", side_effect=jac_site):
+        with patch("mujoco.mj_jacSite", side_effect=jac_site):
             actual = expert.ik(q, target, np.eye(3), iters=35)
         self.assertEqual(expert.fk.call_count, 35)
         short = branch_ik(q, target, np.eye(3), lambda joints: (joints[:3], np.eye(3)), lambda: np.eye(6))
@@ -753,6 +753,33 @@ class EvaluationTest(unittest.TestCase):
         expert.go([0, 0], 0, np.eye(3), 1.0, max_steps=1)
         expert.go([0, 0], 0, np.eye(3), 1.0, hold=1, transit=True)
         self.assertEqual([call.kwargs["noisy"] for call in expert.step.call_args_list], [True, False, False])
+
+    def test_expert_records_clean_command_before_advancing_with_noise(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.skills import Expert
+
+        expert = Expert.__new__(Expert)
+        expert.box_preview, expert.record, expert.noise = True, False, 0.03
+        expert.raw, expert.steps = object(), 12
+        expert.rng = Mock()
+        expert.rng.normal.return_value = np.full(6, 0.03)
+        clean, executed = np.full(6, 0.002), np.full(6, 0.003)
+        expert.safe_step = Mock(side_effect=[(clean, None), (executed, None)])
+        expert.advance = Mock()
+        expert.recorder = Mock()
+
+        def capture(current, delta, grip):
+            expert.advance.assert_not_called()
+            self.assertEqual((current.steps, grip), (12, 1.0))
+            np.testing.assert_array_equal(delta, clean)
+
+        expert.recorder.capture.side_effect = capture
+        expert.step(np.zeros(6), 1.0, noisy=True)
+        expert.recorder.capture.assert_called_once()
+        np.testing.assert_array_equal(expert.advance.call_args.args[0], executed)
 
     def test_expert_threads_bolt_through_washer(self):
         from rc_engine.packs import load_packs
