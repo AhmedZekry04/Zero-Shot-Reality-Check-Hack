@@ -72,6 +72,8 @@ def metrics(model, x, y):
 
 
 def train(paths, validation, out, kind, label, steps, batch, auxiliary=()):
+    if auxiliary and (kind != "privileged" or label != "command"):
+        raise ValueError("approach correction windows contain privileged states and exact command labels only")
     torch.manual_seed(0)
     rng = np.random.default_rng(0)
     command_spaces = set()
