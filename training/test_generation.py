@@ -5,7 +5,7 @@ import numpy as np
 from rc_engine.schema import JointDelta
 
 from tools.expert import Expert
-from tools.generate_demos import DISTRACTORS, FEATURES, PROFILE, TASKS, pick_variants
+from tools.generate_demos import DISTRACTORS, FEATURES, PROFILE, TASKS, pick_variants, shard_arguments
 from tools.train_augment import augment_rgb, measured_delta
 from tools.training_sim import TrainingEnv, load_profile, load_tasks
 
@@ -74,6 +74,24 @@ class TrainingGenerationTest(unittest.TestCase):
             np.testing.assert_allclose(clean, real, atol=1e-9, rtol=0)
         finally:
             env.close()
+
+    def test_success_quota_is_shared_over_the_full_seed_range_for_each_variant(self):
+        variants = pick_variants("all")
+        actual = shard_arguments("baseline", variants, 10000, 10400, 5, 25, 44, 0.05, False)
+        self.assertEqual(actual, [("baseline", name, 10000, 10400, 44, 0.05, False) for name in variants])
+
+    def test_standing_bolt_and_ordered_sequence(self):
+        tasks = load_tasks(TASKS)
+        for name, seed in (("train_m16b_bore_m16", 102), ("train_nut_bolt_then_tray", 101)):
+            with self.subTest(name=name, seed=seed):
+                env = TrainingEnv(tasks[name], load_profile(PROFILE))
+                env.render = False
+                try:
+                    self.assertEqual(Expert(name, 0.05, env=env).run(seed), "success")
+                    self.assertEqual(env._first_met, sorted(env._first_met))
+                    self.assertTrue(all(step >= 0 for step in env._first_met))
+                finally:
+                    env.close()
 
 
 if __name__ == "__main__":

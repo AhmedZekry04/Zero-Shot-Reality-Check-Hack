@@ -20,6 +20,15 @@ modal volume get zeroshot-lerobot-demos /zip-pilot/merged ./zip-pilot
 
 GPU workers try L4, A10, and T4 in order and require an NVIDIA EGL context. Override the list with `RC_DEMO_GPU=L4,A10,T4` or specify a single type such as `RC_DEMO_GPU=any`. For a CPU-only OSMesa comparison, run the same command in parallel with a different run name and `--backend cpu`. The logs and shard reports identify the actual OpenGL renderer.
 
+For a balanced baseline, use a fresh run name and a wider seed range:
+
+```sh
+modal run -m tools.modal_demos --run zip-baseline --seed-start 10000 --seed-stop 10400 \
+  --successful-per-variant 44 --combine
+```
+
+With a success quota, each variant uses one worker and consumes only as many seeds as needed. This overrides the attempt cap and the shard size; reaching the end of the seed range below quota prevents automatic merge.
+
 The pilot's active GPU-hours sum worker generation durations and exclude image build and queueing. Divide an episode target by **successful** episodes/GPU-hour, then multiply by the workspace's hourly GPU, CPU, and memory rates; a task without successes has no scaling estimate. A balanced training set may cost more than the aggregate extrapolation if hard variants are underrepresented.
 
 ## Local and data contract

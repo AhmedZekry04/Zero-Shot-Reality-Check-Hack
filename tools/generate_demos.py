@@ -32,6 +32,19 @@ def pick_variants(value):
     return chosen
 
 
+def shard_arguments(run, variants, seed_start, seed_stop, episodes_per_variant, seeds_per_worker,
+                    successful_per_variant, noise, extra_distractors):
+    if not (0 <= seed_start < seed_stop and seeds_per_worker > 0
+            and episodes_per_variant >= 0 and successful_per_variant >= 0):
+        raise ValueError("invalid seed range, shards, or episode limit")
+    if successful_per_variant:
+        return [(run, variant, seed_start, seed_stop, successful_per_variant, noise, extra_distractors)
+                for variant in variants]
+    stop = min(seed_stop, seed_start + episodes_per_variant) if episodes_per_variant else seed_stop
+    return [(run, variant, start, min(start + seeds_per_worker, stop), 0, noise, extra_distractors)
+            for variant in variants for start in range(seed_start, stop, seeds_per_worker)]
+
+
 def dataset_at(path, dataset_class):
     from lerobot.configs.video import RGBEncoderConfig
 
@@ -62,15 +75,15 @@ def gl_renderer(require_nvidia=False):
 
 
 def generate(variant, start, stop, limit, out, noise=0.05, profile=PROFILE, *,
-             render_backend=None, distractors=None):
-    """Try seeds in [start, stop), stopping after limit attempts (0 means all)."""
+             render_backend=None, distractors=None, success_limit=0):
+    """Try seeds in [start, stop), with optional attempt and success limits."""
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
     from PIL import Image
     from tools.expert import Expert
     from tools.training_sim import TrainingEnv, load_profile, load_tasks
 
-    if not (0 <= start < stop and limit >= 0 and 0 <= noise <= 1):
-        raise ValueError("invalid seed range, attempt limit, or DART noise fraction")
+    if not (0 <= start < stop and limit >= 0 and success_limit >= 0 and 0 <= noise <= 1):
+        raise ValueError("invalid seed range, episode limit, or DART noise fraction")
     tick = time.perf_counter()
     renderer = gl_renderer(require_nvidia=render_backend == "egl") if render_backend else None
     if renderer:
@@ -121,6 +134,8 @@ def generate(variant, start, stop, limit, out, noise=0.05, profile=PROFILE, *,
                 item["dart_rms_rad"] = float(np.sqrt(np.mean(noise_squares)))
             episodes.append(item)
             print(f"{variant} seed={seed} {status} steps={item['steps']} score={item['score']:.2f}", flush=True)
+            if success_limit and ds is not None and ds.num_episodes >= success_limit:
+                break
     finally:
         env.close()
         if ds is not None:
@@ -163,6 +178,35 @@ def merge_shards(shards, out):
     (out / "dart_provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
 
 
+def verify_merged(out):
+    from collections import Counter
+
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+    ds = LeRobotDataset("training/merged", root=out, video_backend="pyav")
+    provenance = json.loads((out / "dart_provenance.json").read_text())
+    if ds.fps != 20 or ds.num_episodes != len(provenance):
+        raise ValueError("merged dataset and provenance do not match")
+    if [row["episode_index"] for row in provenance] != list(range(ds.num_episodes)):
+        raise ValueError("merged provenance has non-contiguous episode indices")
+    offset = 0
+    checked = set()
+    for row in provenance:
+        if row["variant"] not in checked:
+            item = ds[offset + row["steps"] - 1]
+            if int(item["episode_index"]) != row["episode_index"] or not bool(item["next.done"]):
+                raise ValueError(f"failed terminal-frame readback for {row['variant']}")
+            if any(tuple(item[f"observation.images.{cam}"].shape) != (3, 360, 640) for cam in CAMERAS):
+                raise ValueError(f"failed camera readback for {row['variant']}")
+            checked.add(row["variant"])
+        offset += row["steps"]
+    if len(ds) != offset:
+        raise ValueError("merged dataset frame count differs from provenance")
+    return {"episodes": ds.num_episodes, "frames": len(ds),
+            "episodes_per_variant": dict(Counter(row["variant"] for row in provenance)),
+            "dataset_bytes": sum(path.stat().st_size for path in out.rglob("*") if path.is_file())}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine-dir", required=True, type=Path)
@@ -170,6 +214,7 @@ def main():
     parser.add_argument("--seed-start", type=int, required=True)
     parser.add_argument("--seed-stop", type=int, required=True)
     parser.add_argument("--episodes-per-variant", type=int, default=0, help="attempt cap, zero uses the whole range")
+    parser.add_argument("--successful-per-variant", type=int, default=0, help="stop after this many successful demos")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--profile", type=Path, default=PROFILE)
     parser.add_argument("--noise", type=float, default=0.05)
@@ -179,7 +224,7 @@ def main():
     for variant in pick_variants(args.variants):
         generate(variant, args.seed_start, args.seed_stop, args.episodes_per_variant,
                  args.out / f"{variant}-{args.seed_start}-{args.seed_stop}", args.noise, args.profile,
-                 distractors=args.distractors)
+                 distractors=args.distractors, success_limit=args.successful_per_variant)
 
 
 if __name__ == "__main__":

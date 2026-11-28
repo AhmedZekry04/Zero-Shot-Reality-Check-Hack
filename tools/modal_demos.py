@@ -5,7 +5,7 @@ from pathlib import Path
 
 import modal
 
-from tools.generate_demos import DISTRACTORS, ROOT, generate, merge_shards, pick_variants
+from tools.generate_demos import DISTRACTORS, ROOT, generate, merge_shards, pick_variants, shard_arguments, verify_merged
 
 ENGINE = Path(os.environ.get("RC_ENGINE_DIR", Path.home() / "data" / "reality-check-practice" / "engine"))
 if modal.is_local() and not (ENGINE / "rc_engine").is_dir():
@@ -33,24 +33,25 @@ def run_path(name):
     return MOUNT / name
 
 
-def run_shard(run, variant, start, stop, limit, noise, extra_distractors, backend):
+def run_shard(run, variant, start, stop, success_limit, noise, extra_distractors, backend):
     os.environ["MUJOCO_GL"] = backend
     volume.reload()
-    report = generate(variant, start, stop, limit, run_path(run) / "shards" / f"{variant}-{start}-{stop}",
-                      noise, render_backend=backend, distractors=DISTRACTORS if extra_distractors else None)
+    report = generate(variant, start, stop, 0, run_path(run) / "shards" / f"{variant}-{start}-{stop}",
+                      noise, render_backend=backend, distractors=DISTRACTORS if extra_distractors else None,
+                      success_limit=success_limit)
     volume.commit()
     return report
 
 
 @app.function(image=image, gpu=GPUS, cpu=4, memory=8192,
               volumes={str(MOUNT): volume}, timeout=14400)
-def worker(run, variant, start, stop, limit, noise, extra_distractors):
-    return run_shard(run, variant, start, stop, limit, noise, extra_distractors, "egl")
+def worker(run, variant, start, stop, success_limit, noise, extra_distractors):
+    return run_shard(run, variant, start, stop, success_limit, noise, extra_distractors, "egl")
 
 
 @app.function(image=image, cpu=4, memory=8192, volumes={str(MOUNT): volume}, timeout=14400)
-def cpu_worker(run, variant, start, stop, limit, noise, extra_distractors):
-    return run_shard(run, variant, start, stop, limit, noise, extra_distractors, "osmesa")
+def cpu_worker(run, variant, start, stop, success_limit, noise, extra_distractors):
+    return run_shard(run, variant, start, stop, success_limit, noise, extra_distractors, "osmesa")
 
 
 @app.function(image=image, cpu=4, memory=8192, volumes={str(MOUNT): volume}, timeout=14400)
@@ -58,27 +59,25 @@ def merge(run):
     volume.reload()
     target = run_path(run)
     shards = [p.parent for p in (target / "shards").glob("*/report.json")]
-    merge_shards(shards, target / "merged")
+    out = target / "merged"
+    merge_shards(shards, out)
+    report = verify_merged(out)
+    (target / "merge-report.json").write_text(json.dumps(report, indent=2) + "\n")
     volume.commit()
+    return report
 
 
 @app.local_entrypoint()
 def main(run: str, seed_start: int = 0, seed_stop: int = 5, variants: str = "all",
          episodes_per_variant: int = 5, seeds_per_worker: int = 25, noise: float = 0.05,
          combine: bool = False, merge_only: bool = False, report_out: str = "",
-         extra_distractors: bool = False, backend: str = "gpu"):
+         extra_distractors: bool = False, backend: str = "gpu", successful_per_variant: int = 0):
     workers = {"gpu": worker, "cpu": cpu_worker}
     if backend not in workers:
         raise ValueError("backend must be gpu or cpu")
     if not merge_only:
-        if not (0 <= seed_start < seed_stop and seeds_per_worker > 0 and episodes_per_variant >= 0):
-            raise ValueError("invalid seed range, shards, or episode limit")
-        stop = min(seed_stop, seed_start + episodes_per_variant) if episodes_per_variant else seed_stop
-        arguments = [
-            (run, variant, start, min(start + seeds_per_worker, stop), 0, noise, extra_distractors)
-            for variant in pick_variants(variants)
-            for start in range(seed_start, stop, seeds_per_worker)
-        ]
+        arguments = shard_arguments(run, pick_variants(variants), seed_start, seed_stop, episodes_per_variant,
+                                    seeds_per_worker, successful_per_variant, noise, extra_distractors)
         reports = list(workers[backend].starmap(arguments))
         attempted = sum(r["attempted"] for r in reports)
         successful = sum(r["successful"] for r in reports)
@@ -91,6 +90,9 @@ def main(run: str, seed_start: int = 0, seed_stop: int = 5, variants: str = "all
               f"{successful / hours:.1f} successful episodes/{unit}-hour")
         if report_out:
             Path(report_out).write_text(json.dumps(reports, indent=2) + "\n")
+        underfilled = [r["variant"] for r in reports if r["successful"] < successful_per_variant]
+        if underfilled:
+            raise RuntimeError(f"seed range exhausted below success quota: {', '.join(underfilled)}")
         combine = combine and successful > 0
     if combine or merge_only:
-        merge.remote(run)
+        print(json.dumps(merge.remote(run), indent=2))

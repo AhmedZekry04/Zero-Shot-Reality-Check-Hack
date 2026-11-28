@@ -9,6 +9,7 @@ import numpy as np
 from rc_engine.schema import JointDelta
 from rc_engine.tasks import builtin_catalog
 from rc_engine.tasks.tabletop import CONTROL_DT
+from rc_engine.tasks.variation import gap, shape_of
 
 MAXD = np.full(6, 0.05)  # v13 / real arm: every joint clamped to 0.05 rad per 50 ms step
 DOWN, UP = np.array([0.0, 0.0, -1.0]), np.array([0.0, 0.0, 1.0])
@@ -27,6 +28,21 @@ def rz(a: float) -> np.ndarray:
 
 def wrap(a: float, period: float) -> float:
     return (a + period / 2) % period - period / 2
+
+
+def rotation_error(desired, actual):
+    quat = np.zeros(4)
+    err = np.zeros(3)
+    mujoco.mju_mat2Quat(quat, (desired @ actual.T).ravel())
+    mujoco.mju_quat2Vel(err, quat if quat[0] >= 0 else -quat, 1.0)
+    return err
+
+
+def rotation(axis, angle):
+    quat, matrix = np.zeros(4), np.zeros(9)
+    mujoco.mju_axisAngle2Quat(quat, axis, angle)
+    mujoco.mju_quat2Mat(matrix, quat)
+    return matrix.reshape(3, 3)
 
 
 class Expert:
@@ -52,13 +68,15 @@ class Expert:
 
     def ik(self, q, p_des, r_des, iters=8):
         q = q.copy()
+        lo, hi = self.env.ctrl_range[:6].T
         for _ in range(iters):
             p, r = self.fk(q)
-            e_r = 0.5 * sum(np.cross(r[:, i], r_des[:, i]) for i in range(3))
+            e_r = rotation_error(r_des, r)
             mujoco.mj_jacSite(self.m, self.ikd, self.jacp, self.jacr, self.tip)
             jac = np.vstack([self.jacp[:, :6], self.jacr[:, :6]])
             e = np.concatenate([p_des - p, 0.6 * e_r])
-            q += jac.T @ np.linalg.solve(jac @ jac.T + 1e-4 * np.eye(6), e)
+            dq = jac.T @ np.linalg.solve(jac @ jac.T + 1e-4 * np.eye(6), e)
+            q = np.clip(q + np.clip(dq, -0.2, 0.2), lo, hi)
         return q
 
     def palm(self):
@@ -149,7 +167,7 @@ class Expert:
         if res.done:
             raise EpisodeDone
 
-    def go(self, xy, z, r_des, grip, hold=0, vmax=0.30, tol=0.010, max_steps=180, label=""):
+    def go(self, xy, z, r_des, grip, hold=0, vmax=0.30, tol=0.010, max_steps=180, label="", rot_tol=None):
         """Move the palm site to (xy, z) with orientation r_des; or hold still for `hold` steps."""
         wp = np.array([xy[0], xy[1], z])
         still, done, n = 0, 0, 0
@@ -162,7 +180,7 @@ class Expert:
             dq = np.clip(self.ik(self.q_tgt, self.setp, r_des) - self.q_tgt, -0.9 * MAXD, 0.9 * MAXD)
             self.step(dq, grip, noisy=(hold == 0))
             n += 1
-            pos = self.palm()[0]
+            pos, rot = self.palm()
             still = still + 1 if np.linalg.norm(pos - last) < 0.0004 else 0
             last = pos
             at_setp = dist <= vstep
@@ -170,7 +188,8 @@ class Expert:
                 done += 1
                 if done >= hold:
                     break
-            elif at_setp and (np.linalg.norm(pos - wp) < tol or still >= 8):
+            elif (at_setp and (np.linalg.norm(pos - wp) < tol or (rot_tol is None and still >= 8))
+                  and (rot_tol is None or np.linalg.norm(rotation_error(r_des, rot)) < rot_tol)):
                 done += 1
                 if done >= 3:
                     break
@@ -181,7 +200,47 @@ class Expert:
                   f"grip {self.raw.gripper:.2f}", flush=True)
 
     # ------------------------------------------------------------------ skills
-    def pick(self, name):
+    def pick(self, name, *, for_bore=False, for_pocket=False):
+        part = self.env._parts[name].part
+        if for_pocket:
+            if self.palm()[1][2, 2] > -0.85:
+                self.orient_for_pick()
+            for adjustment in (0.0, 0.009):
+                height = self.env.part_pose(name)[0][2]
+                self.grasp(name, adjustment)
+                if self.env.part_pose(name)[0][2] > height + 0.06:
+                    if abs(self.env.part_pose(name)[1][2, 2]) < 0.85:
+                        self.stage_edge_nut(name)
+                        height = self.env.part_pose(name)[0][2]
+                        self.grasp(name)
+                    return self.env.part_pose(name)[0][2] > height + 0.06
+                p, r = self.palm()
+                self.go(p[:2], p[2], r, 1.0, hold=8, label="reopen")
+            return False
+        if part.shape != "bolt":
+            return self.grasp(name)
+        for adjustment in (0.0, 0.009, -0.004):
+            z = self.env.part_pose(name)[0][2]
+            if not self.grasp(name, adjustment):
+                return False
+            if self.env.part_pose(name)[0][2] > z + 0.06:
+                points = self.env.bolt_points(name)
+                if for_bore and points["axis"][2] < -0.25:
+                    if not self.stage_upright_bolt(name):
+                        return False
+                    for retry_adjustment in (0.009, 0.0, -0.004):
+                        z = self.env.part_pose(name)[0][2]
+                        if self.grasp(name, retry_adjustment) and self.env.part_pose(name)[0][2] > z + 0.06:
+                            return True
+                        p, r = self.palm()
+                        self.go(p[:2], p[2], r, 1.0, hold=8, label="reopen")
+                    return False
+                return True
+            p, r = self.palm()
+            self.go(p[:2], p[2], r, 1.0, hold=8, label="reopen")
+        return False
+
+    def grasp(self, name, adjustment=0.0):
         """Top-down grasp of `name` from its current pose, then lift. Returns False if the pose is unsupported."""
         env = self.env
         part = env._parts[name].part
@@ -195,7 +254,7 @@ class Expert:
             if abs(u[2]) < 0.25:                      # lying: grasp the middle of the shank, across it
                 g = 0.5 * (bp["under_head"] + bp["tip"])
                 r_g = self.r_closing(np.cross(UP, u), r_now)
-                z = TABLE_Z + pad + 0.004
+                z = TABLE_Z + pad + 0.004 + adjustment
                 kind = "lying"
             elif u[2] > 0:                            # standing on its head / leaning: grasp near the tip
                 g = bp["tip"] - u * 0.03
@@ -231,12 +290,76 @@ class Expert:
             closing = max(cands, key=lambda c: abs(float(c @ cw)))
             r_g = self.r_closing(closing, r_now)
             top = self.nut_top_z(name, pos, rot, part)
-            z = top - 0.010 + pad
+            z = top - 0.010 + pad + adjustment
         self.go(g[:2], z + 0.10, r_g, 1.0, label=f"hover {kind}")
         self.go(g[:2], z, r_g, 1.0, vmax=0.15, label="descend")
         self.go(g[:2], z, r_g, 0.0, hold=15, label="close")
         self.go(g[:2], max(z, TABLE_Z) + 0.18, r_g, 0.0, label="lift")
         return True
+
+    def orient_for_pick(self):
+        palm, orient = self.palm()
+        high = max(palm[2], 0.34)
+        self.go(palm[:2], high, orient, 1.0, max_steps=42, label="clear for pick")
+        delta = rotation_error(self.home_r, orient)
+        angle = np.linalg.norm(delta)
+        if angle > 0.01:
+            for fraction in np.linspace(0, 1, math.ceil(angle / 0.30) + 1)[1:]:
+                desired = rotation(delta / angle, fraction * angle) @ orient
+                self.go(palm[:2], high, desired, 1.0, rot_tol=0.08, max_steps=18, label="orient for pick")
+
+    def stage_edge_nut(self, name):
+        env = self.env
+        pos, rot = env.part_pose(name)
+        palm, orient = self.palm()
+        normal = rot[:, 2]
+        vertical = UP if normal[2] >= 0 else DOWN
+        axis = np.cross(normal, vertical)
+        sine = np.linalg.norm(axis)
+        angle = math.atan2(sine, normal @ vertical)
+        for fraction in np.linspace(0, 1, math.ceil(angle / 0.30) + 1)[1:]:
+            desired = rotation(axis / sine, fraction * angle) @ orient
+            self.go(palm[:2], palm[2], desired, 0.0, rot_tol=0.08, max_steps=18, label="flatten nut")
+        palm, orient = self.palm()
+        pos = env.part_pose(name)[0]
+        target = palm - (pos[2] - 0.05) * UP
+        self.go(target[:2], target[2], orient, 0.0, vmax=0.20, max_steps=45, label="lower for regrasp")
+        palm, orient = self.palm()
+        self.go(palm[:2], palm[2], orient, 1.0, hold=15, label="release for regrasp")
+        self.orient_for_pick()
+
+    def stage_upright_bolt(self, name):
+        env = self.env
+        part = env._parts[name].part
+        pivot, orient = self.palm()
+        closing = orient @ self.c_loc
+        axis = np.cross(UP, closing)
+        axis /= np.linalg.norm(axis)
+        origin = np.array(env.task.part(name).spawn.xy)
+        offsets = [(0, 0), (0, -0.10), (0.10, 0), (-0.10, 0), (0.10, -0.10), (-0.10, -0.10)]
+        occupied = []
+        for other in [*(tp.name for tp in env.task.parts), *env.active_clutter]:
+            if other != name:
+                pos, rot = env.part_pose(other)
+                occupied.append(shape_of(env._parts[other].part, pos[:2], math.atan2(rot[1, 0], rot[0, 0])))
+        for dx, dy in offsets:
+            xy = origin + (dx, dy)
+            shape = shape_of(part, xy, math.atan2(axis[1], axis[0]))
+            if env._free(shape, env.episode.fixture) and all(gap(shape, other) > 0.025 for other in occupied):
+                break
+        else:
+            return False
+        self.go(xy, 0.33, orient, 0.0, label="carry to regrasp")
+        direction = axis if float(axis @ self.palm()[0]) > 0 else -axis
+        orient = self.turn_bolt(name, direction, max_steps=22)
+        palm, _ = self.palm()
+        pos, _ = env.part_pose(name)
+        target = np.r_[xy, part.lying_radius + 0.018] + palm - pos
+        self.go(target[:2], target[2], orient, 0.0, vmax=0.20, max_steps=55, label="lower for regrasp")
+        palm, orient = self.palm()
+        self.go(palm[:2], palm[2], orient, 1.0, hold=15, label="release for regrasp")
+        self.go(palm[:2], 0.34, orient, 1.0, label="retreat for regrasp")
+        return env._lying(name)
 
     def nut_flat_normal_body(self, name) -> np.ndarray:
         """A flat's outward normal in the nut's body frame, from its collision hull's corner vertices."""
@@ -286,27 +409,40 @@ class Expert:
         mujoco.mju_quat2Mat(r_seat, seat_quat)
         r_seat = r_seat.reshape(3, 3)
         n_body = self.nut_flat_normal_body(name)
-        pos_now, rot_now = env.part_pose(name)
-        n_now, n_seat = rot_now @ n_body, r_seat @ n_body
-        palm_now, r_now = self.palm()
-        tilted = abs(rot_now[2, 2]) < 0.9
-        if tilted:
-            r_c = r_seat @ rot_now.T @ r_now
-        else:
-            dyaw = wrap(math.atan2(n_seat[1], n_seat[0]) - math.atan2(n_now[1], n_now[0]), math.pi / 3)
-            r_c = rz(dyaw) @ r_now
-        part_in_palm = r_now.T @ (pos_now - palm_now)
-        target_palm = seat_pos - r_c @ part_in_palm
-        high = TABLE_Z + 0.32
-        if tilted:
-            self.go(palm_now[:2], high, r_now, 0.0, label="lift")
-        self.go(target_palm[:2], high, r_c, 0.0, label="carry")
-        self.go(target_palm[:2], target_palm[2] + 0.04, r_c, 0.0, vmax=0.2, label="above pocket")
-        self.go(target_palm[:2], target_palm[2], r_c, 0.0, vmax=0.05, tol=0.004, label="lower")
-        self.go(target_palm[:2], self.palm()[0][2], r_c, 1.0, hold=12, label="release")
-        self.go(target_palm[:2], high, r_c, 1.0, label="retreat")
 
-    def turn_bolt(self, name, direction):
+        def target():
+            pos, rot = env.part_pose(name)
+            palm, orient = self.palm()
+            if abs(rot[2, 2]) >= 0.9:
+                n_now, n_seat = rot @ n_body, r_seat @ n_body
+                yaw = wrap(math.atan2(n_seat[1], n_seat[0]) - math.atan2(n_now[1], n_now[0]), math.pi / 3)
+                desired = rz(yaw) @ orient
+            else:
+                relative = rot.T @ orient
+                desired = min((r_seat @ rz(k * math.pi / 3) @ flip @ relative
+                               for k in range(6) for flip in (np.eye(3), np.diag([1, -1, -1]))),
+                              key=lambda candidate: np.linalg.norm(rotation_error(candidate, orient)))
+            return seat_pos - desired @ (orient.T @ (pos - palm)), desired
+
+        high = TABLE_Z + 0.32
+        if abs(env.part_pose(name)[1][2, 2]) < 0.9:
+            palm_now, r_now = self.palm()
+            self.go(palm_now[:2], high, r_now, 0.0, label="lift")
+        target_palm, r_c = target()
+        self.go(target_palm[:2], high, r_c, 0.0, label="carry")
+        target_palm, r_c = target()
+        self.go(target_palm[:2], target_palm[2] + 0.04, r_c, 0.0, vmax=0.2, max_steps=55, label="above pocket")
+        for clearance in (0.020, 0.006, 0.0):
+            target_palm, r_c = target()
+            z = target_palm[2] + clearance
+            self.go(target_palm[:2], z, r_c, 0.0, vmax=0.12, tol=0.003, max_steps=28, label="lower")
+            if clearance:
+                self.go(target_palm[:2], z, r_c, 0.0, hold=7, label="settle alignment")
+        palm, orient = self.palm()
+        self.go(palm[:2], palm[2], orient, 1.0, hold=12, label="release")
+        self.go(palm[:2], high, orient, 1.0, label="retreat")
+
+    def turn_bolt(self, name, direction, max_steps=40):
         """Rotate a held bolt about the finger closing axis toward a vertical direction."""
         palm0, r0 = self.palm()
         bp = self.env.bolt_points(name)
@@ -327,7 +463,7 @@ class Expert:
         for i in range(1, turn_steps + 1):
             r_i = rot(c, theta * i / turn_steps) @ r0
             p_i = gp0 - r_i @ g_local
-            self.go(p_i[:2], p_i[2], r_i, 0.0, vmax=0.25, tol=0.012, max_steps=40,
+            self.go(p_i[:2], p_i[2], r_i, 0.0, vmax=0.25, tol=0.012, max_steps=max_steps,
                     label=f"tilt {i}/{turn_steps}")
         return rot(c, theta) @ r0
 
@@ -335,22 +471,77 @@ class Expert:
         """Turn a held bolt tip-down, then insert it into its hole."""
         env = self.env
         seat = env.seats[goal.seat]
-        self.turn_bolt(name, DOWN)
-        palm, r_v = self.palm()
-        tip = env.bolt_points(name)["tip"]
-        tip_offset = tip - palm
         hole = np.array([seat.xy[0], seat.xy[1]])
-        # 2. over the hole, tip 3 cm above the mouth
-        p = np.array([hole[0], hole[1], seat.top_z + 0.03]) - tip_offset
-        self.go(p[:2], p[2], r_v, 0.0, vmax=0.2, tol=0.004, label="over hole")
-        # 3. lower until the tip is 2 cm inside the mouth (stall detection accepts contact with the chamfer)
-        p = np.array([hole[0], hole[1], seat.top_z - 0.02]) - tip_offset
-        self.go(p[:2], p[2], r_v, 0.0, vmax=0.05, tol=0.003, label="insert")
+        palm, r = self.palm()
+        pivot = palm.copy()
+        pivot[2] = max(pivot[2], 0.34)
+        self.go(pivot[:2], pivot[2], r, 0.0, label="bolt clearance")
+        pivot, r = self.palm()
+        tip, head = (env.bolt_points(name)[key] for key in ("tip", "head"))
+        u = (tip - head) / np.linalg.norm(tip - head)
+        axis = np.cross(u, DOWN)
+        sine = np.linalg.norm(axis)
+        theta = math.atan2(sine, u @ DOWN)
+        axis = axis / sine if sine > 1e-5 else r @ self.c_loc
+        tip_local = r.T @ (tip - pivot)
+        approach = np.r_[hole, seat.top_z + 0.045]
+        protected = {g.part for g in env.task.goals if g.part != name and env._goal_ok(g)}
+        protected_geoms = [g for g, part in env._geom_part.items() if part in protected]
+        robot_geoms = [g for g in np.flatnonzero(env._robot_geom) if self.m.geom_contype[g] or self.m.geom_conaffinity[g]]
+        check_data = mujoco.MjData(self.m) if protected_geoms else None
+        if check_data is not None:
+            mujoco.mj_copyData(check_data, self.m, env.data)
+        candidates = []
+        for roll in np.arange(12) * math.pi / 6:
+            desired = rz(roll) @ rotation(axis, theta) @ r
+            delta = rotation_error(desired, r)
+            angle = np.linalg.norm(delta)
+            waypoints = [rotation(delta / angle, v * angle) @ r
+                         for v in np.linspace(0, 1, max(2, math.ceil(angle / 0.25) + 1))[1:]] if angle else [r]
+            target = approach - desired @ tip_local
+            q = self.q_tgt.copy()
+            travel = 0.0
+            for point, orient in [*((pivot, orient) for orient in waypoints),
+                                  (target, desired), (target - 0.030 * UP, desired), (target - 0.063 * UP, desired)]:
+                next_q = self.ik(q, point, orient, iters=35)
+                actual, actual_r = self.fk(next_q)
+                if np.linalg.norm(actual - point) > 0.005 or np.linalg.norm(rotation_error(orient, actual_r)) > 0.04:
+                    break
+                if check_data is not None and orient is desired:
+                    check_data.qpos[:6] = next_q
+                    mujoco.mj_kinematics(self.m, check_data)
+                    if any(mujoco.mj_geomDistance(self.m, check_data, arm, seated, 0.012, None) < 0.012
+                           for arm in robot_geoms for seated in protected_geoms):
+                        break
+                travel += np.linalg.norm(next_q - q)
+                q = next_q
+            else:
+                candidates.append((travel, waypoints))
+        if not candidates:
+            return False
+        _, route = min(candidates, key=lambda candidate: candidate[0])
+        for r_v in route:
+            self.go(pivot[:2], pivot[2], r_v, 0.0, tol=0.007, rot_tol=0.05, max_steps=30, label="tilt")
+        for height, label in ((0.045, "over hole"), (0.008, "align bolt"), (-0.022, "insert")):
+            p_now, r_now = self.palm()
+            points = env.bolt_points(name)
+            tip, head = points["tip"], points["head"]
+            u = (tip - head) / np.linalg.norm(tip - head)
+            axis = np.cross(u, DOWN)
+            sine = np.linalg.norm(axis)
+            r_v = rotation(axis / sine, math.atan2(sine, u @ DOWN)) @ r_now if sine > 1e-5 else r_now
+            p = np.r_[hole, seat.top_z + height] - r_v @ (r_now.T @ (tip - p_now))
+            self.go(p[:2], p[2], r_v, 0.0, vmax=0.1 if height < 0.01 else 0.25,
+                    tol=0.002, rot_tol=0.035, max_steps=65, label=label)
         p_now = self.palm()[0]
+        tip = env.bolt_points(name)["tip"]
+        if tip[2] > seat.top_z or np.linalg.norm(tip[:2] - hole) > 0.01:
+            return False
         self.go(p_now[:2], p_now[2], r_v, 1.0, hold=15, label="release")
         back = p_now - 0.06 * (r_v[:, 2])                    # back off along the approach axis, then up
         self.go(back[:2], back[2], r_v, 1.0, vmax=0.15, label="back off")
         self.go(back[:2], back[2] + 0.10, r_v, 1.0, label="retreat")
+        return True
 
     def place_washer(self, name, goal):
         """Lower a flat washer onto a bore or over a standing bolt using live alignment."""
@@ -379,6 +570,7 @@ class Expert:
         self.steps, self.success, self.score = 0, False, 0.0
         self.pad_tip = self.pad_tip_offset()
         self.c_loc = self.closing_axis_local()
+        self.home_r = self.palm()[1]
         self.instruction = env.spec.instruction or ""
         try:
             for goal in env.task.goals:
@@ -386,7 +578,7 @@ class Expert:
                 part = env.task.part(goal.part).part
                 if env._goal_ok(goal):
                     continue
-                if not self.pick(goal.part):
+                if not self.pick(goal.part, for_bore=kind == "hole_vertical", for_pocket=kind == "hex_pocket"):
                     break
                 if goal.seat == "tray":
                     self.place_tray(goal.part, goal)
@@ -395,7 +587,8 @@ class Expert:
                 elif kind == "hex_pocket":
                     self.place_hex(goal.part, goal)
                 elif kind == "hole_vertical":
-                    self.insert_hole(goal.part, goal)
+                    if not self.insert_hole(goal.part, goal):
+                        break
                 else:
                     raise ValueError(f"unsupported goal: {goal}")
             p, r = self.palm()
