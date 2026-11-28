@@ -17,6 +17,7 @@ VOLUME = "zeroshot-eval-artifacts"
 SUITE_START = 60000
 PILOT_ATTEMPTS_PER_TASK = 38
 QUOTAS = dict(stand=34, washer_hole=34, washer_bolt=33, stack=33, insert_decoy=33, multi_nut=33)
+GPU = ["L4", "A10G", "T4"]
 image = None
 if modal.is_local():
     bundle = Path(os.environ["RC_BUNDLE"])
@@ -88,7 +89,7 @@ def probe_osmesa(fixtures):
     return render_probe("osmesa", fixtures)
 
 
-@app.function(gpu="L4", cpu=2, memory=4096, timeout=600)
+@app.function(gpu=GPU, cpu=2, memory=4096, timeout=600)
 def probe_egl(fixtures, cpu_samples):
     import numpy as np
     from infra.recording_schema import HEIGHT, WIDTH
@@ -110,7 +111,7 @@ def probe_egl(fixtures, cpu_samples):
     return diffs
 
 
-@app.function(gpu="L4", cpu=2, memory=4096, timeout=5400, max_containers=24,
+@app.function(gpu=GPU, cpu=2, memory=4096, timeout=5400, max_containers=24,
               volumes={"/demos": artifacts})
 def collect_variant(tag, task, start, stop, quota, expert_commit, bundle_image):
     os.environ["MUJOCO_GL"] = os.environ["PYOPENGL_PLATFORM"] = "egl"
@@ -200,7 +201,10 @@ def main(tag: str, output: str, probe_only: bool = False):
         seed = SUITE_START + index * PILOT_ATTEMPTS_PER_TASK
         plan.append((name, seed, seed + PILOT_ATTEMPTS_PER_TASK, quota + (int(variant) < extra)))
     fixtures = [(plan[k][0], plan[k][1]) for k in (0, 3, 6)]
-    diffs = probe_egl.remote(fixtures, probe_osmesa.remote(fixtures))
+    print("Rendering matched OSMesa probe frames", flush=True)
+    cpu_frames = probe_osmesa.remote(fixtures)
+    print("Rendering matched EGL probe frames", flush=True)
+    diffs = probe_egl.remote(fixtures, cpu_frames)
     Path(output).write_text(json.dumps({"backend_diff": diffs}, indent=2))
     print(f"Compared {len(diffs)} matched physics frames across OSMesa and EGL", flush=True)
     if probe_only:
