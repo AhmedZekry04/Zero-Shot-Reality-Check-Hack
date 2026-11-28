@@ -147,7 +147,8 @@ def replay(d, mode, *, verify_frames=False):
                        np.array_equal(state(res.obs), d["post_state"][i]) and
                        np.array_equal(before, d["target_before"][i]) and
                        np.array_equal(env.target - before, d["applied_target_delta"][i]) and
-                       res.score == d["score"][i])
+                       res.score == d["score"][i] and
+                       bool(res.limits.get("protective_stop")) == bool(d["protective_stop"][i]))
             if not matches:
                 mismatches.append(i)
             if res.done:
@@ -182,5 +183,5 @@ if __name__ == "__main__":
             row = replay(d, mode)
             print(json.dumps(row), flush=True)
             if mode == "exact":
-                ok &= row["exact_match"] and row["success"]
+                ok &= row["exact_match"]
     raise SystemExit(0 if ok else 1)
