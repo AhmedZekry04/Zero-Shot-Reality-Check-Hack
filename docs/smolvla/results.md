@@ -543,6 +543,56 @@ Skipped the optional tracking-error fit: the rebuilt LeRobot export has measured
 
 The private Modal volume `smolvla-ur12e-models-1795877809` contains `/a4979fc-real-baseline-r1/weights` and `/a4979fc-synthetic-baseline-r1/weights`; each checkpoint directory also has a sibling `training.json`. The evaluation container mounts the volume read-only. The safety adapter is policy code, not a new checkpoint. Neither snapshot was published.
 
+## Reproduction dataset comparison and seed sweep
+
+The low-close descent cap is closed: it did not remove the four paired washer-over-hole stops and lowered the paired points. All new comparisons keep the production prefix-8 adapter and enforce protective stops.
+
+| Fit data | Episodes / frames | Frames per episode: p25 / median / p75 (min–max) | Accepted task mix |
+|---|---:|---:|---|
+| Historical synthetic receipts | 43 / 19,358 | 415 / 447 / 477 (377–596) | 12 washer-over-bore + nut, 12 washer-on-standing-bolt + nut, 12 two-nut, 6 stand-bolt + nut, 1 insertion-with-decoy + nut |
+| Enforced reproduction | 39 / 17,108 | 407 / 442 / 462 (377–523) | Same three 12-episode families; 3 stand-bolt + nut, 0 decoy. Twelve variants: four seeds per variant in the three main families, one seed per standing-bolt variant. |
+| Early independent pilot | 120 / 28,359 | 176 / 183 / 196.5 (164–867) | 45 M24 bolt → tray, 35 M30 nut → tray, 20 M16 bolt → bore, 20 M36 nut → hex |
+| Revised independent pilot | 200 / 59,329 | 157 / 232 / 359.75 (130–944) | 29 M24 bolt → tray, 30 small washer → tray, 18/16/12 M16/M24/M30 bolt → bore, 27/27 M30/M36 nut → hex, 12 M33 washer → M24 bore, 17 washer-to-tray then M30 nut-to-hex, 6 deliberate grasp misses, 6 deliberate alignment misses |
+
+The episode lengths use the original conversion receipt, enforced collection receipt, 120-demo manifest, and revised pilot generation logs reconciled to the 200-demo export (replace alignment seed 66004 with 66362; all 11 quotas and 59,329 frames match). Retained training seeds were 25000–25003, 61000–61934 and 62000–66362 respectively (observed bounds, not contiguous membership). Neither 9000–9003 nor 9100–9103 appears in training. The reproduction retains every successful official rollout; four of 43 attempts stopped, and the other frame counts match the historical receipts. The 120-demo expert ran without perturbation and kept 120 replay-verified episodes from 172 attempts (22 stops, all on M16 insertion); the 200-demo expert used nominal-plus-DART submission (2.5 mrad Gaussian joint noise before the command guard), accepted 200/405 and excluded 94 TCP-force stops, with deliberate recovery in 12 retained episodes. Acceptance is measured on different tasks and is not an expert-quality ranking.
+
+| Recorded training actions | Arm RMS (mrad) | Across-frame joint standard deviations (mrad, arm order) | Mean gripper target | Close and release |
+|---|---:|---|---:|---|
+| Enforced reproduction, all 17,108 rows | 7.62 | 7.78 / 9.01 / 5.90 / 9.06 / 0.14 / 9.20 | 0.412 | Median first close 91, last reopen 434; 39/39 episodes have multiple closes |
+| 120-demo pilot, only recoverable eight-tray-episode export (1,468 rows) | 10.11 | 8.87 / 10.79 / 3.80 / 12.10 / 0.02 / 14.64 | 0.412 | Median first close 66, last reopen 173.5; 0/8 have multiple closes |
+| Revised 200-demo fit, checkpoint normalizer (59,329 labels) | 12.73 | 9.40 / 12.86 / 9.08 / 17.18 / 8.57 / 16.02 | 0.320 | Gripper median 0, 90th percentile approximately 1; episode timing not recoverable from aggregate stats |
+
+Here close means an absolute commanded opening below 0.5; reopen means crossing back above that boundary, with zero-based row indices. No checked row in the 39 or eight-episode slice was within 0.1 mrad of the 50 mrad limit on any arm axis; the 200-demo normalizer reaches that limit and its wrist-1 1st percentile is −50 mrad. The 43 historical actions, full 120-demo action file, and row-level 200-demo final export were not available in personal storage; the 120 action numbers are a tray-only slice, not estimates of the entire pilot. The 200 aggregate describes the labels actually normalized by the fit, not a reconstructed dispatch trace. The different controllers, action amplitudes, and training mixes are confounded.
+
+| Official task | Nearest 43/39-demo training operation (not the benchmark setup) | Nearest 120 / 200 operations | Task points: 120 historical / 200 enforced / 39 enforced |
+|---|---|---|---:|
+| Public bolt to tray | Stand M16/M24/M30 bolt, or place an M24 nut in the tray | M24 bolt and M30 nut / M24 bolt and small washer to tray (benchmark variants use M30 bolt or M33 washer) | 0.025 / 0 / 0.152 |
+| Public bolt and nut to fixture | One original decoy insertion plus nut; dropped under enforcement | M16 bore only / M16 bore and M30 hex as **separate** tasks, or washer then nut | 0 / 0.111 / 0 |
+| Mock M24 hole decoy | M16/M30 insert with decoy in pack; no accepted analogue in 39 | M16 insertion alone / M24 insertion alone | 0 / 0 / 0.108 |
+| Mock M36 then M24 | Ordered variant with those nuts and alternative ordering/placement variants | M36 hex only / M36 and M30 hex separately, no M24 | 0 / 0 / 0.219 |
+| Mock washer over hole | M33 over M24/M30 bore plus nut; mock uses M16 | None / M33 over M24 bore | 0 / 0 / 0 |
+| Mock washer on standing bolt | M33 onto standing M30 bolt plus variable nut task | None / no washer-on-bolt operation | 0 / 0 / 0 |
+| Mock bolt on washer | Washer-over-bore operation covered; the training pack's intended stack family had **zero** retained episodes | None / separate washer-over-bore and M30 insertion | 0 / 0.089 / 0.918 |
+| Mock bolt standing tray | Three retained variants with a second nut goal | Tray transport without standing goal / same | 0 / 0 / 0 |
+
+The historical 120 receipt used `measure`; the 200 and 39 point columns above are both enforced. The 39-demo fit's advantage is partial progress, not reliably completed skills: bolt-on-washer supplies **74% of its mock points** (almost all from two seeds) with no direct stack examples. It still scores zero on washer-on-standing-bolt despite that operation being represented, and stops on all four washer-over-hole repetitions. This argues against simple task overlap as a sufficient explanation. A testable hypothesis is that the higher density of multi-goal, multiple-grasp trajectories and smaller target-relative corrections lets the same recipe carry tool positioning and successive closes across mock operations; the shorter, single-part pilots primarily teach one close-and-place cycle. Fixed updates also give the 39-demo fit more exposure per labeled row: 3,500 updates × batch 8 amounts to approximately 1.64 / 0.99 / 0.47 passes over the 39 / 120 / 200 frames, before accounting for overlap between action windows. However, the gain concentrating in two repetitions also makes training variance a credible alternative. The data-change test adds only fresh seeds 25004–25005 from the pinned generator's washer-on-standing-bolt and two-nut families, retaining the 39 original examples, expert, adapter, fit seed and settings. This adds repetitions of represented operations without collecting more of the failed washer-over-hole direction. It tests whether that data addition helps; it does not separate task weighting from sample count.
+
+**Seed variance.** Both fits used the same staged 39 episodes, 3,500 updates, batch 8, learning rate 0.0001, BF16, four loader workers and a 16-step action horizon. Each was benchmarked on 9000–9003 using the unchanged production adapter with prefix 8. We selected seed 2028 from the two additional fits **before** running it on 9100–9103; no other fit in the sweep was evaluated on the held-out set.
+
+| Fit and official seed set | Public | Mock | Estimated weighted proxy | TCP-force stops | Completions |
+|---|---:|---:|---:|---:|---:|
+| Candidate-v2 (seed 2026), 9000–9003 | 0.075857 | 0.207562 | 0.174636 | 8/32 | 0/32 |
+| Seed 2027, 9000–9003 | 0.000000 | 0.000000 | 0.000000 | 2/32 | 0/32 |
+| Seed 2028, 9000–9003 | 0.000000 | 0.178040 | 0.133530 | 6/32 | 0/32 |
+| Candidate-v2 (seed 2026), 9100–9103 | 0.019967 | 0.091087 | 0.073307 | 7/32 | 0/32 |
+| Seed 2028, 9100–9103 | 0.168290 | 0.129397 | 0.139120 | 4/32 | 0/32 |
+
+All eight task receipts per run reported `safety_stop: enforce`. Seed 2028 beat v2 on held-out points but not comparison points, so **candidate-v3 was not packaged**. The fixed-data scores spanned 0–0.174636 on comparison; this small sweep shows run-to-run sensitivity, not an isolated estimate of seed effects (A100 80 GB PCIe versus SXM and stochastic rollouts). Seeds 2027 and 2028 trained in 594.6 s and 358.2 s respectively, about **$0.93** estimated training-container compute combined before final copy/commit.
+
+**Single data-mix fit.** All 12 added episodes completed under enforced collection, adding 5,170 frames. `a4979fc-synthetic-baseline-repro-mix-r1` trained on 51 episodes / 22,278 frames with seed 2026 and completed 3,500 updates in 372.9 s on A100 80 GB SXM (about **$0.37** estimated training-container compute). On the official enforced 9000–9003 comparison it scored **0.167151 public / 0.000000 mock / 0.041788 estimated weighted**, with **11 TCP-force stops** and **0/32 completions**. All points came from bolt-and-nut-to-fixture; the added examples did not improve the two targeted mock tasks. This augmentation did not beat v2 and was not evaluated on held-out seeds. Its one fit does not rule out benefits from broader matched-expert data.
+
+All new jobs used `oparaugunna`; the four benchmark runs consumed **8,770 A10 scoring-worker seconds**. The separate weights tags are the reproduction tag suffixed with `-seed2027` and `-seed2028`, plus the mix tag above, on `smolvla-ur12e-models-1795877809`. Benchmark receipts, collection outcomes, and fit receipts are preserved under `~/smolvla-abs-shared-audit/`. Candidate-v2 remains unchanged; no new package was published, submitted, or merged.
+
 ## Research references
 
 - [SmolVLA: A Vision-Language-Action Model for Affordable and Efficient Robotics](https://arxiv.org/abs/2506.01844) (2025): pretrained backbone and action expert used here; its reported performance does not transfer automatically to target-relative UR12e control.
