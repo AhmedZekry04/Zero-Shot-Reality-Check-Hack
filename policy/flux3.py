@@ -124,7 +124,11 @@ class Flux3ActionPolicy(Policy):
         self.policy.to(config.device)
         self.policy.eval()
         if "FLUX3_EXEC_STEPS" not in os.environ:
-            self.exec_steps = 8 if int(self.policy.config.num_inference_steps) <= 1 else 12
+            exec_steps_file = root / "flux3_exec_steps.txt"
+            if exec_steps_file.exists():
+                self.exec_steps = max(1, min(16, int(exec_steps_file.read_text().strip())))
+            else:
+                self.exec_steps = 8 if int(self.policy.config.num_inference_steps) <= 1 else 12
 
         # Guard single-frame VAE encoding against 45-frame padding if a frame-conditioned checkpoint is loaded.
         vae = self.policy.frozen.video_vae

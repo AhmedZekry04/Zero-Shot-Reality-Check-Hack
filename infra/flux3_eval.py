@@ -190,7 +190,7 @@ def eval_task_rtx6000(run_ckpt_rel: str, task: str, seeds: list[int], exec_steps
         stdout=engine_log,
         stderr=subprocess.STDOUT,
     )
-    os.environ["FLUX3_EXEC_STEPS"] = str(exec_steps)
+    (weights / "flux3_exec_steps.txt").write_text(str(exec_steps))
     monitor.start()
     try:
         report = evaluate(
