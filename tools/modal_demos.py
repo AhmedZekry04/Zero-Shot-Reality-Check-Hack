@@ -1,12 +1,21 @@
 """Run independent data generation shards on Modal, or merge completed shards."""
+from concurrent.futures import ProcessPoolExecutor
 import json
+import multiprocessing
 import os
 from pathlib import Path
+from statistics import mean
+import subprocess
+from threading import Event, Thread
+import time
 
 import modal
 
 from tools.demo_subset import build_subset
-from tools.generate_demos import DISTRACTORS, ROOT, generate, merge_shards, pick_variants, shard_arguments, verify_merged
+from tools.generate_demos import (
+    ROOT, generate_shard, gl_renderer, merge_shards, packed_shards, pick_variants,
+    shard_arguments, verify_merged,
+)
 
 ENGINE = Path(os.environ.get("RC_ENGINE_DIR", Path.home() / "data" / "rc-pack-a4979fc" /
                              "reality-check-practice" / "engine"))
@@ -14,6 +23,8 @@ if modal.is_local() and not (ENGINE / "rc_engine").is_dir():
     raise FileNotFoundError(f"RC_ENGINE_DIR must contain rc_engine: {ENGINE}")
 
 GPUS = os.environ.get("RC_DEMO_GPU", "L4,A10,T4").split(",")
+H100_MAX_CONTAINERS = int(os.environ.get("RC_H100_MAX_CONTAINERS", "10"))
+H100_CPU, H100_MEMORY = 32, 65536
 POLICY_IMAGE = "ghcr.io/lucasucal/rc-policy@sha256:35798e9e7beb1bad67e375b3b8b6ad4173672dd4bd72c33e182bfba9ea3850f4"
 image = (
     modal.Image.from_registry(POLICY_IMAGE, setup_dockerfile_commands=["USER root", "ENTRYPOINT []"])
@@ -22,6 +33,7 @@ image = (
     .workdir("/work")
     .add_local_dir(ENGINE / "rc_engine", "/engine/rc_engine", ignore=["**/__pycache__"])
     .add_local_dir(ROOT / "tools", "/work/tools", ignore=["**/__pycache__"])
+    .add_local_dir(ROOT / "policy", "/work/policy", ignore=["**/__pycache__"])
     .add_local_dir(ROOT / "training", "/work/training")
 )
 app = modal.App("zeroshot-demo-generation")
@@ -35,12 +47,9 @@ def run_path(name):
     return MOUNT / name
 
 
-def run_shard(run, variant, start, stop, success_limit, noise, extra_distractors, backend):
-    os.environ["MUJOCO_GL"] = backend
+def run_shard(run, *arg):
     volume.reload()
-    report = generate(variant, start, stop, 0, run_path(run) / "shards" / f"{variant}-{start}-{stop}",
-                      noise, render_backend=backend, distractors=DISTRACTORS if extra_distractors else None,
-                      success_limit=success_limit)
+    report = generate_shard((run_path(run), *arg))
     volume.commit()
     return report
 
@@ -54,6 +63,69 @@ def worker(run, variant, start, stop, success_limit, noise, extra_distractors):
 @app.function(image=image, cpu=4, memory=8192, volumes={str(MOUNT): volume}, timeout=14400)
 def cpu_worker(run, variant, start, stop, success_limit, noise, extra_distractors):
     return run_shard(run, variant, start, stop, success_limit, noise, extra_distractors, "osmesa")
+
+
+@app.function(image=image, gpu="H100", cpu=32, memory=65536, timeout=180)
+def h100_probe():
+    gpu = subprocess.check_output(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], text=True).strip()
+    print(f"provisioned GPU: {gpu}", flush=True)
+    return {"gpu": gpu, "egl_renderer": gl_renderer(require_nvidia=True)}
+
+
+def gpu_stats(stop, utilization, memory):
+    while not stop.is_set():
+        row = subprocess.run(["nvidia-smi", "--query-gpu=utilization.gpu,memory.used",
+                              "--format=csv,noheader,nounits"], text=True, capture_output=True, check=True)
+        for line in row.stdout.splitlines():
+            usage, used = line.split(",")
+            if usage.strip().isdigit():
+                utilization.append(int(usage))
+            if used.strip().isdigit():
+                memory.append(int(used))
+        stop.wait(1)
+
+
+@app.function(image=image, gpu="H100", cpu=H100_CPU, memory=H100_MEMORY,
+              max_containers=H100_MAX_CONTAINERS, volumes={str(MOUNT): volume}, timeout=14400)
+def h100_worker(arguments):
+    start = time.perf_counter()
+    volume.reload()
+    stop = Event()
+    utilization, memory = [], []
+    sampler = Thread(target=gpu_stats, args=(stop, utilization, memory), daemon=True)
+    sampler.start()
+    try:
+        work = [(run_path(run), *arg, "egl") for run, *arg in arguments]
+        with ProcessPoolExecutor(max_workers=len(work), mp_context=multiprocessing.get_context("spawn")) as pool:
+            reports = list(pool.map(generate_shard, work))
+        volume.commit()
+    finally:
+        stop.set()
+        sampler.join()
+    gpu = subprocess.check_output(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], text=True).strip()
+    seconds = time.perf_counter() - start
+    success = sum(report["successful"] for report in reports)
+    summary = {"processes": len(arguments), "gpu": gpu, "seconds": seconds, "successful": success,
+               "successes_per_gpu_hour": success * 3600 / seconds,
+               "mean_gpu_util_pct": mean(utilization) if utilization else None,
+               "max_gpu_util_pct": max(utilization, default=None), "gpu_util_samples": len(utilization),
+               "max_vram_mib": max(memory, default=None)}
+    print(json.dumps(summary), flush=True)
+    return {"reports": reports, **summary}
+
+
+def sweep(run, process_counts, report_out):
+    counts = [int(value) for value in process_counts.split(",")]
+    if any(not 0 < count <= 48 for count in counts):
+        raise ValueError("process counts must be in [1, 48]")
+    cases = ("train_m16b_bore_m16", "train_m24n_hex_m30", "train_m33w_tray", "train_m30b_tray")
+    groups = [[(f"{run}-{count}", cases[i % len(cases)], 30000 + 5 * i, 30005 + 5 * i, 1, 0.05, False)
+               for i in range(count)] for count in counts]
+    rows = list(h100_worker.map(groups))
+    summaries = [{k: v for k, v in row.items() if k != "reports"} for row in rows]
+    print(json.dumps(summaries, indent=2))
+    if report_out:
+        Path(report_out).write_text(json.dumps(summaries, indent=2) + "\n")
 
 
 @app.function(image=image, cpu=4, memory=8192, volumes={str(MOUNT): volume}, timeout=14400)
@@ -84,33 +156,54 @@ def subset(run, budget):
 def main(run: str, seed_start: int = 0, seed_stop: int = 5, variants: str = "all",
          episodes_per_variant: int = 5, seeds_per_worker: int = 25, noise: float = 0.05,
          combine: bool = False, merge_only: bool = False, report_out: str = "",
-         extra_distractors: bool = False, backend: str = "gpu", successful_per_variant: int = 0,
-         subset_budget_bytes: int = 0):
+         extra_distractors: bool = False, backend: str = "h100", successful_per_variant: int = 0,
+         subset_budget_bytes: int = 0, processes_per_gpu: int = 48, successes_per_process: int = 2,
+         sweep_process_counts: str = "", probe_h100: bool = False):
+    if probe_h100:
+        print(json.dumps(h100_probe.remote(), indent=2), flush=True)
+        return
+    if sweep_process_counts:
+        sweep(run, sweep_process_counts, report_out)
+        return
     if subset_budget_bytes:
         if subset_budget_bytes < 0 or combine or merge_only:
             raise ValueError("a subset requires a positive byte budget and an existing merge")
         print(json.dumps(subset.remote(run, subset_budget_bytes), indent=2))
         return
-    workers = {"gpu": worker, "cpu": cpu_worker}
+    workers = {"gpu": worker, "cpu": cpu_worker, "h100": h100_worker}
     if backend not in workers:
-        raise ValueError("backend must be gpu or cpu")
+        raise ValueError("backend must be h100, gpu, or cpu")
     if not merge_only:
-        arguments = shard_arguments(run, pick_variants(variants), seed_start, seed_stop, episodes_per_variant,
-                                    seeds_per_worker, successful_per_variant, noise, extra_distractors)
-        reports = list(workers[backend].starmap(arguments))
+        chosen = pick_variants(variants)
+        arguments = shard_arguments(run, chosen, seed_start, seed_stop, episodes_per_variant, seeds_per_worker,
+                                    successful_per_variant, noise, extra_distractors)
+        if backend == "h100":
+            if not 1 <= processes_per_gpu <= 48:
+                raise ValueError("processes per GPU must be in [1, 48]")
+            if successful_per_variant:
+                arguments = packed_shards(run, chosen, seed_start, seed_stop, successful_per_variant,
+                                          successes_per_process, noise, extra_distractors)
+            groups = [arguments[i:i + processes_per_gpu] for i in range(0, len(arguments), processes_per_gpu)]
+            packs = list(h100_worker.map(groups))
+            reports = [report for pack in packs for report in pack["reports"]]
+            seconds = sum(pack["seconds"] for pack in packs)
+        else:
+            reports = list(workers[backend].starmap(arguments))
+            seconds = sum(r["worker_seconds"] for r in reports)
         attempted = sum(r["attempted"] for r in reports)
         successful = sum(r["successful"] for r in reports)
-        hours = sum(r["worker_seconds"] for r in reports) / 3600
+        hours = seconds / 3600
+        per_variant = {name: sum(r["successful"] for r in reports if r["variant"] == name) for name in chosen}
         for variant in sorted({r["variant"] for r in reports}):
             rows = [r for r in reports if r["variant"] == variant]
-            print(f"{variant}: {sum(r['successful'] for r in rows)}/{sum(r['attempted'] for r in rows)}")
-        unit = "GPU" if backend == "gpu" else "CPU worker"
+            print(f"{variant}: {per_variant[variant]}/{sum(r['attempted'] for r in rows)}")
+        unit = "CPU worker" if backend == "cpu" else "GPU"
         print(f"{successful}/{attempted} successes; {hours:.4f} active {unit}-hours; "
               f"{successful / hours:.1f} successful episodes/{unit}-hour")
         print(f"protective stops: {sum(r['protective_stops'] for r in reports)}")
         if report_out:
             Path(report_out).write_text(json.dumps(reports, indent=2) + "\n")
-        underfilled = [r["variant"] for r in reports if r["successful"] < successful_per_variant]
+        underfilled = [name for name, count in per_variant.items() if count < successful_per_variant]
         if underfilled:
             raise RuntimeError(f"seed range exhausted below success quota: {', '.join(underfilled)}")
         combine = combine and successful > 0

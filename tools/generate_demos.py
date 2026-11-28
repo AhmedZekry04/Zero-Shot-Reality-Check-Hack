@@ -1,6 +1,7 @@
 """Generate successful seed-indexed LeRobot v3 demonstrations."""
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -45,6 +46,27 @@ def shard_arguments(run, variants, seed_start, seed_stop, episodes_per_variant, 
             for variant in variants for start in range(seed_start, stop, seeds_per_worker)]
 
 
+def packed_shards(run, variants, seed_start, seed_stop, quota, per_process, noise, extra_distractors):
+    if not 0 < per_process <= quota:
+        raise ValueError("successes per process must be between one and the per-variant quota")
+    stripes = (quota + per_process - 1) // per_process
+    width = (seed_stop - seed_start) // stripes
+    if width < per_process:
+        raise ValueError("insufficient disjoint seeds for packed success quotas")
+    return [(run, variant, seed_start + stripe * width,
+             seed_stop if stripe == stripes - 1 else seed_start + (stripe + 1) * width,
+             min(per_process, quota - stripe * per_process), noise, extra_distractors)
+            for stripe in range(stripes) for variant in variants]
+
+
+def generate_shard(arg):
+    root, variant, start, stop, success_limit, noise, extra_distractors, backend = arg
+    os.environ["MUJOCO_GL"] = backend
+    return generate(variant, start, stop, 0, Path(root) / "shards" / f"{variant}-{start}-{stop}",
+                    noise, render_backend=backend, distractors=DISTRACTORS if extra_distractors else None,
+                    success_limit=success_limit)
+
+
 def dataset_at(path, dataset_class):
     from lerobot.configs.video import RGBEncoderConfig
 
@@ -79,7 +101,7 @@ def generate(variant, start, stop, limit, out, noise=0.05, profile=PROFILE, *,
     """Try seeds in [start, stop), with optional attempt and success limits."""
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
     from PIL import Image
-    from tools.expert import Expert
+    from policy.skills import Expert
     from tools.training_sim import RejectedLayout, TrainingEnv, engine_revision, load_profile, load_tasks
 
     if not (0 <= start < stop and limit >= 0 and success_limit >= 0 and 0 <= noise <= 1):
@@ -93,7 +115,7 @@ def generate(variant, start, stop, limit, out, noise=0.05, profile=PROFILE, *,
     out.mkdir(parents=True, exist_ok=False)
     tasks = load_tasks(TASKS, distractors)
     env = TrainingEnv(tasks[variant], load_profile(profile))
-    expert = Expert(variant, noise, env=env)
+    expert = Expert(variant, noise, env=env, max_steps=1200, noise_all_moves=True, goal_attempts=1)
     ds = None
     episodes = []
     try:

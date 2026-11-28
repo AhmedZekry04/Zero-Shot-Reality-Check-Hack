@@ -73,6 +73,7 @@ def load_profile(path):
 class TrainingEnv(TabletopEnv):
     def __init__(self, task, training_profile):
         super().__init__(task)
+        self.enforce_safety_stop = False
         self.training_profile = training_profile
         self._reach_model = None
 

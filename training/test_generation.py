@@ -7,8 +7,8 @@ from rc_engine.embodiment import HOME_Q
 from rc_engine.schema import JointDelta
 from rc_engine.tasks.tabletop import GOAL_ARM_Q
 
-from tools.expert import Expert
-from tools.generate_demos import DISTRACTORS, FEATURES, PROFILE, TASKS, pick_variants, shard_arguments
+from policy.skills import Expert
+from tools.generate_demos import DISTRACTORS, FEATURES, PROFILE, TASKS, packed_shards, pick_variants, shard_arguments
 from tools.train_augment import augment_rgb, measured_delta
 from tools.training_sim import TrainingEnv, load_profile, load_tasks
 
@@ -70,7 +70,7 @@ class TrainingGenerationTest(unittest.TestCase):
         try:
             expert = Expert(name, 0.05, record=lambda *args: None, env=env)
             env.reset(100)
-            expert._bind_model()
+            expert.bind_model()
             delta = np.array([0.04, 0.01, 0.01, 0.01, 0, 0])
             with patch.object(env._speed, "scale_step", return_value=(0.5, False, False)):
                 clean = expert.clean_next_joints(delta, 0.25)
@@ -86,7 +86,7 @@ class TrainingGenerationTest(unittest.TestCase):
         try:
             env.reset(100)
             expert = Expert(name, 0.05, env=env)
-            expert._bind_model()
+            expert.bind_model()
             delta = np.array([0.05, 0.05, 0.05, 0.05, 0.05, 0])
             self.assertIsNone(expert.preview_step(delta, 1.0, STOP_SPEED, 0.0))
             safe, prediction = expert.safe_step(delta, 1.0)
@@ -96,10 +96,32 @@ class TrainingGenerationTest(unittest.TestCase):
         finally:
             env.close()
 
+    def test_training_keeps_force_in_measure_mode_and_box_always_on(self):
+        task = load_tasks(TASKS)["train_m33w_bore_m16"]
+        with patch("rc_engine.tasks.tabletop.safety_stop_mode", return_value="enforce"):
+            env = TrainingEnv(task, None)
+        env.render = False
+        try:
+            env.reset(100)
+            self.assertFalse(env.enforce_safety_stop)
+            with patch.object(env._box, "check", return_value=("speed:tcp", 0.61)):
+                res = env.step(JointDelta((0.0,) * 6, 1.0))
+            self.assertTrue(res.done)
+            self.assertFalse(res.success)
+            self.assertEqual(res.limits["protective_stop"]["limit"], "speed:tcp")
+        finally:
+            env.close()
+
     def test_success_quota_is_shared_over_the_full_seed_range_for_each_variant(self):
         variants = pick_variants("all")
         actual = shard_arguments("baseline", variants, 10000, 10400, 5, 25, 44, 0.05, False)
         self.assertEqual(actual, [("baseline", name, 10000, 10400, 44, 0.05, False) for name in variants])
+
+    def test_packed_success_quotas_use_disjoint_seed_stripes(self):
+        groups = packed_shards("baseline", ["bolt", "nut"], 100, 161, 5, 2, 0.05, False)
+        for name in ("bolt", "nut"):
+            self.assertEqual([(start, stop, count) for _, variant, start, stop, count, _, _ in groups if variant == name],
+                             [(100, 120, 2), (120, 140, 2), (140, 161, 1)])
 
     def test_standing_bolt_and_ordered_sequence(self):
         tasks = load_tasks(TASKS)
@@ -108,7 +130,8 @@ class TrainingGenerationTest(unittest.TestCase):
                 env = TrainingEnv(tasks[name], load_profile(PROFILE))
                 env.render = False
                 try:
-                    self.assertEqual(Expert(name, 0.05, env=env).run(seed), "success")
+                    expert = Expert(name, 0.05, env=env, max_steps=1200, noise_all_moves=True, goal_attempts=1)
+                    self.assertEqual(expert.run(seed), "success")
                     self.assertEqual(env._first_met, sorted(env._first_met))
                     self.assertTrue(all(step >= 0 for step in env._first_met))
                 finally:

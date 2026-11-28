@@ -18,21 +18,23 @@ modal run -m tools.modal_demos --run zip-pilot --merge-only
 modal volume get zeroshot-lerobot-demos /zip-pilot/merged ./zip-pilot
 ```
 
-GPU workers try L4, A10, and T4 in order and require an NVIDIA EGL context. Override the list with `RC_DEMO_GPU=L4,A10,T4` or specify a single type such as `RC_DEMO_GPU=any`. For a CPU-only OSMesa comparison, run the same command in parallel with a different run name and `--backend cpu`. The logs and shard reports identify the actual OpenGL renderer.
+Modal defaults to the H100 backend, with up to 48 separate EGL processes packed into a 32-core, 64 GiB container per GPU. `--processes-per-gpu` controls packing and `RC_H100_MAX_CONTAINERS` caps concurrently provisioned containers. `--sweep-process-counts 8,16,32,48` records throughput and sampled GPU utilization for each packing level under a separate run name.
+
+An explicit `--backend gpu` selects the older single-process fallback list (`RC_DEMO_GPU=L4,A10,T4`), while `--backend cpu` uses OSMesa. The logs and shard reports identify the actual OpenGL renderer.
 
 For a balanced baseline, use a fresh run name and a wider seed range:
 
 ```sh
-modal run -m tools.modal_demos --run zip-a4979fc-baseline --seed-start 10000 --seed-stop 10400 \
+modal run -m tools.modal_demos --run zip-a4979fc-h100-shared-baseline --seed-start 40000 --seed-stop 42000 \
   --successful-per-variant 44 --combine
 ```
 
-With a success quota, each variant uses one worker and consumes only as many seeds as needed. This overrides the attempt cap and the shard size; reaching the end of the seed range below quota prevents automatic merge.
+With a success quota, the H100 backend divides each variant's quota and seed range into disjoint stripes (`--successes-per-process` sets the maximum successes per stripe). Other backends use one worker per variant. This overrides the attempt cap and the shard size; reaching the end of the seed range below quota prevents automatic merge.
 
 After merging, a size-limited LeRobot subset can be built on the Volume without downloading the full dataset:
 
 ```sh
-modal run -m tools.modal_demos --run zip-a4979fc-baseline --subset-budget-bytes 1000000000
+modal run -m tools.modal_demos --run zip-a4979fc-h100-shared-baseline --subset-budget-bytes 1000000000
 ```
 
 The subset prioritizes one whole episode per variant, then fills remaining space with the least expensive episodes by encoded video size. Its manifest records the full Modal path and its DART provenance maps each subset episode back to the full dataset.
@@ -55,7 +57,7 @@ The dataset uses three 640×360 RGB videos at 20 Hz. A failed screening attempt 
 The BC trainer in the v13 policy image takes two local datasets:
 
 ```sh
-python -m tools.train_bc --data /work/sim --real-data /work/reality-check-dataset \
+python -m tools.train_lerobot_bc --data /work/sim --real-data /work/reality-check-dataset \
   --real-fraction 0.15 --out /work/weights
 ```
 
