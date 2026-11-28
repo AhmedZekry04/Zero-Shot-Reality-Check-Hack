@@ -282,6 +282,24 @@ The trace shows measured joint RMSE against the expert exceeded **0.05 rad** wit
 
 In-flight team-workspace artifacts are preserved. Modal verified the session-only credentials against `oparaugunna`, subsequently confirmed as the intended personal workspace. New diagnostic and evaluation jobs use that workspace, with input artifacts copied read-only from the team workspace.
 
+#### Eight-demo follow-up: feedback and live image acquisition
+
+The same checkpoint and eight original setups were rerun in `oparaugunna`, with official engine stops enforced in both variants. The feedback-off variant disables only the policy adapter's feedback branch, retaining the non-feedback command envelope used by the earlier generator. The image variant keeps full feedback and uses live renders at the training resolution, the original JPEG/padding path, and a causal H.264 round trip through the training codec settings. The latter approximates decoded training frames; it encodes only queried frames and does not replay saved observations.
+
+| Variant | Placements | Median / largest peak lift | First close minus expert (steps) | TCP-force stops |
+|---|---:|---:|---:|---:|
+| Full feedback, standard live images | 0/8 | 0.00 / 3.61 mm | +58 to +266 | 2/8 |
+| Feedback off, standard live images | 1/8 | 141.03 / 189.55 mm | −18 to +34 | 7/8 |
+| Full feedback, training-style live images | 0/8 | 0.00 / 4.04 mm | +51 to +283 | 4/8 |
+
+Feedback-off improved lift and brought closure closer to the demonstration, but the engine stopped seven of the eight trials. Only M24 bolt tray seed 61001 placed successfully (126.01 mm peak lift, first close at step 95 versus expert step 69). Training-style imaging alone did not restore pickup under full feedback. This supports aligning training commands with the deployed adapter rather than shipping the relaxed diagnostic configuration. No scaling was launched. Per-step traces and summaries: `smolvla-overfit-diagnostics:/pilot-overfit-tray8-ablation-r1-feedback-off` and `smolvla-overfit-diagnostics:/pilot-overfit-tray8-ablation-r1-training-images`.
+
+#### 200-demo checkpoint selection and official benchmark
+
+The fit finished in `zeroshot` (3,500 updates; **315.8 s** training including checkpoint saves, **$0.483** estimated training-container compute). The midpoint `@1750` and final weights were copied to `oparaugunna` for the [screen and benchmark](https://modal.com/apps/oparaugunna/main/ap-Rx3zfNPpiPOXwujaYZ5D2F). The 600-step screen on seed 9000 selected the final checkpoint: **0.000000 public / 0.200475 mock** versus **0 / 0** for the midpoint, with no completions for either. These screen points are not directly comparable to the full benchmark.
+
+The final checkpoint `final-pilot-v2-3bb0598-200-r4-delta-4caaddd9acbc` ran with the unchanged production feedback adapter on **8 tasks × seeds 9000–9003**. It scored **0.000000 public**, **0.070917 mock**, and **0.053188 estimated weighted** (25% public / 75% mock), below the **0.181867** retained baseline. All 32 repetitions reached the step limit: **1/32** task-level sustained pickups, **0/32** placements, **0/32** completions, and **0/32** protective stops. Failure stages: 31 `no_grasp`, one `dropped`. Four of 44 individual targets had sustained pickups; peak lift was **140.72 mm**, and the large nut in `mock_m36_then_m24` on seed 9000 stayed held through all sampled transport steps. /act latency was **279.9 / 300.0 / 313.7 ms** mean/p50/p95 over 4,800 calls. Full evaluation took **22 min** after screen selection, with **2,310.4** scored A10/A10G worker seconds (~**$0.91** estimated at the earlier benchmark rate, excluding self-test/startup). The weighted number is a benchmark proxy, not a hidden leaderboard score. **Held-out seeds 9100–9103 were not run** because the result did not exceed 0.182. Keep the original baseline.
+
 ### Baseline reproduction
 
 Create a separate SmolVLA worktree (pin `5ded73f` to reproduce the original adapter results) and a detached reference worktree at `46885d9`. Set `RC_BUNDLE` to the extracted pack at `a4979fc`, and `RC_REFERENCE` to the reference worktree. Provision the team's Modal credentials through the environment. In the SmolVLA worktree:
