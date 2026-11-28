@@ -260,7 +260,7 @@ class EvaluationTest(unittest.TestCase):
         limiter = MotionLimiter()
         joints = np.zeros(6)
         target = np.array([0.05, 0., 0., 0., 0., 0.])
-        jacobian = np.eye(3, 6)
+        jacobian = 0.3 * np.eye(3, 6)
         with patch("policy.skills.flange_jacobian", side_effect=[np.zeros((3, 6))] * 3 + [jacobian]):
             for _ in range(3):
                 last = limiter.step(joints, target)
@@ -268,6 +268,26 @@ class EvaluationTest(unittest.TestCase):
         np.testing.assert_allclose(last, target)
         self.assertLessEqual(np.max(np.abs(current - last)), 0.020 + 1e-10)
         self.assertLessEqual(np.linalg.norm(jacobian @ (current - last)), 2.0 * 0.05**2 + 1e-10)
+
+    def test_motion_limiter_hard_caps_at_changed_pose_without_exceeding_slew(self):
+        from unittest.mock import patch
+
+        import numpy as np
+
+        from policy.skills import MotionLimiter
+
+        limiter = MotionLimiter()
+        joints = np.zeros(6)
+        previous_jacobian = 0.1 * np.eye(3, 6)
+        current_jacobian = np.diag([0.29, 0.07, 0.29]) @ np.eye(3, 6)
+        with patch("policy.skills.flange_jacobian", side_effect=[previous_jacobian] * 3 + [current_jacobian]):
+            for _ in range(3):
+                last = limiter.step(joints, [0.05, 0., 0., 0., 0., 0.])
+            current = limiter.step(joints + last, [0.05, 0.05, 0., 0., 0., 0.])
+        self.assertGreater(np.linalg.norm(current_jacobian @ last), 0.22 * 0.05)
+        self.assertLessEqual(np.linalg.norm(current_jacobian @ current), 0.22 * 0.05 + 1e-10)
+        self.assertLessEqual(np.linalg.norm(current_jacobian @ (current - last)), 2.0 * 0.05**2 + 1e-10)
+        self.assertLessEqual(np.max(np.abs(current - last)), 0.020 + 1e-10)
 
     def test_expert_ik_keeps_negative_elbow_branch(self):
         import numpy as np

@@ -64,7 +64,7 @@ class MotionLimiter:
         change = limit(delta) - previous
         scale = min(1.0, 0.020 / max(np.max(np.abs(change)), 1e-12),
                     2.0 * dt**2 / max(np.linalg.norm(jacobian @ change), 1e-12))
-        limited = previous + scale * change
+        limited = limit(previous + scale * change)
         if commit:
             self.previous = limited
         return limited.copy()
