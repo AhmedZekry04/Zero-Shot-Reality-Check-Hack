@@ -481,6 +481,14 @@ Use `SMOLVLA_TRAIN_GPU=A100-80GB` if H100 is unavailable and waiting would delay
 
 To score the feedback adapter without retraining, run `modal run -d smolvla/modal_run.py::rescore --output /path/to/synthetic-feedback.json` and repeat with `--tag a4979fc-real-baseline-r1 --output /path/to/real-feedback.json` for the real checkpoint.
 
+### Exact-command baseline recovery audit
+
+The local VM retains the original collection, conversion, training, and evaluation records, but no matching raw commands, LeRobot export, or weights were found locally or in the four volumes in `oparaugunna`. The original conversion receipt identifies `/smolvla-data/a4979fc-baseline-data-r1/demos` in the team run and lists 43 task/seed pairs totaling 19,358 frames. It does not include hashes of the observations or actions.
+
+The pinned generator, reference, and pack are available, but the historical collector did not explicitly enforce protective stops. Enabling them in a new collection could change the retained episodes or trajectories; matching the frame counts alone would not establish equivalence. The original collection used 36 shards across 18 tasks (seeds 25000–25003), totaling 7,874 worker-seconds; the longest shard took 462 s, before conversion or training. No regeneration, training, or scoring was launched.
+
+Prefer copying the original weights for an enforced rescore, or copying the exact LeRobot export for the pinned 3,500-update, seed-2026 fit under the new `a4979fc-synthetic-baseline-repro-r1` tag. If neither team artifact can be copied, the next independent check is an enforced 9000–9003 comparison of the already-staged 200-demo final checkpoint with its unchanged feedback adapter. Its historical 0.053188 estimate came from `measure` receipts and is not an enforced score. Candidate-v1 remains unchanged.
+
 ### Checkpoint inventory
 
 The private Modal volume `smolvla-ur12e-models-1795877809` contains `/a4979fc-real-baseline-r1/weights` and `/a4979fc-synthetic-baseline-r1/weights`; each checkpoint directory also has a sibling `training.json`. The evaluation container mounts the volume read-only. The safety adapter is policy code, not a new checkpoint. Neither snapshot was published.
