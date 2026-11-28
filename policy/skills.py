@@ -60,7 +60,7 @@ class MotionLimiter:
             values = np.clip(joints + values, -JOINT_LIMITS, JOINT_LIMITS) - joints
             return values * min(1.0, 0.22 * dt / max(np.linalg.norm(jacobian @ values), 1e-12))
 
-        previous = limit(self.previous)
+        previous = self.previous
         change = limit(delta) - previous
         scale = min(1.0, 0.020 / max(np.max(np.abs(change)), 1e-12),
                     2.0 * dt**2 / max(np.linalg.norm(jacobian @ change), 1e-12))
