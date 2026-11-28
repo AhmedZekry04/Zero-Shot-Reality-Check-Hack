@@ -169,7 +169,7 @@ class Expert:
             self.advance(exe, grip)
             return
         clean = np.r_[nominal, grip].astype(np.float32)
-        submitted = np.r_[exe, grip].astype(np.float64)
+        submitted = np.array([*map(float, exe), float(grip)])
         pre = self.measured(raw)
         target = self.q_tgt.copy()
         step = self.steps

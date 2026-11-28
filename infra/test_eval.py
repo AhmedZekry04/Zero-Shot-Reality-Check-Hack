@@ -628,6 +628,42 @@ class EvaluationTest(unittest.TestCase):
         expert.go([0, 0], 0, np.eye(3), 1.0, hold=1, transit=True)
         self.assertEqual([call.kwargs["noisy"] for call in expert.step.call_args_list], [True, False, False])
 
+    def test_expert_audit_trace_keeps_terminal_submitted_action_and_target_distinct(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from tools.expert import EpisodeDone, Expert
+
+        def obs(q):
+            return SimpleNamespace(joint_pos=np.full(6, q), joint_vel=np.zeros(6), gripper=0.8,
+                                   ee_pos=np.zeros(3), ee_quat=[1, 0, 0, 0])
+
+        expert = Expert.__new__(Expert)
+        expert.record, expert.audit_trace = False, True
+        expert.raw, expert.steps, expert.max_steps = obs(0.10), 0, 1200
+        expert.q_tgt, expert.trace = np.full(6, 0.20), []
+        expert.noise = 0.10
+        expert.rng = Mock()
+        expert.rng.normal.return_value = np.full(6, 0.3)
+        expert.env = Mock(target=np.full(6, 0.225))
+        expert.env.step.return_value = SimpleNamespace(
+            obs=obs(0.11), score=0.0, done=True, success=False, limits={"protective_stop": {"step": 1}},
+        )
+        with self.assertRaises(EpisodeDone):
+            expert.step(np.full(6, 0.04), 0.0, noisy=True)
+        row, = expert.trace
+        sent, = expert.env.step.call_args.args
+        np.testing.assert_array_equal(row["submitted_actions"], [*sent.values, sent.gripper])
+        np.testing.assert_allclose(row["submitted_actions"], [0.05] * 6 + [0.0])
+        np.testing.assert_allclose(row["acts"], [0.04] * 6 + [0.0])
+        np.testing.assert_allclose(row["target_before"], 0.20)
+        np.testing.assert_allclose(row["applied_target_delta"], 0.025)
+        np.testing.assert_allclose(row["measured_joint_delta"], 0.01)
+        self.assertTrue(row["protective_stop"])
+        self.assertEqual(expert.end_reason, "protective_stop")
+
     def test_expert_threads_bolt_through_washer(self):
         from rc_engine.packs import load_packs
         from rc_engine.tasks import builtin_catalog

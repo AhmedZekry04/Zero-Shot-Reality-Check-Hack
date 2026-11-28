@@ -1,5 +1,7 @@
 # Simulator expert validation
 
+**Historical results only.** The simulator results below used contestant bundle `8eda78f`, not the required updated engine `a4979fc`. Do not reuse these demos or assume the old 1,035-demo collection is compatible without verifying its engine receipts. Commands below describe the historical implementation; the integrated branch uses the shared `infra/eval.py` and `tools/train_bc.py`. See the [audit index](../README.md) for current tools.
+
 ## Supported-pose BC pilots
 
 Organiser guidance supplied by the user excludes leaning bolts and edge-standing nuts from evaluation. This supersedes the earlier pose priorities below. Seed selection filters the public spawn layout only; it does not change positions, yaw, fixture placement, clutter, camera jitter or instructions. The fixture's supported public starts in the sampled ranges were a lying small bolt and a flat nut. Tray retained flat washers, lying bolts and standing bolts.
@@ -111,7 +113,7 @@ Three bounded iterations were tested: initial laydown and nut push; an angled sm
 
 ### Reproduce the follow-up sweep
 
-Run from the audit directory `/home/ubuntu/repos/rc-dataset-audit/expert_validation` with expert commit `5de4fc7`; CSV links and output paths refer to the audit directory even in the repository copy of this report. The simulator revision and environment are the same as in the initial validation below. Each seed range starts its noise RNG independently at 0. Success and partial/failure definitions are also unchanged.
+Run from the original audit workspace with expert commit `5de4fc7`. The linked CSVs are bundled here. The simulator revision and environment are the same as in the initial validation below. Each seed range starts its noise RNG independently at 0. Success and partial/failure definitions are also unchanged.
 
 ```bash
 export PYTHONPATH=/home/ubuntu/repos/reality-check-contestants/engine:/home/ubuntu/repos/Zero-Shot-Reality-Check-Hack/tools
