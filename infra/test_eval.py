@@ -1015,6 +1015,8 @@ class EvaluationTest(unittest.TestCase):
                     expert_gate.expert_commit(exported_commit)
 
     def test_expert_inserts_m24_bolt_with_decoys(self):
+        from unittest.mock import patch
+
         from rc_engine.packs import load_packs
         from rc_engine.tasks import builtin_catalog
 
@@ -1024,8 +1026,12 @@ class EvaluationTest(unittest.TestCase):
         load_packs(PACK, catalog)
         expert = Expert("mock_m24_hole_decoy", 0, False, False, catalog=catalog, max_steps=1200, headless=True)
         try:
-            self.assertEqual(expert.run(9001), "success")
+            with patch.object(expert, "go", wraps=expert.go) as go:
+                self.assertEqual(expert.run(9001), "success")
             self.assertIsNone(expert.protective_stop)
+            tilt = [call.kwargs["settle_steps"] for call in go.call_args_list if call.kwargs["label"] == "tilt"]
+            self.assertGreater(len(tilt), 1)
+            self.assertEqual(tilt, [2] * (len(tilt) - 1) + [3])
         finally:
             expert.env.close()
 

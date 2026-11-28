@@ -1027,8 +1027,10 @@ class Expert:
         if not candidates:
             return False
         _, route = min(candidates, key=lambda candidate: candidate[0])
-        for r_v in route:
-            self.go(pivot[:2], pivot[2], r_v, 0.0, tol=0.007, rot_tol=0.05, max_steps=30, label="tilt")
+        intermediate_settle = 2 if len(env.task.goals) == 1 else 3
+        for index, r_v in enumerate(route):
+            self.go(pivot[:2], pivot[2], r_v, 0.0, tol=0.007, rot_tol=0.05, max_steps=30, label="tilt",
+                    settle_steps=3 if index == len(route) - 1 else intermediate_settle)
         for height, label in ((0.045, "over hole"), (0.008, "align bolt"), (-0.022, "insert")):
             p_now, r_now = self.palm()
             points = env.bolt_points(name)
