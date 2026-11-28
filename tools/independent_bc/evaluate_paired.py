@@ -29,7 +29,7 @@ def evaluate(weights, prepared_dir, paths):
     for path in paths:
         prepared = prepared_dir / path.name
         d = read_trace(path)
-        x, y, seeds = load([prepared], "privileged" if privileged else "visual", "command", device)
+        x, y, seeds = load([prepared], "privileged" if privileged else "visual", cfg["label"], device)
         if seeds != [int(d["seed"][0])]:
             raise ValueError(f"{path}: mismatched prepared seed")
         if not privileged and tuple(reversed(x[0].shape[1:3])) != policy.bc_image_size:
