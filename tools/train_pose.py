@@ -29,6 +29,8 @@ def read_split(root, part_ids):
             axis = np.zeros_like(xyz)
             kinds = shard["kind"]
             seen = np.zeros((n, 3, len(part_ids)), dtype=bool)
+            ignore = np.zeros_like(seen)
+            clutter = shard["clutter_id"] if "clutter_id" in shard else np.empty((n, 0), dtype=str)
             poses = np.stack((shard["pose"], shard["pose"], shard["goal_pose"]), axis=1)
             for k, name in enumerate(part_ids):
                 scene, slot = np.where(names == name)
@@ -39,12 +41,14 @@ def read_split(root, part_ids):
                 rotation = labels[..., 3:].reshape(-1, 3, 3, 3)
                 axis[scene, :, k] = rotation[..., 0 if name.startswith("bolt_") else 2]
                 seen[scene, :, k] = True
+                ignore[:, :, k] = np.any(clutter == name, axis=1)[:, None] & ~seen[:, :, k]
             for kind in ("bolt", "nut", "washer"):
                 rows[f"unsupported_{kind}"].append(int(np.sum((kinds == kind) & ~np.isin(names, part_ids))))
             for name, value in (("images", images), ("joints", joints), ("goal", is_goal),
                                 ("xyz", xyz.reshape(n * 3, len(part_ids), 3)),
                                 ("axis", axis.reshape(n * 3, len(part_ids), 3)),
-                                ("seen", seen.reshape(n * 3, len(part_ids)))):
+                                ("seen", seen.reshape(n * 3, len(part_ids))),
+                                ("ignore", ignore.reshape(n * 3, len(part_ids)))):
                 rows[name].append(value)
     if not rows:
         raise ValueError(f"no pose shards in {root}")
@@ -90,7 +94,7 @@ def metrics(model, data, part_ids, unsupported, dev):
             for kind in ("bolt", "nut", "washer"):
                 columns = torch.tensor([name.startswith(kind + "_") for name in part_ids])
                 seen = data["seen"][idx] & mask[:, None] & columns
-                predicted = (logits >= 0) & mask[:, None] & columns
+                predicted = (logits >= 0) & ~data["ignore"][idx] & mask[:, None] & columns
                 rows[mode, kind].append((mm[seen], degrees[seen], (seen & predicted).sum().item(),
                                          predicted.sum().item()))
     result = {}
@@ -135,12 +139,14 @@ def main():
     for step in range(1, args.steps + 1):
         idx = torch.randint(n, (args.batch,))
         xyz, axis, seen = (data[key][idx].to(dev) for key in ("xyz", "axis", "seen"))
+        labeled = ~data["ignore"][idx].to(dev)
         opt.zero_grad(set_to_none=True)
         with torch.autocast(dev, dtype=torch.bfloat16, enabled=use_bf16):
             logits, pred_xyz, pred_axis = outputs(model, data, idx, dev, augment=True)
             location = F.smooth_l1_loss(pred_xyz[seen] * 10, xyz[seen] * 10)
             orientation = (1 - alignment(pred_axis, axis, is_bolt)[seen]).mean()
-            loss = F.binary_cross_entropy_with_logits(logits, seen.float()) + 5 * location + orientation
+            detection = F.binary_cross_entropy_with_logits(logits[labeled], seen[labeled].float())
+            loss = detection + 5 * location + orientation
         loss.backward()
         opt.step()
         sched.step()

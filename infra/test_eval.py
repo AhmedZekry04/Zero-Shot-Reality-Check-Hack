@@ -118,6 +118,40 @@ class EvaluationTest(unittest.TestCase):
                 np.testing.assert_array_equal(shard["seed"], [9000])
             self.assertEqual(list(output.parent.iterdir()), [output])
 
+    def test_heldout_clutter_is_ignored_not_counted_as_a_negative(self):
+        import subprocess
+        import sys
+
+        import numpy as np
+        import torch
+
+        from tools.train_pose import metrics, read_split
+
+        class DetectClutter:
+            def eval(self):
+                pass
+
+            def __call__(self, images, joints, goal):
+                return torch.ones((len(images), 2)), torch.zeros((len(images), 2, 3)), torch.zeros((len(images), 2, 3))
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "poses.npz"
+            subprocess.run([sys.executable, "-m", "tools.render_poses",
+                            "--task", "bolt_to_tray", "--first", "9004", "--last", "9004",
+                            "--output", str(output)],
+                           env={**os.environ, "MUJOCO_GL": "osmesa", "PYOPENGL_PLATFORM": "osmesa",
+                                "LP_NUM_THREADS": "2"}, check=True)
+            with np.load(output) as shard:
+                self.assertIn("nut_m24", shard["clutter_id"][0])
+                self.assertNotIn("nut_m24", shard["part_id"][0])
+            vocabulary = ["bolt_m30x100", "nut_m24"]
+            data, unsupported = read_split(root, vocabulary)
+            np.testing.assert_array_equal(data["ignore"], [[False, True]] * 3)
+            report = metrics(DetectClutter(), data, vocabulary, unsupported, "cpu")
+            self.assertEqual(report["home"]["bolt"]["precision"], 1.0)
+            self.assertIsNone(report["home"]["nut"]["precision"])
+
     def test_committed_dataset_ignores_unreceipted_shards(self):
         from .collection import committed_dataset
 

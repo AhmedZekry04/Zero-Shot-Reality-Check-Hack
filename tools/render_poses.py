@@ -66,6 +66,7 @@ def render_episode(env, seed):
         joints=np.asarray((obs.joint_pos, env.data.qpos[:6]), dtype=np.float32),
         camera=np.stack((camera, moved_camera)), goal_camera=goal_camera,
         part_id=[p.part.part_id for p in env.task.parts],
+        clutter_id=[env._parts[name].part.part_id for name in env.active_clutter],
         kind=[p.part.shape for p in env.task.parts],
         pose=start_pose, goal_pose=goal_pose, seat=seat, rank=rank, on=on,
         ordered=env.task.ordered, instruction=env.spec.instruction or "",
@@ -85,8 +86,10 @@ def render_shard(task, seeds, packs, output):
         env.close()
     # Public tasks can have variants with different part counts.
     max_parts = max(len(row["pose"]) for row in rows)
+    max_clutter = max(len(row["clutter_id"]) for row in rows)
     for row in rows:
         pad = max_parts - len(row["pose"])
+        row["clutter_id"] = np.asarray(row["clutter_id"] + [""] * (max_clutter - len(row["clutter_id"])), dtype=str)
         for key in ("pose", "goal_pose"):
             row[key] = np.pad(row[key], ((0, pad), (0, 0)))
         for key in ("part_id", "kind", "seat"):
