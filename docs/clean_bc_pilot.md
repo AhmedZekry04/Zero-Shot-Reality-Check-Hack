@@ -67,6 +67,35 @@ Each arm contributed 24 supervised observations per seed, with a further 15 genu
 
 The corrective labels were valid and the expert recovered all ten roll-ins. Giving these early corrections one quarter of the training batch produced one fewer live pickup than the matched control. This experiment tested one pre-contact handoff and one initialization. It gives no estimate of the benefit of corrections at grasp loss or placement.
 
+## Matched H100 resolution experiment
+
+Both visual fits ran on one NVIDIA H100 80 GB HBM3 using PyTorch 2.14.1+cu130 in the pinned v13 image. Both used the pilot's existing BCNet, the same 1,775 training ticks, seed, optimizer, batch size, 1,000 updates and execution horizon. We verified equality of states, instructions and labels across the 18 paired archives and checked the H100 inputs against the accepted visual data. Only the resized RGB inputs differed between fits. Both checkpoints ran through the same local CPU simulator and safety guard on the eight development starts. The H100 pair below is a separate fit from the original CPU baseline above.
+
+| Image size | Train arm MAE (mrad) | Dev arm MAE (mrad) | Dev gripper accuracy | Initial served arm MAE (mrad) |
+|---|---:|---:|---:|---:|
+| 96×54 | 4.62 | 5.74 | 94.3% | 7.55 |
+| 256×144 | 4.76 | 5.90 | 92.6% | 6.77 |
+
+| Image size, feedback | Approach (mm) | Closed | Close timing vs expert (ticks) | Stable pickup | Official success | Mean score | Protective stops |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 96×54, live | 240.7 | 6/8 | −27 to +15 | 0/8 | 0/8 | 0.00 | 3/8 |
+| 256×144, live | 241.3 | 7/8 | −26 to +4 | 0/8 | 0/8 | 0.00 | 3/8 |
+| 96×54, teacher | 196.3 | 5/8 | −11 to +1 | 0/8 | 0/8 | 0.00 | 5/8 |
+| 256×144, teacher | 235.0 | 7/8 | −28 to 0 | 0/8 | 0/8 | 0.00 | 4/8 |
+
+Neither model falsely commanded closure at tick 0. Every row includes four bolts and four washers. With zero pickups, conditional transport and placement have an empty denominator. The [per-seed rollout table](clean_bc_pilot_rollouts.csv) includes the original CPU baselines, paired recovery controls and H100 comparison.
+
+Segmentation from an exact approach replay measured how much of each native view the part occupied. The table reports median native pixel counts multiplied by the policy-to-native image area ratio (0.0225 at 96×54). These are equivalent areas. Actual RGB contrast and features after resizing depend on texture, JPEG encoding and occlusion. Segmentation was used only for this diagnostic.
+
+| Part and moment | Wrist (pixels) | Left (pixels) | Right (pixels) |
+|---|---:|---:|---:|
+| Bolt, reset | 23.6 | 23.2 | 34.5 |
+| Washer, reset | 13.9 | 6.2 | 13.9 |
+| Bolt, before expert closure | 218.8 | 21.5 | 32.1 |
+| Washer, before expert closure | 88.8 | 5.0 | 13.3 |
+
+**Recommendation.** Keep the verified ten-demo split fixed. The largest observed deficit for visual BC is during approach, including when expert observations remove feedback drift. More pixels alone did not recover pickup in this one-initialization comparison. A low-cost next test is to freeze the visual encoder and measure how accurately its features predict the object's position relative to the gripper across held-out starts, with a proprioception-only control. This would distinguish missing spatial information in the visual features from a failure to turn that information into approach commands. For the private privileged diagnostic, washer transport and placement warrant a separate post-pickup recovery test. The early approach corrections tested here give no evidence for scaling that intervention.
+
 ## Reproduction
 
 The [manifest](independent_bc_clean_pilot.json) identifies each native shard by private volume path and SHA-256. The private volume is `zeroshot-eval-artifacts` under `independent-bc/clean-pilot-v1`. Baseline weights and metrics are under `fit/{privileged,visual}`, the auxiliary windows under `recovery1/{expert,learner}`, and the two correction checkpoints under `fit/recovery-{expert,learner}`. Privileged weights are simulator diagnostics only.
@@ -86,4 +115,17 @@ python -m tools.independent_bc.recovery --weights "$WORK/privileged" --expert "$
 for prefix in expert learner; do
     python -m tools.independent_bc.train --kind privileged --train "$WORK"/input/81*.npz --heldout "$WORK"/input/82*.npz --auxiliary "$WORK/windows/$prefix"/*.npz --out "$WORK/recovery-$prefix"
 done
+python -m tools.independent_bc.visibility "$PILOT"/dev/*.npz
+python -m tools.independent_bc.resize_verified --manifest docs/independent_bc_clean_pilot.json --root "$PILOT" --out "$WORK/input256"
+# Run both fits in the same H100 environment, then evaluate both on the same simulator host.
+for pair in '96 input' '256 input256'; do
+    set -- $pair
+    python -m tools.independent_bc.train --kind visual --train "$WORK/$2"/81*.npz --heldout "$WORK/$2"/82*.npz --out "$WORK/h100/visual-$1"
+done
+for pair in '96 input' '256 input256'; do
+    set -- $pair
+    python -m tools.independent_bc.evaluate_paired --weights "$WORK/h100/visual-$1" --prepared-dir "$WORK/$2" "$PILOT"/dev/*.npz
+done
 ```
+
+The private artifact prefix also contains the two H100 checkpoints in `h100/visual-{96,256}` and the native visibility measurements in `meta/visibility.jsonl`.
