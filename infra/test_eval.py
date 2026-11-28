@@ -627,6 +627,21 @@ class EvaluationTest(unittest.TestCase):
         self.assertIsNone(suite_mean(scores, ("a", "b")))
         self.assertIsNone(suite_mean(scores, ("a", "c")))
 
+    def test_local_policy_scratch_relocates_caches_not_selected_inputs(self):
+        from unittest.mock import patch
+
+        from infra.eval import policy_env
+
+        repo, weights = Path("/scratch/submission"), Path("/scratch/checkpoint")
+        scratch = Path("/scratch/audit/scratch")
+        with patch.object(Path, "mkdir"):
+            env = policy_env(repo, weights, scratch)
+        self.assertEqual(env["RC_SUBMISSION_DIR"], str(repo.resolve()))
+        self.assertEqual(env["RC_WEIGHTS_DIR"], str(weights.resolve()))
+        self.assertEqual(env["HOME"], str(scratch.resolve() / "home"))
+        self.assertEqual(env["HF_HUB_CACHE"], str(scratch.resolve() / "hf/hub"))
+        self.assertEqual(env["RC_SCRATCH"], str(scratch.resolve()))
+
     def test_pending_policy_is_stopped_before_next_repetition(self):
         from unittest.mock import Mock, patch
 
@@ -691,6 +706,141 @@ class EvaluationTest(unittest.TestCase):
         expert.go([0, 0], 0, np.eye(3), 1.0, max_steps=1)
         expert.go([0, 0], 0, np.eye(3), 1.0, hold=1, transit=True)
         self.assertEqual([call.kwargs["noisy"] for call in expert.step.call_args_list], [True, False, False])
+
+    def test_expert_audit_trace_keeps_terminal_submitted_action_and_target_distinct(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from tools.expert import EpisodeDone, Expert
+
+        def obs(q):
+            return SimpleNamespace(joint_pos=np.full(6, q), joint_vel=np.zeros(6), gripper=0.8,
+                                   ee_pos=np.zeros(3), ee_quat=[1, 0, 0, 0])
+
+        expert = Expert.__new__(Expert)
+        expert.record, expert.audit_trace = False, True
+        expert.raw, expert.steps, expert.max_steps = obs(0.10), 0, 1200
+        expert.q_tgt, expert.trace = np.full(6, 0.20), []
+        expert.noise = 0.10
+        expert.rng = Mock()
+        expert.rng.normal.return_value = np.full(6, 0.3)
+        expert.env = Mock(target=np.full(6, 0.225))
+        expert.env.state_hash.return_value = "terminal-hash"
+        expert.env.step.return_value = SimpleNamespace(
+            obs=obs(0.11), score=0.0, done=True, success=False, limits={"protective_stop": {"step": 1}},
+        )
+        with self.assertRaises(EpisodeDone):
+            expert.step(np.full(6, 0.04), 0.0, noisy=True)
+        row, = expert.trace
+        sent, = expert.env.step.call_args.args
+        np.testing.assert_array_equal(row["submitted_actions"], [*sent.values, sent.gripper])
+        np.testing.assert_allclose(row["submitted_actions"], [0.05] * 6 + [0.0])
+        np.testing.assert_allclose(row["acts"], [0.04] * 6 + [0.0])
+        np.testing.assert_allclose(row["target_before"], 0.20)
+        np.testing.assert_allclose(row["applied_target_delta"], 0.025)
+        np.testing.assert_allclose(row["measured_joint_delta"], 0.01)
+        self.assertTrue(row["protective_stop"])
+        self.assertEqual(row["state_hash"], "terminal-hash")
+        self.assertEqual(expert.end_reason, "protective_stop")
+
+    def test_oracle_uses_recorded_action_in_bc_adapter(self):
+        import base64
+        import io
+
+        import numpy as np
+        from PIL import Image
+
+        from tools.audit.oracle_replay import CAMS, RecordedBCPolicy, action
+
+        jpeg = io.BytesIO()
+        Image.new("RGB", (16, 9)).save(jpeg, format="JPEG")
+        images = {cam: base64.b64encode(jpeg.getvalue()).decode() for cam in CAMS}
+        policy = RecordedBCPolicy()
+        policy.uses_goal = False
+        policy.actions = np.array([[0.0] * 6 + [1.0], [0.01] * 6 + [0.0]])
+        for step in (0, 1, 0):
+            self.assertEqual(policy.act({"images": images, "step": step}),
+                             {"type": "action_chunk", "actions": [action(policy.actions[step])]})
+
+    def test_expert_frames_match_contract_jpeg_preprocessing(self):
+        import numpy as np
+        from rc_engine.schema import GOAL_HEIGHT, GOAL_WIDTH, encode_policy_images
+
+        from tools.audit.oracle_replay import CAMS, pixels
+        from tools.expert import Expert
+
+        frames = {cam: np.random.default_rng(i).integers(0, 256, (GOAL_HEIGHT, GOAL_WIDTH, 3), dtype=np.uint8)
+                  for i, cam in enumerate(CAMS)}
+        expert = Expert.__new__(Expert)
+        expert.square_frames = 0
+        np.testing.assert_array_equal(expert.frames(frames), pixels({"images": encode_policy_images(frames, 90)}))
+
+    @unittest.skipUnless(os.environ.get("RC_TEST_ORACLE_TRACE") and os.environ.get("RC_TEST_ENGINE"),
+                         "requires a successful rendered trace and a matching engine")
+    def test_oracle_replays_success_through_shared_evaluator(self):
+        from tools.audit.oracle_replay import replay
+
+        with tempfile.TemporaryDirectory() as tmp:
+            row = replay(os.environ["RC_TEST_ENGINE"], Path(os.environ["RC_TEST_ORACLE_TRACE"]),
+                         Path(tmp), sdk=os.environ.get("RC_TEST_ORACLE_SDK") == "1",
+                         policy_port=int(os.environ.get("RC_TEST_ORACLE_PORT", "8080")))
+        self.assertTrue(row["success"])
+
+    def test_phase_metrics_distinguish_grasp_pickup_and_stop(self):
+        from tools.audit.phase_eval import PhaseTrace
+
+        def state(z, two_pads=False, closed=False, met=False):
+            return {"ee": [0, 0, z + 0.04], "closed": closed, "goals_met": int(met), "parts": {
+                "part": {"pos": [0, 0, z], "two_pads": two_pads, "met": met, "pose_ok": met,
+                         "distance": 0.0 if met else 0.2},
+            }}
+
+        trace = PhaseTrace(state(0.01))
+        trace.observe(state(0.01, two_pads=True, closed=True), {})
+        self.assertTrue(trace.report()["grasp"])
+        self.assertFalse(trace.report()["pickup"])
+        trace.observe(state(0.05, two_pads=True, closed=True), {})
+        self.assertTrue(trace.report()["pickup"])
+        stop = {"limit": "plane:left", "step": 3}
+        trace.observe(state(0.02, met=True), {"protective_stop": stop})
+        row = trace.report()
+        self.assertAlmostEqual(row["max_lift_m"], 0.04)
+        self.assertEqual(row["protective_stop"], stop)
+        self.assertEqual(row["phase_steps"]["placement"], 1)
+
+    def test_visual_ablation_only_replaces_requested_view_triplet(self):
+        import base64
+        import io
+
+        from PIL import Image
+
+        from tools.audit.visual_ablation import Ablation
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bank = Path(tmp)
+            for task, seed in (("a", 9000), ("a", 9001), ("b", 9000)):
+                directory = bank / task / str(seed)
+                directory.mkdir(parents=True)
+                for step in (0, 4):
+                    marker = f"{task}/{seed}/{step}"
+                    (directory / f"{step}.json").write_text(json.dumps({"images": marker, "goal": marker}))
+            obs = {"images": "a/9000/0", "goal": "a/9000/0", "proprio": {"joint_pos": [0.0] * 6}}
+            for mode, field, replacement in (("temporal_shuffle", "images", "a/9000/4"),
+                                             ("episode_shuffle", "images", "a/9001/0"),
+                                             ("wrong_goal", "goal", "b/9000/0")):
+                self.assertEqual(Ablation(bank, mode).observation(obs, "a", 9000, 0),
+                                 {**obs, field: replacement})
+            jpeg = io.BytesIO()
+            Image.new("RGB", (16, 9), (255, 255, 255)).save(jpeg, format="JPEG")
+            obs["images"] = {"wrist": base64.b64encode(jpeg.getvalue()).decode()}
+            black = Ablation(bank, "black").observation(obs, "a", 9000, 0)
+            self.assertEqual(black["goal"], obs["goal"])
+            self.assertEqual(black["proprio"], obs["proprio"])
+            image = Image.open(io.BytesIO(base64.b64decode(black["images"]["wrist"])))
+            self.assertEqual(image.size, (16, 9))
+            self.assertEqual(image.getextrema(), ((0, 0), (0, 0), (0, 0)))
 
     def test_expert_threads_bolt_through_washer(self):
         from rc_engine.packs import load_packs

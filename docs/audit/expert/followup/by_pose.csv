@@ -1,0 +1,57 @@
+seed_set,task,noise,pose,success,partial,fail,execution_error,validation_error,skipped_goals,unmet_goals
+original,bolt_and_nut_to_fixture,0.0,all poses,6,4,0,0,0,"{""small_bolt"": 2}","{""small_bolt"": 3, ""nut"": 1}"
+original,bolt_and_nut_to_fixture,0.0,small_bolt:leaning / nut:lying,1,2,0,0,0,"{""small_bolt"": 2}","{""small_bolt"": 2}"
+original,bolt_and_nut_to_fixture,0.0,small_bolt:leaning / nut:on_edge,0,1,0,0,0,{},"{""small_bolt"": 1}"
+original,bolt_and_nut_to_fixture,0.0,small_bolt:lying / nut:lying,4,0,0,0,0,{},{}
+original,bolt_and_nut_to_fixture,0.0,small_bolt:lying / nut:on_edge,1,1,0,0,0,{},"{""nut"": 1}"
+original,bolt_and_nut_to_fixture,0.05,all poses,4,5,1,0,0,"{""small_bolt"": 2}","{""small_bolt"": 6, ""nut"": 1}"
+original,bolt_and_nut_to_fixture,0.05,small_bolt:leaning / nut:lying,0,3,0,0,0,"{""small_bolt"": 2}","{""small_bolt"": 3}"
+original,bolt_and_nut_to_fixture,0.05,small_bolt:leaning / nut:on_edge,0,1,0,0,0,{},"{""small_bolt"": 1}"
+original,bolt_and_nut_to_fixture,0.05,small_bolt:lying / nut:lying,4,0,0,0,0,{},{}
+original,bolt_and_nut_to_fixture,0.05,small_bolt:lying / nut:on_edge,0,1,1,0,0,{},"{""small_bolt"": 2, ""nut"": 1}"
+original,bolt_and_nut_to_fixture,both,small_bolt:leaning / nut:lying,1,5,0,0,0,"{""small_bolt"": 4}","{""small_bolt"": 5}"
+original,bolt_and_nut_to_fixture,both,small_bolt:leaning / nut:on_edge,0,2,0,0,0,{},"{""small_bolt"": 2}"
+original,bolt_and_nut_to_fixture,both,small_bolt:lying / nut:lying,8,0,0,0,0,{},{}
+original,bolt_and_nut_to_fixture,both,small_bolt:lying / nut:on_edge,1,2,1,0,0,{},"{""nut"": 2, ""small_bolt"": 2}"
+original,bolt_to_tray,0.0,all poses,10,0,0,0,0,{},{}
+original,bolt_to_tray,0.0,bolt:leaning,2,0,0,0,0,{},{}
+original,bolt_to_tray,0.0,bolt:lying,2,0,0,0,0,{},{}
+original,bolt_to_tray,0.0,bolt:standing,1,0,0,0,0,{},{}
+original,bolt_to_tray,0.0,washer:lying,5,0,0,0,0,{},{}
+original,bolt_to_tray,0.05,all poses,10,0,0,0,0,{},{}
+original,bolt_to_tray,0.05,bolt:leaning,2,0,0,0,0,{},{}
+original,bolt_to_tray,0.05,bolt:lying,2,0,0,0,0,{},{}
+original,bolt_to_tray,0.05,bolt:standing,1,0,0,0,0,{},{}
+original,bolt_to_tray,0.05,washer:lying,5,0,0,0,0,{},{}
+original,bolt_to_tray,both,bolt:leaning,4,0,0,0,0,{},{}
+original,bolt_to_tray,both,bolt:lying,4,0,0,0,0,{},{}
+original,bolt_to_tray,both,bolt:standing,2,0,0,0,0,{},{}
+original,bolt_to_tray,both,washer:lying,10,0,0,0,0,{},{}
+unseen,bolt_and_nut_to_fixture,0.0,all poses,16,24,0,0,0,"{""small_bolt"": 10}","{""small_bolt"": 24}"
+unseen,bolt_and_nut_to_fixture,0.0,small_bolt:leaning / nut:lying,0,8,0,0,0,"{""small_bolt"": 8}","{""small_bolt"": 8}"
+unseen,bolt_and_nut_to_fixture,0.0,small_bolt:leaning / nut:on_edge,2,2,0,0,0,"{""small_bolt"": 2}","{""small_bolt"": 2}"
+unseen,bolt_and_nut_to_fixture,0.0,small_bolt:lying / nut:lying,9,11,0,0,0,{},"{""small_bolt"": 11}"
+unseen,bolt_and_nut_to_fixture,0.0,small_bolt:lying / nut:on_edge,5,3,0,0,0,{},"{""small_bolt"": 3}"
+unseen,bolt_and_nut_to_fixture,0.05,all poses,10,29,1,0,0,"{""small_bolt"": 10}","{""small_bolt"": 30, ""nut"": 1}"
+unseen,bolt_and_nut_to_fixture,0.05,small_bolt:leaning / nut:lying,0,8,0,0,0,"{""small_bolt"": 8}","{""small_bolt"": 8}"
+unseen,bolt_and_nut_to_fixture,0.05,small_bolt:leaning / nut:on_edge,0,4,0,0,0,"{""small_bolt"": 2}","{""small_bolt"": 4}"
+unseen,bolt_and_nut_to_fixture,0.05,small_bolt:lying / nut:lying,10,10,0,0,0,{},"{""small_bolt"": 10}"
+unseen,bolt_and_nut_to_fixture,0.05,small_bolt:lying / nut:on_edge,0,7,1,0,0,{},"{""small_bolt"": 8, ""nut"": 1}"
+unseen,bolt_and_nut_to_fixture,both,small_bolt:leaning / nut:lying,0,16,0,0,0,"{""small_bolt"": 16}","{""small_bolt"": 16}"
+unseen,bolt_and_nut_to_fixture,both,small_bolt:leaning / nut:on_edge,2,6,0,0,0,"{""small_bolt"": 4}","{""small_bolt"": 6}"
+unseen,bolt_and_nut_to_fixture,both,small_bolt:lying / nut:lying,19,21,0,0,0,{},"{""small_bolt"": 21}"
+unseen,bolt_and_nut_to_fixture,both,small_bolt:lying / nut:on_edge,5,10,1,0,0,{},"{""small_bolt"": 11, ""nut"": 1}"
+unseen,bolt_to_tray,0.0,all poses,40,0,0,0,0,{},{}
+unseen,bolt_to_tray,0.0,bolt:leaning,7,0,0,0,0,{},{}
+unseen,bolt_to_tray,0.0,bolt:lying,10,0,0,0,0,{},{}
+unseen,bolt_to_tray,0.0,bolt:standing,3,0,0,0,0,{},{}
+unseen,bolt_to_tray,0.0,washer:lying,20,0,0,0,0,{},{}
+unseen,bolt_to_tray,0.05,all poses,40,0,0,0,0,{},{}
+unseen,bolt_to_tray,0.05,bolt:leaning,7,0,0,0,0,{},{}
+unseen,bolt_to_tray,0.05,bolt:lying,10,0,0,0,0,{},{}
+unseen,bolt_to_tray,0.05,bolt:standing,3,0,0,0,0,{},{}
+unseen,bolt_to_tray,0.05,washer:lying,20,0,0,0,0,{},{}
+unseen,bolt_to_tray,both,bolt:leaning,14,0,0,0,0,{},{}
+unseen,bolt_to_tray,both,bolt:lying,20,0,0,0,0,{},{}
+unseen,bolt_to_tray,both,bolt:standing,6,0,0,0,0,{},{}
+unseen,bolt_to_tray,both,washer:lying,40,0,0,0,0,{},{}

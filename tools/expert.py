@@ -58,10 +58,12 @@ def rotate(axis, angle):
 
 class Expert:
     motion = None
+    audit_trace = False
 
     def __init__(self, task: str, noise: float, record: bool, debug: bool, *,
                  catalog=None, max_steps: int = MAX_STEPS, headless: bool = False,
-                 render_width: int | None = None, square_frames: int = 0, safe_motion: bool = False):
+                 render_width: int | None = None, square_frames: int = 0, safe_motion: bool = False,
+                 audit_trace: bool = False):
         self.env = (builtin_catalog() if catalog is None else catalog).make(task)
         self.env.configure_episode("three_view", 1200, None)
         self.env.render = not headless and render_width is None
@@ -69,6 +71,7 @@ class Expert:
         self.square_frames = square_frames
         self.max_steps = max_steps
         self.safe_motion = safe_motion
+        self.audit_trace = audit_trace
         self.noise, self.record, self.debug = noise, record, debug
 
     def bind_model(self):
@@ -130,11 +133,16 @@ class Expert:
         return (self.palm()[1] if r is None else r) @ self.c_loc
 
     # ------------------------------------------------------------------ execution + recording
+    @staticmethod
+    def measured(raw):
+        return np.concatenate([raw.joint_pos, [raw.gripper], raw.joint_vel, raw.ee_pos, raw.ee_quat])
+
     def frames(self, images):
         out = []
         for cam in CAMS:
             buf = io.BytesIO()
-            Image.fromarray(images[cam]).save(buf, format="JPEG", quality=90)
+            Image.fromarray(images[cam]).save(buf, format="JPEG", quality=90, subsampling=0,
+                                             optimize=False, progressive=False)
             img = Image.open(io.BytesIO(buf.getvalue())).convert("RGB")
             img = square_rgb(img, self.square_frames) if self.square_frames else img.resize((IMG_W, IMG_H), Image.BILINEAR)
             out.append(np.asarray(img))
@@ -158,7 +166,25 @@ class Expert:
             exe = np.clip(dq + self.rng.normal(0.0, self.noise, 6) * MAXD, -MAXD, MAXD)
         if self.motion is not None:
             exe = self.motion.step(self.q_tgt, exe)
-        self.advance(exe, grip)
+        if not (self.record or self.audit_trace):
+            self.advance(exe, grip)
+            return
+        clean = np.r_[nominal, grip].astype(np.float32)
+        submitted = np.array([*map(float, exe), float(grip)])
+        pre = self.measured(raw)
+        target = self.q_tgt.copy()
+        step = self.steps
+        try:
+            self.advance(exe, grip)
+        finally:
+            if self.steps == step + 1:
+                post = self.measured(self.raw)
+                self.trace.append(dict(
+                    acts=clean, submitted_actions=submitted, pre_state=pre, post_state=post,
+                    target_before=target, applied_target_delta=self.q_tgt - target,
+                    measured_joint_delta=post[:6] - pre[:6], protective_stop=bool(self.protective_stop),
+                    state_hash=self.env.state_hash(), score=self.score,
+                ))
 
     def advance(self, dq, grip):
         res = self.env.step(JointDelta(tuple(float(v) for v in dq), float(grip)))
@@ -166,8 +192,33 @@ class Expert:
         self.q_tgt = self.env.target.copy()
         self.success = bool(res.success)
         self.protective_stop = res.limits.get("protective_stop")
+        if self.protective_stop:
+            self.end_reason = "protective_stop"
+        elif self.success:
+            self.end_reason = "success_hold"
+        elif res.done:
+            self.end_reason = "engine_limit"
+        elif self.steps >= self.max_steps:
+            self.end_reason = "expert_step_limit"
         if res.done or self.success or self.steps >= self.max_steps:
             raise EpisodeDone
+
+    def episode_data(self, *, include_images=True):
+        n = len(self.trace)
+        if not n:
+            return {}
+        data = {key: np.stack([row[key] for row in self.trace]) for key in self.trace[0]}
+        data.update(
+            props=data["pre_state"][:, :7].astype(np.float32), eps=np.full(n, self.seed),
+            instr=np.full(n, self.instruction), task=np.full(n, self.env.spec.task_id),
+            seed=np.full(n, self.seed), noise=np.full(n, self.noise), step=np.arange(n),
+            terminal=np.arange(n) == n - 1, outcome=np.full(n, self.outcome),
+            end_reason=np.full(n, self.end_reason),
+            stop_limit=np.full(n, (self.protective_stop or {}).get("limit", "")),
+        )
+        if include_images and self.buf_img:
+            data["imgs"] = np.stack(self.buf_img)
+        return data
 
     def go(self, xy, z, r_des, grip, hold=0, vmax=0.30, tol=0.010, max_steps=180, label="", *, transit=False):
         """Move the palm site to (xy, z) with orientation r_des; or hold still for `hold` steps."""
@@ -464,6 +515,7 @@ class Expert:
 
     def run(self, seed):
         env = self.env
+        self.seed = seed
         self.rng = np.random.default_rng(seed)
         self.raw = env.reset(seed, {"profile": "public"})
         self.motion = MotionLimiter() if self.safe_motion else None
@@ -473,6 +525,8 @@ class Expert:
         self.setp = self.fk(self.q_tgt)[0]
         self.steps, self.success, self.score = 0, False, 0.0
         self.buf_img, self.buf_prop, self.buf_act = [], [], []
+        self.trace = []
+        self.end_reason = "plan_finished"
         self.pad_tip = self.pad_tip_offset()
         self.c_loc = self.closing_axis_local()
         self.instruction = env.spec.instruction or ""
@@ -497,6 +551,8 @@ class Expert:
             self.go(p[:2], p[2], r, 1.0, hold=40, max_steps=40)
         except EpisodeDone:
             pass
+        self.outcome = ("stop" if self.protective_stop else "success" if self.success
+                        else "partial" if getattr(env.last_eval, "counted", 0) else "fail")
         return "success" if self.success else "fail"
 
 
@@ -531,6 +587,7 @@ def main():
                 max_steps=a.max_steps, headless=not a.out, render_width=a.render_width, square_frames=a.square_frames,
                 safe_motion=a.safe_motion)
     imgs, props, acts, eps, instr, goals, goal_eps = [], [], [], [], [], [], []
+    audit_rows = {}
     stats: dict[str, int] = {}
     t0 = time.time()
     part, total = 0, 0
@@ -543,11 +600,13 @@ def main():
         stem = a.out[:-4] if a.out.endswith(".npz") else a.out
         goal_data = dict(goals=np.stack(goals), goal_eps=np.array(goal_eps)) if a.goal_views else {}
         np.savez(f"{stem}_part{part:02d}.npz", imgs=np.stack(imgs), props=np.stack(props), acts=np.stack(acts),
-                 eps=np.array(eps), instr=np.array(instr), **goal_data)
+                 eps=np.array(eps), instr=np.array(instr), **goal_data,
+                 **{key: np.concatenate(rows) for key, rows in audit_rows.items()})
         total += len(acts)
         part += 1
         for buf in (imgs, props, acts, eps, instr, goals, goal_eps):
             buf.clear()
+        audit_rows.clear()
 
     for seed in parse_range(a.seeds):
         if a.render_width:
@@ -573,6 +632,9 @@ def main():
             acts += ex.buf_act
             eps += [k] * len(ex.buf_act)
             instr += [ex.instruction] * len(ex.buf_act)
+            for key, values in ex.episode_data(include_images=False).items():
+                if key not in {"imgs", "props", "acts", "eps", "instr"}:
+                    audit_rows.setdefault(key, []).append(values)
             if a.goal_views:
                 goals.append(ex.frames(ex.env.spec.episode_goal.frames()))
                 goal_eps.append(k)
