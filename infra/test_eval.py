@@ -821,7 +821,7 @@ class EvaluationTest(unittest.TestCase):
         import numpy as np
 
         from tools.recorder_v2 import IdleGate
-        from tools.train_bc import chunk_label_mask, chunk_targets, load
+        from tools.train_bc import chunk_targets, contiguous_chunk_mask, load
 
         gate = IdleGate()
         rows = [gate.step([0.0] * 6, 0.0, "close") for _ in range(9)]
@@ -837,7 +837,7 @@ class EvaluationTest(unittest.TestCase):
         np.testing.assert_array_equal(data["eps"], [0, 0, 0])
         segments = np.cumsum(data["chunk_start"])
         np.testing.assert_array_equal(chunk_targets(data["acts"], segments)[:2, :3, 0], [[1, 1, 0], [1, 0, 0]])
-        np.testing.assert_array_equal(chunk_label_mask(np.ones(3, dtype=bool), segments)[:, :3],
+        np.testing.assert_array_equal(contiguous_chunk_mask(segments)[:, :3],
                                       [[True, True, False], [True, False, False], [True, False, False]])
 
     def test_recorder_v2_official_instruction_pool_contains_no_metric_skus(self):
@@ -849,6 +849,27 @@ class EvaluationTest(unittest.TestCase):
             for instruction in task["instructions"]:
                 self.assertNotRegex(instruction, r"\b[Mm]\d")
                 self.assertEqual("then" in instruction, task["ordered"])
+
+    def test_recorder_v2_only_reads_shards_listed_by_matching_receipts(self):
+        from .recording_schema import archive_paths
+
+        task = "train_stand_0"
+        path = f"shards/{task}/60000.npz"
+        provenance = dict(engine_commit="engine", expert_commit="expert", policy_image="image", render_backend="egl")
+        row = dict(task=task, kept=1, files=[path], seed_range=[60000, 60002], **provenance)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / path).parent.mkdir(parents=True)
+            (root / path).touch()
+            (root / path).with_name("60001.npz").touch()
+            receipt = root / "receipts" / f"{task}.json"
+            receipt.parent.mkdir()
+            receipt.write_text(json.dumps(row))
+            (root / "dataset.json").write_text(json.dumps(dict(schema_version=2, tasks=[row], **provenance)))
+            self.assertEqual(archive_paths(root), [root / path])
+            receipt.write_text(json.dumps({**row, "engine_commit": "different"}))
+            with self.assertRaisesRegex(ValueError, "does not match the collection card"):
+                archive_paths(root)
 
     def test_one_cycle_accepts_short_training_runs(self):
         import math

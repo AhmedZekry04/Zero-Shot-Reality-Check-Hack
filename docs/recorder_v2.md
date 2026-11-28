@@ -33,7 +33,8 @@ each run are kept. Never train a chunk past the next `chunk_start`: the original
 step indices are not renumbered. Keep the entire episode together for train/val
 splits. The BC loader downsamples only its input copy for existing weights and
 models; keypoint training reads the 256×144 current observations and labels
-from the same archive.
+from the same archive. Point BC's `--data` or keypoint training's `--train`
+at the collection directory containing `dataset.json`.
 
 ## Provenance and pilot
 

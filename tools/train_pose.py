@@ -12,6 +12,7 @@ import torch
 from safetensors.torch import save_file
 from torch.nn import functional as F
 
+from infra.recording_schema import archive_paths
 from policy.pose_net import PoseNet
 
 
@@ -59,7 +60,7 @@ def read_split(root, part_ids):
 
 def parts_for(root):
     parts = set()
-    for path in sorted(root.glob("*.npz")):
+    for path in archive_paths(root):
         with np.load(path) as shard:
             names = shard["part_id"]
             parts.update(names[~shard["part_clutter"]] if "part_clutter" in shard else names.ravel())

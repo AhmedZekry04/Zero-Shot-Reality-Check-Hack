@@ -9,7 +9,6 @@ Writes model.safetensors + config.json (load them with policy/bc.py). Not part o
 from __future__ import annotations
 
 import argparse
-import glob
 import json
 import re
 import time
@@ -21,6 +20,7 @@ import torch
 import torch.nn.functional as F
 from safetensors.torch import save_file
 
+from infra.recording_schema import archive_paths
 from policy.goal_net import GOAL_ARCHES, make_network
 from policy.net import CHUNK, HOME_Q, IMG_H, IMG_W, MAX_STEP, instruction_features
 
@@ -48,13 +48,14 @@ def load(paths, drop=None, *, uses_goal=False, dagger=False):
             keep = ~np.isin(episodes, (drop or {}).get(stem, ()))
             if not np.any(keep):
                 continue
+            v2 = "step" in data or "chunk_start" in data
             seeds, local_ids = np.unique(episodes[keep], return_inverse=True)
             for k in ("imgs", "props", "acts", "instr"):
                 value = data[k][keep] if not np.all(keep) else data[k]
-                columns[k].append(resize_frames(value) if k == "imgs" else value)
+                columns[k].append(resize_frames(value) if k == "imgs" and v2 else value)
             columns["eps"].append(offset + local_ids)
             boundaries = np.r_[True, local_ids[1:] != local_ids[:-1]]
-            if "step" in data or "chunk_start" in data:
+            if v2:
                 steps, stored = data["step"][keep], data["chunk_start"][keep]
                 expected = boundaries | np.r_[True, np.diff(steps) != 1]
                 if not np.array_equal(stored, expected):
@@ -68,7 +69,8 @@ def load(paths, drop=None, *, uses_goal=False, dagger=False):
                 if "goals" not in data or "goal_eps" not in data:
                     raise ValueError(f"{path}: rerecord with --goal-views")
                 by_seed = dict(zip(data["goal_eps"], data["goals"], strict=True))
-                goals.append(resize_frames(np.stack([by_seed[seed] for seed in seeds])))
+                value = np.stack([by_seed[seed] for seed in seeds])
+                goals.append(resize_frames(value) if v2 else value)
             offset += len(seeds)
     if offset == 0:
         raise ValueError("no demonstrations remain after filtering")
@@ -98,6 +100,11 @@ def chunk_label_mask(expert_used, eps):
         if n > 0:
             mask[:n, k] &= expert_used[k - 1:] | (eps[:n] != eps[k - 1:])
     return mask
+
+
+def contiguous_chunk_mask(segments):
+    steps = np.arange(len(segments))[:, None] + np.arange(CHUNK)
+    return (steps < len(segments)) & (segments[np.minimum(steps, len(segments) - 1)] == segments[:, None])
 
 
 def schedule(opt, steps):
@@ -132,7 +139,7 @@ def main():
             ap.error("--shards must list distinct .npz basenames")
         files = [Path(a.data) / n for n in names]
     else:
-        files = sorted(glob.glob(f"{a.data}/*.npz"))
+        files = archive_paths(a.data)
     if not files:
         ap.error("no demo .npz files found")
     uses_goal = a.arch in GOAL_ARCHES
@@ -165,9 +172,11 @@ def main():
     index_device = dev if a.device_data else "cpu"
     x_img = torch.from_numpy(imgs).to(index_device)
     x_prop, y = (torch.from_numpy(item).to(index_device) for item in (prop, targets))
-    bounded = np.unique(segments).size != len(uniq)
-    x_mask = (torch.from_numpy(chunk_label_mask(d.get("expert_used", np.ones(n, dtype=bool)), segments)).to(index_device)
-              if corrective or bounded else None)
+    mask = chunk_label_mask(d["expert_used"], segments) if corrective else None
+    if np.unique(segments).size != len(uniq):
+        contiguous = contiguous_chunk_mask(segments)
+        mask = contiguous if mask is None else mask & contiguous
+    x_mask = torch.from_numpy(mask).to(index_device) if mask is not None else None
     x_goal = torch.from_numpy(d["goals"]).to(index_device) if uses_goal else None
     x_episode = torch.from_numpy(eps).to(index_device)
     del d, imgs, props, acts, eps, instr, targets, prop

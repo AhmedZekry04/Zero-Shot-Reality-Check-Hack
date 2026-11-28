@@ -12,7 +12,7 @@ from safetensors.torch import save_file
 import torch
 from torch.nn import functional as F
 
-from infra.recording_schema import PHASES
+from infra.recording_schema import PHASES, archive_paths
 from policy.camera_geometry import calibrated_rig, project, side_corrections
 from policy.keypoints import KeypointNet, decode, keypoint_loss, reconstruct
 from tools.train_pose import parts_for
@@ -118,7 +118,7 @@ def recorder_labels(shard, parts):
 
 
 def read_split(root, parts):
-    samples = [labels(shard, parts) for shard in sorted(root.glob("*.npz"))]
+    samples = [labels(shard, parts) for shard in archive_paths(root)]
     if not samples:
         raise ValueError(f"no keypoint shards in {root}")
     return {k: torch.from_numpy(np.concatenate([d[k] for d in samples])) for k in samples[0]}
