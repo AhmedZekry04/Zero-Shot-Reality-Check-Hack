@@ -260,7 +260,7 @@ class EvaluationTest(unittest.TestCase):
         limiter = MotionLimiter()
         joints = np.zeros(6)
         target = np.array([0.05, 0., 0., 0., 0., 0.])
-        jacobian = np.eye(3, 6)
+        jacobian = 0.3 * np.eye(3, 6)
         with patch("policy.skills.flange_jacobian", side_effect=[np.zeros((3, 6))] * 3 + [jacobian]):
             for _ in range(3):
                 last = limiter.step(joints, target)
@@ -268,6 +268,70 @@ class EvaluationTest(unittest.TestCase):
         np.testing.assert_allclose(last, target)
         self.assertLessEqual(np.max(np.abs(current - last)), 0.020 + 1e-10)
         self.assertLessEqual(np.linalg.norm(jacobian @ (current - last)), 2.0 * 0.05**2 + 1e-10)
+
+    def test_motion_limiter_hard_caps_at_changed_pose_without_exceeding_slew(self):
+        from unittest.mock import patch
+
+        import numpy as np
+
+        from policy.skills import MotionLimiter
+
+        limiter = MotionLimiter()
+        joints = np.zeros(6)
+        previous_jacobian = 0.1 * np.eye(3, 6)
+        current_jacobian = np.diag([0.29, 0.07, 0.29]) @ np.eye(3, 6)
+        with patch("policy.skills.flange_jacobian", side_effect=[previous_jacobian] * 3 + [current_jacobian]):
+            for _ in range(3):
+                last = limiter.step(joints, [0.05, 0., 0., 0., 0., 0.])
+            current = limiter.step(joints + last, [0.05, 0.05, 0., 0., 0., 0.])
+        self.assertGreater(np.linalg.norm(current_jacobian @ last), 0.22 * 0.05)
+        self.assertLessEqual(np.linalg.norm(current_jacobian @ current), 0.22 * 0.05 + 1e-10)
+        self.assertLessEqual(np.linalg.norm(current_jacobian @ (current - last)), 2.0 * 0.05**2 + 1e-10)
+        self.assertLessEqual(np.max(np.abs(current - last)), 0.020 + 1e-10)
+
+    def test_servo_guard_scales_each_flange_command_and_limits_tracking_error(self):
+        import numpy as np
+        from rc_engine.embodiment import HOME_Q
+
+        from policy.skills import MotionLimiter, TRACKING_ANGLE, flange_jacobian
+
+        joints = np.array(HOME_Q)
+        delta = np.full(6, 0.05)
+        jac = flange_jacobian(joints)
+        self.assertGreater(np.linalg.norm(jac @ delta) / 0.05, 0.5)
+        motion = MotionLimiter()
+        first = motion.guard_chunk(joints, np.zeros(6), 0, [delta] * 4, 0.5)
+        self.assertGreater(np.linalg.norm(jac @ first[0]) / 0.05, 0.22)
+        self.assertLessEqual(np.linalg.norm(jac @ first[0]) / 0.05, 0.5 + 1e-10)
+        np.testing.assert_allclose(motion.targets[2], joints + first[0] + first[1])
+        prefix_target = motion.targets[2].copy()
+        motion.guard_chunk(joints, np.zeros(6), 2, [delta], 0.5)
+        np.testing.assert_array_equal(motion.targets[0], prefix_target)
+        for step in range(3, 30):
+            [command] = motion.guard_chunk(joints, np.zeros(6), step, [delta], 0.5)
+            self.assertLessEqual(np.linalg.norm(jac @ command) / 0.05, 0.5 + 1e-10)
+        self.assertTrue(np.all(np.abs(motion.targets[-1] - joints) <= TRACKING_ANGLE + 1e-10))
+
+    def test_servo_guard_blocks_joint_and_box_plane_crossings(self):
+        import numpy as np
+        from rc_engine.embodiment import HOME_Q
+
+        from policy.skills import MotionLimiter, box_safe
+
+        def guarded_target(q, request):
+            [delta] = MotionLimiter().guard_chunk(q, np.zeros(6), 0, [request], 0.5)
+            return q + delta
+
+        elbow = np.array(HOME_Q)
+        elbow[2] = np.deg2rad(-31.6)
+        request = np.array([0, 0, 0.05, 0, 0, 0])
+        self.assertFalse(box_safe(elbow + request))
+        self.assertLess(guarded_target(elbow, request)[2], np.deg2rad(-30))
+        joints = np.array([-2.286, -2.897, -2.356, 1.727, 1.113, -0.548])
+        request = np.array([0.05, 0, 0, 0, 0, 0])
+        self.assertTrue(box_safe(joints))
+        self.assertFalse(box_safe(joints + request))
+        self.assertTrue(box_safe(guarded_target(joints, request)))
 
     def test_expert_ik_keeps_negative_elbow_branch(self):
         import numpy as np
