@@ -62,7 +62,7 @@ def example_policy(work: Path) -> tuple[Path, Path]:
 
 
 def evaluate(engine_url: str, repo: Path, weights: Path, tasks: list[str], seeds: list[int],
-             log_dir: Path, max_steps: int | None = None) -> dict:
+             log_dir: Path, max_steps: int | None = None, *, timing_samples: bool = False) -> dict:
     if not weights.is_dir():
         raise ValueError(f"weights directory not found: {weights}")
     if len(tasks) != len(set(tasks)) or not set(tasks).issubset(PUBLIC + MOCK):
@@ -140,6 +140,7 @@ def evaluate(engine_url: str, repo: Path, weights: Path, tasks: list[str], seeds
         "startup": startup,
         "episodes": rows,
         "failures": failures,
+        **({"act_samples_ms": act_ms} if timing_samples else {}),
     }
 
 

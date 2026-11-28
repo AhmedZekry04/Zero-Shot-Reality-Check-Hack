@@ -49,24 +49,35 @@ class BCPolicy(Policy):
         import numpy as np
         from PIL import Image
 
-        from policy.net import CAMS, IMG_H, IMG_W, MAX_STEP, make_prop
+        from policy.net import CAMS, IMG_H, IMG_W
 
-        torch = self.torch
         def images(field):
             frames = []
             for cam in CAMS:
                 img = Image.open(io.BytesIO(base64.b64decode(obs[field][cam]))).convert("RGB")
                 frames.append(np.asarray(img.resize((IMG_W, IMG_H), Image.BILINEAR)))
-            return torch.from_numpy(np.concatenate(frames, 2)).permute(2, 0, 1)[None].float().div(255.0).to(self.dev)
+            return np.concatenate(frames, 2)
 
-        im = images("images")
-        goal = (images("goal"),) if self.uses_goal else ()
         proprio = obs.get("proprio") or {}
-        prop = make_prop(proprio.get("joint_pos", [0.0] * 6), proprio.get("gripper", 1.0), obs.get("instruction", ""))
+        actions = self.predict(images("images"), proprio.get("joint_pos", [0.0] * 6), proprio.get("gripper", 1.0),
+                               obs.get("instruction", ""), images("goal") if self.uses_goal else None)
+        return {"type": "action_chunk", "actions": actions}
+
+    def predict(self, frames, joints, gripper, instruction, goal_frames=None):
+        from policy.net import MAX_STEP, make_prop
+
+        torch = self.torch
+
+        def tensor(image):
+            return torch.from_numpy(image).permute(2, 0, 1)[None].float().div(255.0).to(self.dev)
+
+        im = tensor(frames)
+        goal = (tensor(goal_frames),) if self.uses_goal else ()
+        prop = make_prop(joints, gripper, instruction)
         with torch.inference_mode():
             out = self.net(im, torch.tensor([prop], dtype=torch.float32, device=self.dev), *goal)[0].float().cpu().numpy()
         actions = []
         for row in out[: self.exec_steps]:
             values = [float(max(-1.0, min(1.0, v)) * MAX_STEP) for v in row[:6]]
             actions.append({"type": "joint_delta", "values": values, "gripper": 1.0 if row[6] >= 0.5 else 0.0})
-        return {"type": "action_chunk", "actions": actions}
+        return actions

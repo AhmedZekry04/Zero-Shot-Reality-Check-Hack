@@ -11,6 +11,47 @@ from .suite import DEFAULT_SEEDS, MOCK, PACK, PUBLIC, suite_mean, summarize
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_dagger_masks_actions_after_learner_divergence(self):
+        import numpy as np
+
+        from tools.train_bc import chunk_label_mask
+
+        executed = np.array([True, False, True, True, False])
+        eps = np.array([0, 0, 0, 1, 1])
+        mask = chunk_label_mask(executed, eps)
+        np.testing.assert_array_equal(mask[:, :4], [
+            [True, True, False, False],
+            [True, False, False, False],
+            [True, True, True, True],
+            [True, True, False, False],
+            [True, False, False, False],
+        ])
+
+    def test_dagger_relabels_learner_states_and_takes_over(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+        from rc_engine.tasks import builtin_catalog
+
+        from tools.dagger import MixedExpert
+
+        hold = {"type": "joint_delta", "values": [0.0] * 6, "gripper": 1.0}
+        learner = Mock()
+        learner.predict.return_value = [hold] * 4
+        expert = MixedExpert("bolt_to_tray", builtin_catalog(), learner, beta=0, max_steps=12, drift=0.001)
+        try:
+            with patch.object(expert.env, "_grab", return_value=np.zeros((54, 96, 3), dtype=np.uint8)):
+                expert.run(25000)
+            self.assertEqual(len(expert.buf_act), 12)
+            self.assertGreater(expert.stats.learner_steps, 0)
+            self.assertGreater(expert.stats.recoveries, 0)
+            self.assertGreater(expert.stats.expert_steps, 0)
+            self.assertFalse(expert.buf_expert[0])
+            self.assertGreater(np.linalg.norm(expert.buf_act[0][:6]), 0.01)
+            np.testing.assert_allclose(learner.predict.call_args_list[0][0][0], expert.buf_img[0])
+        finally:
+            expert.env.close()
+
     def test_camera_planner_uses_goal_order_and_refreshes_wrist_before_contact(self):
         from unittest.mock import Mock
 

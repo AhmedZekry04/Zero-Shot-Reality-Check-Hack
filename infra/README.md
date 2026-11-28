@@ -191,6 +191,23 @@ unconfirmed. For a future packaged model, include the actual pinned base files
 under `base/` alongside `adapter/`, `ur12e.json`, terms and Notice. Do not publish
 until redistribution is confirmed.
 
+### BC DAgger
+
+```sh
+modal run infra/modal_dagger.py --tag v13-bc-dagger-r1 --train-seeds 25000-25011 \
+  --iterations 2 --output ~/rc-bc-dagger-r1.json
+```
+
+Iteration 1 rolls out the frozen 1,035-demo BC checkpoint on CPU for both public and all six mock tasks.
+Subsequent iterations use the preceding checkpoint and the next disjoint seed window, always inside
+`20000–29999`. The collector labels the current state before executing either the expert action or a
+learner chunk. Expert probability at a new mix decision falls from 0.65 to 0.40 (0.25 in a third
+iteration); grasp holds and drift recovery override mixing. Failed mixed rollouts still supply corrective
+labels, never the failed learner actions as targets. The training mask excludes future chunk labels after
+a learner action changes the trajectory. H100 retraining adds all preceding correction shards to the same
+frozen demonstrations. Each resulting BC checkpoint runs the full judged harness on seeds 9000–9003;
+artifacts are private under `<tag>-iN`.
+
 ## CPU Docker
 
 ```sh

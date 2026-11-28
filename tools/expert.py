@@ -27,7 +27,7 @@ from PIL import Image
 from rc_engine.schema import JointDelta
 from rc_engine.tasks import builtin_catalog
 
-from policy.skills import palm_down_rotation, square_rgb
+from policy.skills import palm_down_rotation, square_rgb, waypoint_action
 
 IMG_W, IMG_H = 96, 54
 CAMS = ("wrist", "left", "right")
@@ -146,7 +146,10 @@ class Expert:
         exe = dq
         if noisy and self.noise > 0:
             exe = np.clip(dq + self.rng.normal(0.0, self.noise, 6) * MAXD, -MAXD, MAXD)
-        res = self.env.step(JointDelta(tuple(float(v) for v in exe), float(grip)))
+        self.advance(exe, grip)
+
+    def advance(self, dq, grip):
+        res = self.env.step(JointDelta(tuple(float(v) for v in dq), float(grip)))
         self.raw, self.steps, self.score = res.obs, self.steps + 1, res.score
         self.q_tgt = self.env.target.copy()
         self.success = bool(res.success)
@@ -159,17 +162,13 @@ class Expert:
         still, done, n = 0, 0, 0
         last = self.palm()[0]
         while True:
-            delta = wp - self.setp
-            dist = float(np.linalg.norm(delta))
-            vstep = vmax * 0.05
-            self.setp = wp if dist <= vstep else self.setp + delta * (vstep / dist)
-            dq = np.clip(self.ik(self.q_tgt, self.setp, r_des) - self.q_tgt, -0.9 * MAXD, 0.9 * MAXD)
+            dq, self.setp, at_setp = waypoint_action(
+                self.ik, self.q_tgt, self.setp, wp, r_des, vmax, 0.9 * MAXD)
             self.step(dq, grip, noisy=transit and hold == 0)
             n += 1
             pos = self.palm()[0]
             still = still + 1 if np.linalg.norm(pos - last) < 0.0004 else 0
             last = pos
-            at_setp = dist <= vstep
             if hold:
                 done += 1
                 if done >= hold:

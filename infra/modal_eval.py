@@ -230,7 +230,7 @@ def train_poses(tag: str, data_tag: str, steps: int, batch: int, keypoints: bool
 
 
 def run_harness(repo: Path, weights: Path, task_arg: str, seed_arg: str, max_steps: int | None,
-                log_dir: Path) -> dict:
+                log_dir: Path, *, timing_samples: bool = False) -> dict:
     import subprocess
     import sys
     from threading import Event, Thread
@@ -265,7 +265,8 @@ def run_harness(repo: Path, weights: Path, task_arg: str, seed_arg: str, max_ste
         )
         monitor.start()
         try:
-            result = evaluate("http://127.0.0.1:8090", repo, weights, tasks, parse_seeds(seed_arg), log_dir, max_steps)
+            result = evaluate("http://127.0.0.1:8090", repo, weights, tasks, parse_seeds(seed_arg), log_dir, max_steps,
+                              timing_samples=timing_samples)
         except BaseException:
             for path in log_dir.glob("*.log"):
                 print(f"--- {path.name} ---\n" + "\n".join(path.read_text().splitlines()[-12:]), flush=True)
@@ -350,7 +351,8 @@ def experiment(tag: str, arch: str, steps: int, batch: int, tasks: str, seeds: s
 
 
 @app.function(gpu="H100", cpu=8, memory=65536, timeout=7200, volumes={"/eval-data": artifacts})
-def train_h100(tag: str, arch: str, steps: int, batch: int, data_tag: str) -> dict:
+def train_h100(tag: str, arch: str, steps: int, batch: int, data_tag: str,
+               dagger_tags: tuple[str, ...] = ()) -> dict:
     import subprocess
     import time
     from threading import Event, Thread
@@ -370,6 +372,7 @@ def train_h100(tag: str, arch: str, steps: int, batch: int, data_tag: str) -> di
         shard_args = ("--shards", str(manifest))
     if training.exists():
         raise FileExistsError(f"{training} already exists; use --mode eval or a fresh tag with --data-tag")
+    dagger_args = tuple(arg for name in dagger_tags for arg in ("--dagger", str(root.parent / name / "dagger.json")))
     done = Event()
     samples = []
 
@@ -389,13 +392,16 @@ def train_h100(tag: str, arch: str, steps: int, batch: int, data_tag: str) -> di
     start = time.monotonic()
     try:
         py("-m", "tools.train_bc", "--data", str(data), "--out", str(weights),
-           "--steps", str(steps), "--batch", str(batch), "--arch", arch, "--device-data", "--tf32", *shard_args)
+           "--steps", str(steps), "--batch", str(batch), "--arch", arch, "--device-data", "--tf32",
+           *shard_args, *dagger_args)
     finally:
         done.set()
         watch.join()
     train_s = time.monotonic() - start
     py("scripts/selftest.py", "--weights", str(weights))
     result = {"train_s": train_s, "data_tag": data_tag or tag, **json.loads((weights / "config.json").read_text())}
+    if dagger_tags:
+        result["dagger_tags"] = dagger_tags
     if samples:
         util, memory, power = list(zip(*samples))
         result.update(gpu_util_pct_mean=sum(util) / len(util), gpu_peak_mib=max(memory),

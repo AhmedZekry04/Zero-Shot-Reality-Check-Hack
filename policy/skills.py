@@ -115,3 +115,12 @@ def square_rgb(image, size):
     from PIL import Image, ImageOps
 
     return ImageOps.pad(image, (size, size), method=Image.Resampling.BILINEAR)
+
+
+def waypoint_action(ik, joints, origin, waypoint, rotation, speed, limit):
+    delta = waypoint - origin
+    distance = float(np.linalg.norm(delta))
+    stride = speed * 0.05
+    setpoint = waypoint if distance <= stride else origin + delta * (stride / distance)
+    action = np.clip(ik(joints, setpoint, rotation) - joints, -limit, limit)
+    return action, setpoint, distance <= stride

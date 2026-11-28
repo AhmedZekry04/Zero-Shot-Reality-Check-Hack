@@ -24,10 +24,11 @@ from policy.goal_net import GOAL_ARCHES, make_network
 from policy.net import CHUNK, HOME_Q, MAX_STEP, instruction_features
 
 
-def load(paths, drop=None, *, uses_goal=False):
+def load(paths, drop=None, *, uses_goal=False, dagger=False):
     """Concatenate expert shards, optionally excluding seeds by shard stem."""
     columns = {k: [] for k in ("imgs", "props", "acts", "eps", "instr")}
     goals = []
+    expert_used = []
     offset = 0
     for path in paths:
         with np.load(path) as data:
@@ -40,6 +41,9 @@ def load(paths, drop=None, *, uses_goal=False):
             for k in ("imgs", "props", "acts", "instr"):
                 columns[k].append(data[k][keep] if not np.all(keep) else data[k])
             columns["eps"].append(offset + local_ids)
+            if dagger:
+                expert_used.append(data["expert_used"][keep] if "expert_used" in data
+                                   else np.ones(len(local_ids), dtype=bool))
             if uses_goal:
                 if "goals" not in data or "goal_eps" not in data:
                     raise ValueError(f"{path}: rerecord with --goal-views")
@@ -51,6 +55,8 @@ def load(paths, drop=None, *, uses_goal=False):
     result = {key: np.concatenate(value) for key, value in columns.items()}
     if uses_goal:
         result["goals"] = np.concatenate(goals)
+    if dagger:
+        result["expert_used"] = np.concatenate(expert_used)
     return result
 
 
@@ -64,6 +70,16 @@ def chunk_targets(acts, eps):
     return targets
 
 
+def chunk_label_mask(expert_used, eps):
+    mask = np.ones((len(eps), CHUNK), dtype=bool)
+    for k in range(1, CHUNK):
+        mask[:, k] = mask[:, k - 1]
+        n = len(eps) - k + 1
+        if n > 0:
+            mask[:n, k] &= expert_used[k - 1:] | (eps[:n] != eps[k - 1:])
+    return mask
+
+
 def schedule(opt, steps):
     if steps < 3:
         return torch.optim.lr_scheduler.ConstantLR(opt, factor=1)
@@ -75,6 +91,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", required=True, help="directory of expert .npz files")
     ap.add_argument("--shards", help="JSON dataset manifest listing the selected files in --data")
+    ap.add_argument("--dagger", type=Path, action="append", default=[],
+                    help="JSON path list of corrective shards to add to the frozen demos")
     ap.add_argument("--out", required=True)
     ap.add_argument("--steps", type=int, default=15000)
     ap.add_argument("--batch", type=int, default=256)
@@ -98,7 +116,11 @@ def main():
     if not files:
         ap.error("no demo .npz files found")
     uses_goal = a.arch in GOAL_ARCHES
-    d = load(files, json.loads(Path(a.drop).read_text()) if a.drop else None, uses_goal=uses_goal)
+    corrective = [Path(path) for manifest in a.dagger for path in json.loads(manifest.read_text())["files"]]
+    if a.dagger and (uses_goal or not corrective or len(set(corrective)) != len(corrective)):
+        ap.error("--dagger requires BC and distinct corrective shards")
+    d = load(files + corrective, json.loads(Path(a.drop).read_text()) if a.drop else None,
+             uses_goal=uses_goal, dagger=bool(corrective))
     imgs, props, acts, eps, instr = d["imgs"], d["props"], d["acts"], d["eps"], d["instr"]
     n = len(acts)
     targets = chunk_targets(acts, eps)
@@ -117,11 +139,12 @@ def main():
     if a.tf32 and dev == "cuda":
         torch.backends.cuda.matmul.fp32_precision = "tf32"
         torch.backends.cudnn.conv.fp32_precision = "tf32"
-    print(f"files {len(files)} samples {n} (train {len(tr_idx)}, val {len(va_idx)}) episodes {len(uniq)} "
+    print(f"files {len(files) + len(corrective)} samples {n} (train {len(tr_idx)}, val {len(va_idx)}) episodes {len(uniq)} "
           f"device {dev}", flush=True)
     index_device = dev if a.device_data else "cpu"
     x_img = torch.from_numpy(imgs).to(index_device)
     x_prop, y = (torch.from_numpy(item).to(index_device) for item in (prop, targets))
+    x_mask = torch.from_numpy(chunk_label_mask(d["expert_used"], eps)).to(index_device) if corrective else None
     x_goal = torch.from_numpy(d["goals"]).to(index_device) if uses_goal else None
     x_episode = torch.from_numpy(eps).to(index_device)
     del d, imgs, props, acts, eps, instr, targets, prop
@@ -140,7 +163,8 @@ def main():
             dx, dy = np.random.randint(0, 9, 2)
             im, *goals = [F.pad(view * gain + bias, (4, 4, 4, 4), mode="replicate")[
                 :, :, dy:dy + im.shape[-2], dx:dx + im.shape[-1]].clamp(0, 1) for view in (im, *goals)]
-        return im, x_prop[idx].to(dev), y[idx].to(dev), goals
+        valid = x_mask[idx].to(dev) if x_mask is not None else None
+        return im, x_prop[idx].to(dev), y[idx].to(dev), goals, valid
 
     net = make_network(a.arch).to(dev)
     opt = torch.optim.AdamW(net.parameters(), lr=1e-3, weight_decay=1e-4, fused=a.device_data)
@@ -149,11 +173,14 @@ def main():
     t0 = time.monotonic()
     for it in range(1, a.steps + 1):
         idx = torch.from_numpy(np.random.choice(tr_idx, a.batch))
-        im, pr, tg, goals = batch(idx, True)
+        im, pr, tg, goals, valid = batch(idx, True)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
             out = net(im, pr, *goals)
-            loss = F.smooth_l1_loss(out[..., :6], tg[..., :6], beta=0.1) + 0.5 * F.binary_cross_entropy_with_logits(
-                out[..., 6] * 4.0 - 2.0, tg[..., 6])
+            reduction = "mean" if valid is None else "none"
+            joint = F.smooth_l1_loss(out[..., :6], tg[..., :6], beta=0.1, reduction=reduction)
+            grip = F.binary_cross_entropy_with_logits(out[..., 6] * 4.0 - 2.0, tg[..., 6], reduction=reduction)
+            loss = (joint + 0.5 * grip if valid is None
+                    else ((joint.mean(-1) + 0.5 * grip) * valid).sum() / valid.sum())
         opt.zero_grad(set_to_none=True)
         loss.backward()
         torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
@@ -163,14 +190,19 @@ def main():
             net.eval()
             with torch.no_grad():
                 vi = torch.from_numpy(va_idx[:: max(1, len(va_idx) // 2048)])
-                predictions, truth = [], []
+                predictions, truth, valid_labels = [], [], []
                 for subset in vi.split(min(a.batch, 128) if not a.device_data else a.batch):
-                    vim, vpr, vtg, vgoals = batch(subset, False)
+                    vim, vpr, vtg, vgoals, vmask = batch(subset, False)
                     predictions.append(net(vim, vpr, *vgoals))
                     truth.append(vtg)
+                    if vmask is not None:
+                        valid_labels.append(vmask)
                 vo, vtg = torch.cat(predictions), torch.cat(truth)
+                if valid_labels:
+                    valid = torch.cat(valid_labels)
+                    vo, vtg = vo[valid], vtg[valid]
                 vmae = (vo[..., :6] - vtg[..., :6]).abs().mean().item() * MAX_STEP
-                vgrip = ((vo[..., 6] >= 0.5).float() == (vtg[..., 6] >= 0.5).float()).float().mean().item()
+                vgrip = ((vo[..., 6] >= 0.5) == (vtg[..., 6] >= 0.5)).float().mean().item()
             net.train()
             print(f"step {it:6d} loss {loss.item():.4f} | val joint MAE {vmae * 1000:.2f} mrad/step, "
                   f"gripper acc {vgrip:.3f} | {time.monotonic() - t0:.0f}s", flush=True)
