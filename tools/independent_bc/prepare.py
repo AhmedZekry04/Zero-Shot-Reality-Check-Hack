@@ -3,6 +3,7 @@ import argparse
 import base64
 import io
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 from PIL import Image
@@ -14,6 +15,8 @@ from tools.independent_bc.replay import dispatch, poses, read_trace, state, veri
 
 
 def prepare(path, dest):
+    if dest.exists():
+        raise FileExistsError(f"prepared archive would overwrite {dest}")
     verify_engine()
     d = read_trace(path)
     env = builtin_catalog().make("bolt_to_tray")
@@ -36,8 +39,11 @@ def prepare(path, dest):
         instruction = env.spec.sentence()
         if not step.success or not np.all(d["instr"] == instruction):
             raise ValueError(f"{path}: success or instruction mismatch")
-        np.savez_compressed(dest, imgs=images, poses=geometry, states=d["pre_state"], eps=d["seed"],
-                            instr=d["instr"], command=d["submitted_actions"], measured=d["measured_joint_delta"])
+        with TemporaryDirectory(dir=dest.parent) as temp:
+            staged = Path(temp) / "prepared.npz"
+            np.savez_compressed(staged, imgs=images, poses=geometry, states=d["pre_state"], eps=d["seed"],
+                                instr=d["instr"], command=d["submitted_actions"], measured=d["measured_joint_delta"])
+            dest.hardlink_to(staged)
     finally:
         env.close()
 
