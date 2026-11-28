@@ -171,6 +171,55 @@ def freeze_collection(tag: str, data_tag: str, minimum: int) -> dict:
         time.sleep(20)
 
 
+@app.function(cpu=2, memory=4096, timeout=1800, max_containers=64, volumes={"/eval-data": artifacts})
+def pose_shard(tag: str, split: str, task: str, first: int, last: int) -> dict:
+    from infra.suite import PACK
+    from infra.training_pack import write_pack
+
+    setup()
+    output = Path("/eval-data") / tag / "poses" / split / f"{task}_{first}-{last}.npz"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    if not output.exists():
+        pack = PACK if split == "heldout" else write_pack(Path("/scratch/training-pack"))
+        py("-m", "tools.render_poses", "--task", task, "--pack", str(pack),
+           "--first", str(first), "--last", str(last), "--output", str(output),
+           env={**os.environ, "MUJOCO_GL": "osmesa", "PYOPENGL_PLATFORM": "osmesa", "LP_NUM_THREADS": "2"})
+        artifacts.commit()
+    return {"file": str(output.relative_to("/eval-data")), "scenes": last - first + 1}
+
+
+def collect_poses(tag: str, split: str, seed_arg: str, shard_size: int, task_arg: str) -> dict:
+    from infra.suite import MOCK, PUBLIC
+    from infra.training_pack import FIRST_SEED, LAST_SEED, pack
+
+    allowed = {"train": ([task["task_id"] for task in pack()["tasks"]], FIRST_SEED, LAST_SEED),
+               "heldout": (PUBLIC + MOCK, 9000, 9999)}
+    names, lower, upper = allowed[split]
+    first, last = map(int, seed_arg.split("-"))
+    if not lower <= first <= last <= upper or not 1 <= shard_size <= 128:
+        raise ValueError(f"{split} pose seeds must be in {lower}–{upper} and shard-size must be 1–128")
+    tasks = task_arg.split(",") if task_arg else names
+    if len(tasks) != len(set(tasks)) or not set(tasks).issubset(names):
+        raise ValueError(f"pose collection requires distinct {split} task IDs")
+    shards = list(pose_shard.starmap((tag, split, task, start, min(start + shard_size - 1, last))
+                                     for start in range(first, last + 1, shard_size) for task in tasks))
+    return {"tag": tag, "split": split, "scenes": sum(row["scenes"] for row in shards), "shards": shards}
+
+
+@app.function(gpu=GPU, cpu=4, memory=32768, timeout=3600, volumes={"/eval-data": artifacts})
+def train_poses(tag: str, data_tag: str, steps: int, batch: int) -> dict:
+    setup()
+    data = Path("/eval-data") / (data_tag or tag) / "poses"
+    out = Path("/eval-data") / tag / "pose-model"
+    report = out / "pose.json"
+    if report.exists():
+        raise FileExistsError(f"{report} already exists; use a new tag")
+    py("-m", "tools.train_pose", "--train", str(data / "train"), "--heldout", str(data / "heldout"),
+       "--out", str(out), "--steps", str(steps), "--batch", str(batch))
+    artifacts.commit()
+    return json.loads(report.read_text())
+
+
 def run_harness(repo: Path, weights: Path, task_arg: str, seed_arg: str, max_steps: int | None,
                 log_dir: Path) -> dict:
     import subprocess
@@ -386,6 +435,12 @@ def main(mode: str = "smoke", tag: str = "v13-first", arch: str = "bc", train_se
         result = demos.remote(tag, train_seeds)
     elif mode == "collect":
         result = collect(tag, train_seeds, shard_size, tasks, collect_gpu)
+    elif mode == "pose-data":
+        result = collect_poses(tag, "train", train_seeds, shard_size, tasks)
+    elif mode == "pose-heldout":
+        result = collect_poses(tag, "heldout", seeds, shard_size, tasks)
+    elif mode == "pose-train":
+        result = train_poses.remote(tag, data_tag, steps, batch)
     elif mode == "interim":
         if not data_tag or tag == data_tag or minimum < 2:
             raise ValueError("interim requires distinct --tag and --data-tag and --minimum of at least 2")
@@ -401,7 +456,8 @@ def main(mode: str = "smoke", tag: str = "v13-first", arch: str = "bc", train_se
     elif mode in {"experiment", "eval"} and arch in {"bc", "goal-cnn", "goal-attention"}:
         result = experiment.remote(tag, arch, steps, batch, tasks, seeds, max_steps, mode == "experiment")
     else:
-        raise ValueError("use --mode smoke, demos, collect, interim, train-h100, pi05, pi05-probe, experiment, or eval "
+        raise ValueError("use --mode smoke, demos, collect, pose-data, pose-heldout, pose-train, interim, train-h100, "
+                         "pi05, pi05-probe, experiment, or eval "
                          "with --arch bc, goal-cnn, or goal-attention for experiments")
     if output:
         Path(output).write_text(json.dumps(result, indent=2))

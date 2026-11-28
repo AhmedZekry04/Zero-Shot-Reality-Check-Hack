@@ -7,8 +7,8 @@ perturbed (DART-style) while labels stay clean, so the learned policy sees recov
 
 Run inside the engine image (rc-engine:dev), which has rc_engine at /app:
 
-    docker run --rm --gpus all -e MUJOCO_GL=egl -e PYTHONPATH=/app -v $REPO/tools:/tools -v $WORK:/work \
-      --entrypoint python rc-engine:dev /tools/expert.py --task bolt_to_tray --seeds 100-399 --out /work/x.npz
+    docker run --rm --gpus all -e MUJOCO_GL=egl -e PYTHONPATH=/app:/submission -v $REPO:/submission:ro -v $WORK:/work \
+      --entrypoint python rc-engine:dev -m tools.expert --task bolt_to_tray --seeds 100-399 --out /work/x.npz
 
 Not part of the policy: judging never imports this file.
 """
@@ -26,6 +26,8 @@ from PIL import Image
 
 from rc_engine.schema import JointDelta
 from rc_engine.tasks import builtin_catalog
+
+from policy.skills import palm_down_rotation
 
 IMG_W, IMG_H = 96, 54
 CAMS = ("wrist", "left", "right")
@@ -112,20 +114,7 @@ class Expert:
 
     def r_closing(self, closing_world, r_ref):
         """Palm orientation pointing down with the fingers closing along `closing_world` (sign closest to r_ref)."""
-        cw = np.array(closing_world, float)
-        cw[2] = 0.0
-        cw /= np.linalg.norm(cw)
-        c_loc = self.c_loc
-        best = None
-        for s in (1.0, -1.0):
-            c = s * cw
-            w = np.column_stack([c, np.cross(DOWN, c), DOWN])
-            loc = np.column_stack([c_loc, np.cross(UP, c_loc), UP])
-            r = w @ loc.T
-            ang = math.acos(max(-1.0, min(1.0, (np.trace(r_ref.T @ r) - 1) / 2)))
-            if best is None or ang < best[0]:
-                best = (ang, r)
-        return best[1]
+        return palm_down_rotation(closing_world, r_ref, self.c_loc)
 
     def closing_world(self, r=None):
         return (self.palm()[1] if r is None else r) @ self.c_loc

@@ -83,6 +83,40 @@ This saves one immutable list of receipted shards under the output tag, trains b
 policies against it, and evaluates them on the default 32 repetitions. Collection
 can keep adding disjoint shards without changing either learner's input.
 
+### Camera-only perception data
+
+```sh
+modal run infra/modal_eval.py --mode pose-data --tag v13-poses-r1 \
+  --train-seeds 23000-23255 --shard-size 64
+modal run infra/modal_eval.py --mode pose-heldout --tag v13-poses-r1 \
+  --seeds 9000-9023 --shard-size 24
+# Once both collections exit successfully:
+modal run infra/modal_eval.py --mode pose-train --tag v13-poses-r1 --steps 6000 --batch 64
+```
+
+Each CPU shard uses the pinned simulator to render randomized starts, a second
+static view with a repositioned wrist, and the corresponding goal triplet; no
+expert rollouts are run. Shards are committed under `<tag>/poses/{train,heldout}`
+on the private volume. Training uses only the separate synthetic pack; the
+held-out split uses both public and mock tasks and disjoint seeds. Use a fresh
+tag when changing seed shard boundaries or render settings.
+
+Images are RGB in left/wrist/right order. Pose labels are body positions in
+metres in the robot base frame and row-major 3×3 rotations. The part SKU and
+shape, demonstrated end pose, and goal seat/rank/support are labels only, as
+are per-frame camera transforms and FOV. The serving policy may use only the
+schema-v3 observations (images, goal images, instruction and proprioception);
+it must not read these labels, query the engine, or map task IDs to plans. The
+goal views show the final arrangement, not temporal order; order comes from
+instruction text and physical dependencies.
+
+The L4/A10G pose trainer uses the three images and current joint positions to
+regress each supported fastener SKU's centre and axis, plus presence. The held-out
+report breaks out home, repositioned wrist, and goal views by bolt, nut, and washer,
+with median and p90 position and axis errors plus detection recall and precision.
+Nut and washer angles use unsigned normal error; bolt angles use the directed
+head axis. These are not full rotation errors (e.g. they do not measure nut yaw).
+
 ### SimReady Hardware rendering probe
 
 Download the complete `packages/bolt_iso4017_m30x3p5_l100_stainless_steel/simready_usd/`

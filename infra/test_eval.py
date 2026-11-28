@@ -11,6 +11,92 @@ from .suite import DEFAULT_SEEDS, MOCK, PACK, PUBLIC, suite_mean, summarize
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_robot_only_kinematics_matches_observed_palm(self):
+        import mujoco
+        import numpy as np
+        from rc_engine.tasks import builtin_catalog
+
+        from policy.skills import palm_delta, palm_kinematics
+
+        env = builtin_catalog().make("bolt_to_tray")
+        env.render = False
+        try:
+            obs = env.reset(9000, {"profile": "public"})
+            for q in (obs.joint_pos, np.array([-0.8, -1.7, 1.9, -1.7, -1.1, 0.5])):
+                env.data.qpos[:6] = q
+                mujoco.mj_forward(env.model, env.data)
+                pos, rot, jacobian = palm_kinematics(q)
+                np.testing.assert_allclose(pos, env._obs().ee_pos, atol=1e-7)
+                np.testing.assert_allclose(rot, env.data.site_xmat[env.tip].reshape(3, 3), atol=1e-7)
+                self.assertEqual(jacobian.shape, (6, 6))
+                target = pos + [0.003, -0.002, 0.004]
+                step = palm_delta(q, target, rot)
+                updated = palm_kinematics(q + step)[0]
+                self.assertLess(np.linalg.norm(updated - target), np.linalg.norm(pos - target))
+                self.assertLessEqual(np.abs(step).max(), 0.05)
+        finally:
+            env.close()
+
+    def test_pose_shard_pairs_goal_and_current_cameras_with_labeled_parts(self):
+        import base64
+        from io import BytesIO
+        import subprocess
+        import sys
+
+        import numpy as np
+        from PIL import Image
+        from safetensors.torch import save_file
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "poses.npz"
+            subprocess.run([sys.executable, "-m", "tools.render_poses",
+                            "--task", "mock_washer_on_standing_bolt", "--pack", str(PACK),
+                            "--first", "9000", "--last", "9000", "--output", str(output)],
+                           env={**os.environ, "MUJOCO_GL": "osmesa", "PYOPENGL_PLATFORM": "osmesa",
+                                "LP_NUM_THREADS": "2"}, check=True)
+            with np.load(output) as shard:
+                self.assertEqual(shard["images"].shape, (1, 2, 3, 144, 256, 3))
+                self.assertEqual(shard["goal"].shape, (1, 3, 144, 256, 3))
+                self.assertEqual(set(shard["kind"][0]), {"bolt", "washer"})
+                washer = list(shard["kind"][0]).index("washer")
+                bolt = list(shard["kind"][0]).index("bolt")
+                self.assertEqual(shard["on"][0, washer], bolt)
+                self.assertGreater(np.linalg.norm(shard["goal_pose"][0, washer, :3]
+                                                  - shard["pose"][0, washer, :3]), 0.01)
+                np.testing.assert_allclose(shard["camera"][0, 0, 0], shard["camera"][0, 1, 0])
+                self.assertFalse(np.allclose(shard["camera"][0, 0, 1], shard["camera"][0, 1, 1]))
+
+            from policy.pose_estimator import PoseEstimator
+            from policy.pose_net import CAMERAS, PoseNet
+            from tools.train_pose import metrics, parts_for, read_split
+
+            root = output.parent
+            vocabulary = parts_for(root)
+            inputs, unsupported = read_split(root, vocabulary)
+            self.assertEqual(tuple(inputs["seen"].shape), (3, 2))
+            np.testing.assert_array_equal(inputs["goal"], [False, False, True])
+            np.testing.assert_array_equal(inputs["xyz"][0], inputs["xyz"][1])
+            model = PoseNet(len(vocabulary))
+            report = metrics(model, inputs, vocabulary, unsupported, "cpu")
+            self.assertEqual(report["home"]["bolt"]["labels"], 1)
+            self.assertEqual(report["goal"]["washer"]["labels"], 1)
+            self.assertIsNone(report["home"]["nut"]["median_axis_deg"])
+            save_file(model.state_dict(), root / "pose.safetensors")
+            (root / "pose.json").write_text(json.dumps({"parts": vocabulary}))
+            views = {}
+            for cam, rgb in zip(CAMERAS, inputs["images"][0].numpy(), strict=True):
+                image = BytesIO()
+                Image.fromarray(rgb).save(image, format="JPEG")
+                views[cam] = base64.b64encode(image.getvalue()).decode()
+            obs = {"images": views, "goal": views, "proprio": {"joint_pos": [0.0] * 6}}
+            estimator = PoseEstimator(root, device="cpu")
+            for is_goal in (False, True):
+                estimated = estimator.estimate(obs, goal=is_goal)
+                self.assertEqual(list(estimated), vocabulary)
+                for pose in estimated.values():
+                    self.assertEqual(pose.position.shape, (3,))
+                    self.assertAlmostEqual(float(np.linalg.norm(pose.axis)), 1.0, places=5)
+
     def test_committed_dataset_ignores_unreceipted_shards(self):
         from .collection import committed_dataset
 
