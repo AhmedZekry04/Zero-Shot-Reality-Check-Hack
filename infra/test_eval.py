@@ -11,6 +11,27 @@ from .suite import DEFAULT_SEEDS, MOCK, PACK, PUBLIC, suite_mean, summarize
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_pose_budget_perturbs_direct_seat_reads_without_modifying_physics(self):
+        from types import SimpleNamespace
+
+        import numpy as np
+        from rc_engine.tasks.fixture import Seat
+
+        from infra.pose_noise_budget import Bias, PerceivedEnv
+
+        seat = Seat("m24", "hole_vertical", (0.6, -0.2), 0.01, 0.05)
+        env = SimpleNamespace(seats={"m24": seat}, fixture_mocap=0,
+                              data=SimpleNamespace(mocap_pos=np.array([[0.5, -0.2, 0.0]])))
+        self.assertIs(PerceivedEnv(env, "fixture", (0, 0)).seats, env.seats)
+        perceived = PerceivedEnv(env, "fixture", (5, 10))
+        perceived.biases = {"fixture": Bias(np.array([0.002, -0.003, 0.005]), np.pi / 2)}
+        shifted = perceived.seats["m24"]
+        np.testing.assert_allclose([*shifted.xy, shifted.floor_z, shifted.top_z],
+                                   [0.502, -0.103, 0.015, 0.055])
+        self.assertIs(env.seats["m24"], seat)
+        env.seats.clear()
+        self.assertEqual(perceived.seats, {})
+
     def test_assembly_load_uses_evaluator_weights_or_judged_default(self):
         from unittest.mock import patch
 
@@ -567,6 +588,28 @@ class EvaluationTest(unittest.TestCase):
         with patch("policy.skills.branch_ik", return_value=candidate):
             actual = safe_branch_ik(start, np.zeros(3), np.eye(3), Mock(), Mock(), path_start=start)
         np.testing.assert_array_equal(actual, start)
+
+    def test_waypoint_action_preserves_the_checked_arm_box_path(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.skills import arm_box_path_margin, safe_branch_ik, waypoint_action
+
+        joints = np.array([-3.5504534, -2.1262594, -0.8067246, 2.3493911, -0.59218, -1.9623364])
+        delta = np.array([-0.1010575, 0.4472511, -0.4383493, -0.3039625, 0.4125211, 0.2624099])
+        limit = np.full(6, 0.045)
+        safe_margin = arm_box_path_margin(joints, joints + delta)
+        self.assertGreater(safe_margin, 0.005)
+        self.assertLess(arm_box_path_margin(joints, joints + np.clip(delta, -limit, limit)), 0)
+
+        def ik(q, p, r):
+            return safe_branch_ik(q, p, r, Mock(), Mock(), path_start=joints, step_limit=limit)
+
+        with patch("policy.skills.branch_ik", return_value=joints + delta):
+            command, _, _ = waypoint_action(ik, joints, np.zeros(3), np.zeros(3), np.eye(3), 0.2, limit)
+        np.testing.assert_allclose(command, delta * (0.045 / np.max(np.abs(delta))))
+        self.assertGreaterEqual(arm_box_path_margin(joints, joints + command), safe_margin - 1e-9)
 
     def test_motion_limiter_caps_speed_and_slew_without_consuming_clean_label(self):
         import numpy as np

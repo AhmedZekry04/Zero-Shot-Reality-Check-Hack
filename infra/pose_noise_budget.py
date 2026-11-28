@@ -5,7 +5,7 @@ import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import product
 import json
 import os
@@ -91,10 +91,12 @@ def tripod_biases(env):
                home.cam_xmat[env.model.camera(cam).id].reshape(3, 3),
                float(env.model.camera(cam).fovy[0])) for cam in CAMERAS]
     result = {}
-    for part in env.task.parts:
-        position, rotation = env.part_pose(part.name)
-        distance = part.part.length / 2 if part.part.shape == "bolt" else 0.035
-        result[part.name] = fit_tripod_bias(position, rotation, distance, actual, nominal)
+    names = [part.name for part in env.task.parts] + sorted(env.active_clutter)
+    for name in names:
+        part = env._parts[name].part
+        position, rotation = env.part_pose(name)
+        distance = part.length / 2 if part.shape == "bolt" else 0.035
+        result[name] = fit_tripod_bias(position, rotation, distance, actual, nominal)
     result["fixture"] = fit_tripod_bias(env.data.mocap_pos[env.fixture_mocap],
                                       yaw(env.fixture_pose.yaw), 0.1, actual, nominal)
     return result
@@ -114,7 +116,7 @@ class PerceivedEnv:
     def reset(self, seed, options):
         raw = self.env.reset(seed, options)
         self.last_result = None
-        names = [part.name for part in self.env.task.parts] + ["fixture"]
+        names = [part.name for part in self.env.task.parts] + ["fixture"] + sorted(self.env.active_clutter)
         self.biases = (tripod_biases(self.env) if self.level == TRIPOD else
                        gaussian_biases(self.task_id, seed, names, *self.level))
         return raw
@@ -131,6 +133,19 @@ class PerceivedEnv:
 
     def bolt_points(self, name, data=None):
         return type(self.env).bolt_points(self, name, data)
+
+    @property
+    def seats(self):
+        if self.level == (0, 0):
+            return self.env.seats
+        bias = self.biases["fixture"]
+        pivot = self.env.data.mocap_pos[self.env.fixture_mocap]
+        perceived = {}
+        for name, seat in self.env.seats.items():
+            point, _ = bias.apply(np.r_[seat.xy, seat.top_z], np.eye(3), pivot)
+            perceived[name] = replace(seat, xy=tuple(point[:2]), top_z=point[2],
+                                      floor_z=seat.floor_z + bias.translation[2])
+        return perceived
 
     def seated_pose(self, goal, slot=0, slots=1, data=None):
         if not goal.seat:

@@ -12,7 +12,10 @@ from .fixture_pose import seat_observations
 from .instruction_parser import parse_instruction
 from .pose_estimator import frame_triplet
 from .scene_perception import ScenePerception
-from .skills import CLOSING_LOCAL, DOWN, TABLE_Z, UP, MotionLimiter, axis_turn, grasp_target, palm_kinematics, yaw
+from .skills import (
+    CLOSING_LOCAL, DOWN, TABLE_Z, UP, MotionLimiter, axis_turn, grasp_target,
+    limit_joint_step, palm_kinematics, yaw,
+)
 
 MIN_CONFIDENCE = 0.50
 ACT_BUDGET = 90.0
@@ -86,7 +89,7 @@ class AssemblyPlanner(CameraPlanner):
         angular *= min(0.5, 0.04 / max(np.linalg.norm(angular), 1e-9))
         delta = jacobian.T @ np.linalg.solve(jacobian @ jacobian.T + 1e-4 * np.eye(6),
                                             np.r_[linear, angular])
-        return delta * min(1., 0.02 / max(np.abs(delta).max(), 1e-9))
+        return limit_joint_step(delta, 0.02)
 
     def _stop(self, reason):
         if self.stop_reason is None:
