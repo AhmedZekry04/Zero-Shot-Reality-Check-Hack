@@ -576,9 +576,13 @@ def checkpoint_weights(tag: str) -> Path:
 @app.function(gpu=["L4", "A10G"], cpu=4, memory=16384, timeout=2400, block_network=True,
               volumes={str(ARTIFACTS): model_volume.with_mount_options(read_only=True)})
 def selftest(tag: str, tray_transport: bool = False) -> None:
+    from smolvla.eval_diagnostics import require_tray_feedback
+
     weights = checkpoint_weights(tag)
+    settings = inference_settings(weights)
+    require_tray_feedback(settings, tray_transport)
     repo = prepare_submission(Path("/scratch/smolvla-selftest"),
-                              abs_targets=inference_settings(weights).get("action_mode") == "abs",
+                              abs_targets=settings.get("action_mode") == "abs",
                               tray_transport=tray_transport)
     shutil.copytree(SOURCE / "scripts", repo / "scripts")
     shutil.copytree(SOURCE / "rc_sdk", repo / "rc_sdk")
@@ -609,12 +613,15 @@ def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
     from infra.modal_eval import run_harness, setup
     from rc_runner.practice import act_timing
 
-    from smolvla.eval_diagnostics import episode_diagnostics, evaluation_prefix, read_diagnostics, require_protective_stop
+    from smolvla.eval_diagnostics import (
+        episode_diagnostics, evaluation_prefix, read_diagnostics, require_protective_stop, require_tray_feedback,
+    )
 
     setup()
     example = tag == "base-example"
     saved = ARTIFACTS / "base" if example else checkpoint_weights(tag)
     settings = inference_settings(saved)
+    require_tray_feedback(settings, tray_transport)
     prefix = 1 if example else evaluation_prefix(settings, prefix)
     repo = prepare_submission(work / "repo", example=example, abs_targets=settings.get("action_mode") == "abs",
                               tray_transport=tray_transport)

@@ -23,6 +23,11 @@ def evaluation_prefix(settings, requested):
     return requested or settings.get("prefix", 8)
 
 
+def require_tray_feedback(settings, tray_transport):
+    if tray_transport and not settings.get("feedback_prefix"):
+        raise ValueError("tray transport requires a feedback checkpoint")
+
+
 @dataclass
 class TargetTrace:
     grasp_success: bool = False

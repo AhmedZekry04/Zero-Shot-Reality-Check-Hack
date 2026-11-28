@@ -4,7 +4,8 @@ import unittest
 from types import SimpleNamespace as NS
 
 from smolvla.eval_diagnostics import (
-    TargetTrace, episode_diagnostics, evaluation_prefix, read_diagnostics, require_protective_stop, target_samples,
+    TargetTrace, episode_diagnostics, evaluation_prefix, read_diagnostics, require_protective_stop,
+    require_tray_feedback, target_samples,
 )
 
 
@@ -24,6 +25,13 @@ class EvalDiagnosticsTest(unittest.TestCase):
         for build in (None, {}, {"safety_stop": "measure"}):
             with self.assertRaisesRegex(ValueError, "requires engine protective stops"):
                 require_protective_stop(build)
+
+    def test_hybrid_scoring_requires_feedback_checkpoint(self):
+        for settings in ({}, {"prefix": 8, "feedback_prefix": 0}):
+            require_tray_feedback(settings, False)
+            with self.assertRaisesRegex(ValueError, "requires a feedback checkpoint"):
+                require_tray_feedback(settings, True)
+        require_tray_feedback({"prefix": 4, "feedback_prefix": 4}, True)
 
     def test_sustained_pickup_requires_bilateral_contact_and_five_consecutive_lifted_steps(self):
         trace = TargetTrace()
