@@ -178,25 +178,25 @@ def freeze_collection(tag: str, data_tag: str, minimum: int) -> dict:
 
 
 @app.function(cpu=2, memory=4096, timeout=1800, max_containers=64, volumes={"/eval-data": artifacts})
-def pose_shard(tag: str, split: str, task: str, first: int, last: int) -> dict:
+def pose_shard(tag: str, split: str, task: str, first: int, last: int, keypoints: bool = False) -> dict:
     from zipfile import is_zipfile
 
     from infra.suite import PACK
     from infra.training_pack import write_pack
 
     setup()
-    output = Path("/eval-data") / tag / "poses" / split / f"{task}_{first}-{last}.npz"
+    output = Path("/eval-data") / tag / ("keypoints" if keypoints else "poses") / split / f"{task}_{first}-{last}.npz"
     output.parent.mkdir(parents=True, exist_ok=True)
     if not is_zipfile(output):
         pack = PACK if split == "heldout" else write_pack(Path("/scratch/training-pack"))
         py("-m", "tools.render_poses", "--task", task, "--pack", str(pack),
-           "--first", str(first), "--last", str(last), "--output", str(output),
+           "--first", str(first), "--last", str(last), "--output", str(output), *(("--keypoints",) if keypoints else ()),
            env={**os.environ, "MUJOCO_GL": "osmesa", "PYOPENGL_PLATFORM": "osmesa", "LP_NUM_THREADS": "2"})
         artifacts.commit()
     return {"file": str(output.relative_to("/eval-data")), "scenes": last - first + 1}
 
 
-def collect_poses(tag: str, split: str, seed_arg: str, shard_size: int, task_arg: str) -> dict:
+def collect_poses(tag: str, split: str, seed_arg: str, shard_size: int, task_arg: str, keypoints: bool = False) -> dict:
     from infra.suite import MOCK, PUBLIC
     from infra.training_pack import FIRST_SEED, LAST_SEED, pack
 
@@ -209,20 +209,21 @@ def collect_poses(tag: str, split: str, seed_arg: str, shard_size: int, task_arg
     tasks = task_arg.split(",") if task_arg else names
     if len(tasks) != len(set(tasks)) or not set(tasks).issubset(names):
         raise ValueError(f"pose collection requires distinct {split} task IDs")
-    shards = list(pose_shard.starmap((tag, split, task, start, min(start + shard_size - 1, last))
+    shards = list(pose_shard.starmap((tag, split, task, start, min(start + shard_size - 1, last), keypoints)
                                      for start in range(first, last + 1, shard_size) for task in tasks))
     return {"tag": tag, "split": split, "scenes": sum(row["scenes"] for row in shards), "shards": shards}
 
 
 @app.function(gpu=GPU, cpu=4, memory=32768, timeout=3600, volumes={"/eval-data": artifacts})
-def train_poses(tag: str, data_tag: str, steps: int, batch: int) -> dict:
+def train_poses(tag: str, data_tag: str, steps: int, batch: int, keypoints: bool = False) -> dict:
     setup()
-    data = Path("/eval-data") / (data_tag or tag) / "poses"
+    data = Path("/eval-data") / (data_tag or tag) / ("keypoints" if keypoints else "poses")
     out = Path("/eval-data") / tag / "pose-model"
     report = out / "pose.json"
     if report.exists():
         raise FileExistsError(f"{report} already exists; use a new tag")
-    py("-m", "tools.train_pose", "--train", str(data / "train"), "--heldout", str(data / "heldout"),
+    py("-m", "tools.train_keypoints" if keypoints else "tools.train_pose",
+       "--train", str(data / "train"), "--heldout", str(data / "heldout"),
        "--out", str(out), "--steps", str(steps), "--batch", str(batch))
     artifacts.commit()
     return json.loads(report.read_text())
@@ -540,12 +541,12 @@ def main(mode: str = "smoke", tag: str = "v13-first", arch: str = "bc", train_se
         result = demos.remote(tag, train_seeds)
     elif mode == "collect":
         result = collect(tag, train_seeds, shard_size, tasks, collect_gpu, square_frames)
-    elif mode == "pose-data":
-        result = collect_poses(tag, "train", train_seeds, shard_size, tasks)
-    elif mode == "pose-heldout":
-        result = collect_poses(tag, "heldout", seeds, shard_size, tasks)
-    elif mode == "pose-train":
-        result = train_poses.remote(tag, data_tag, steps, batch)
+    elif mode in {"pose-data", "keypoint-data"}:
+        result = collect_poses(tag, "train", train_seeds, shard_size, tasks, mode == "keypoint-data")
+    elif mode in {"pose-heldout", "keypoint-heldout"}:
+        result = collect_poses(tag, "heldout", seeds, shard_size, tasks, mode == "keypoint-heldout")
+    elif mode in {"pose-train", "keypoint-train"}:
+        result = train_poses.remote(tag, data_tag, steps, batch, mode == "keypoint-train")
     elif mode == "camera-eval":
         result = evaluate_camera.remote(tag, tasks, seeds, max_steps)
     elif mode == "interim":
@@ -563,7 +564,8 @@ def main(mode: str = "smoke", tag: str = "v13-first", arch: str = "bc", train_se
     elif mode in {"experiment", "eval"} and arch in {"bc", "goal-cnn", "goal-attention"}:
         result = experiment.remote(tag, arch, steps, batch, tasks, seeds, max_steps, mode == "experiment")
     else:
-        raise ValueError("use --mode smoke, demos, collect, pose-data, pose-heldout, pose-train, camera-eval, interim, "
+        raise ValueError("use --mode smoke, demos, collect, pose-data, pose-heldout, pose-train, keypoint-data, "
+                         "keypoint-heldout, keypoint-train, camera-eval, interim, "
                          "train-h100, pi05, pi05-probe, pi05-pilot, pi05-pilot-eval, experiment, or eval "
                          "with --arch bc, goal-cnn, or goal-attention for experiments")
     if output:

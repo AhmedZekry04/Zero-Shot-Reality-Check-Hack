@@ -93,6 +93,46 @@ class EvaluationTest(unittest.TestCase):
         finally:
             env.close()
 
+    def test_calibrated_keypoints_reconstruct_near_contact_labels(self):
+        import subprocess
+        import sys
+
+        import numpy as np
+        import torch
+
+        from policy.camera_geometry import calibrated_rig, side_corrections
+        from policy.keypoints import KeypointNet, keypoint_loss, reconstruct
+        from tools.train_keypoints import labels
+        from tools.train_pose import parts_for
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "keypoints.npz"
+            subprocess.run([sys.executable, "-m", "tools.render_poses",
+                            "--task", "mock_washer_on_standing_bolt", "--pack", str(PACK),
+                            "--first", "9000", "--last", "9000", "--output", str(output), "--keypoints"],
+                           env={**os.environ, "MUJOCO_GL": "osmesa", "PYOPENGL_PLATFORM": "osmesa",
+                                "LP_NUM_THREADS": "2"}, check=True)
+            parts = parts_for(output.parent)
+            data = labels(output, parts)
+            np.testing.assert_array_equal(data["mode"], [0, 1, 2, 3])
+            with np.load(output) as archive:
+                actual = archive["camera"][0, 1]
+            np.testing.assert_allclose(data["corrections"][1], side_corrections(actual))
+            corrections = np.insert(data["corrections"][1], 1, 0, axis=0)
+            rig = calibrated_rig(data["joints"][1], corrections)
+            np.testing.assert_allclose(rig, actual, atol=0.001)
+            score, xyz, axis = reconstruct(data["xy"][1], data["visible"][1].astype(float), rig)
+            found = score > 0.5
+            self.assertTrue(found.any())
+            np.testing.assert_allclose(xyz[found], data["xyz"][1, found], atol=0.002)
+            np.testing.assert_allclose(axis[found], data["axis"][1, found], atol=0.01)
+            model = KeypointNet(len(parts))
+            heatmaps, logits, _ = model(torch.from_numpy(data["images"][:1]))
+            loss = keypoint_loss(heatmaps, logits, *(torch.from_numpy(data[key][:1])
+                                                    for key in ("xy", "visible", "ignore")))
+            loss.backward()
+            self.assertTrue(loss.isfinite())
+
     def test_pose_shard_pairs_goal_and_current_cameras_with_labeled_parts(self):
         import base64
         from io import BytesIO

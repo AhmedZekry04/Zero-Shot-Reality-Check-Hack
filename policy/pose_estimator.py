@@ -12,6 +12,8 @@ from PIL import Image
 from safetensors.torch import load_file
 import torch
 
+from .camera_geometry import calibrated_rig
+from .keypoints import KeypointNet, decode, reconstruct
 from .pose_net import CAMERAS, HEIGHT, WIDTH, PoseNet
 
 
@@ -25,8 +27,10 @@ class PoseEstimate:
 class PoseEstimator:
     def __init__(self, weights: Path, *, device: str | None = None):
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        self.part_ids = json.loads((weights / "pose.json").read_text())["parts"]
-        self.model = PoseNet(len(self.part_ids))
+        metadata = json.loads((weights / "pose.json").read_text())
+        self.part_ids = metadata["parts"]
+        self.keypoints = metadata.get("method") == "keypoints-v2"
+        self.model = (KeypointNet if self.keypoints else PoseNet)(len(self.part_ids))
         self.model.load_state_dict(load_file(str(weights / "pose.safetensors")))
         self.model.to(self.device).eval()
 
@@ -39,6 +43,13 @@ class PoseEstimator:
                 images.append(np.asarray(image.convert("RGB").resize((WIDTH, HEIGHT), Image.Resampling.BILINEAR)))
         triplet = torch.from_numpy(np.stack(images)[None]).to(self.device)
         joints = [0.0] * 6 if goal else obs["proprio"]["joint_pos"]
+        if self.keypoints:
+            maps, visibility, corrections = self.model(triplet)
+            cameras = calibrated_rig(joints, corrections[0].cpu().numpy())
+            probabilities, xyz, axis = reconstruct(decode(maps)[0].cpu().numpy(),
+                                                   visibility[0].sigmoid().cpu().numpy(), cameras, goal=goal)
+            return {name: PoseEstimate(float(p), pos, direction)
+                    for name, p, pos, direction in zip(self.part_ids, probabilities, xyz, axis, strict=True)}
         logits, xyz, axis = self.model(
             triplet, torch.tensor([joints], dtype=torch.float32, device=self.device),
             torch.tensor([goal], device=self.device),

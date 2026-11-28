@@ -129,6 +129,24 @@ It refreshes all three current views at the grasp and insertion approaches. The
 first model does not estimate nut yaw or recover edge-on nuts, and its training
 frames do not contain held parts.
 
+The v2 estimator trains per-camera center and axis keypoint heatmaps with
+projected labels and ignores clutter-only SKUs. The new renders include
+synthetically held and pre-insert fasteners, with unreachable poses excluded.
+It triangulates using the published rig, wrist forward kinematics and RGB-based
+side-camera jitter corrections. Goal triangulation uses the two side views
+because the parked goal wrist pose is not part of the observation.
+
+```sh
+modal run infra/modal_eval.py --mode keypoint-data --tag v13-keypoints-r2 --train-seeds 23000-23255 --shard-size 64
+modal run infra/modal_eval.py --mode keypoint-heldout --tag v13-keypoints-r2 --seeds 9000-9023 --shard-size 24
+modal run infra/modal_eval.py --mode keypoint-train --tag v13-keypoints-r2 --steps 6000 --batch 48
+modal run infra/modal_eval.py --mode camera-eval --tag v13-keypoints-r2 --seeds 9000-9003
+```
+
+The pose report gives reconstruction precision, recall and median/p90 errors
+on detected labels by part kind and view state. Serving receives neither the
+rendered pose labels nor the exact randomized camera extrinsics.
+
 ### SimReady Hardware rendering probe
 
 Download the complete `packages/bolt_iso4017_m30x3p5_l100_stainless_steel/simready_usd/`

@@ -118,9 +118,22 @@ not submission scores.
 | Local v1 BC (seeds 0–3, team-reported) | 132 demos | — | 12.7 | — | — | — | — | — |
 | Interim BC | 311 demos / 71,371 frames | 97.11 s / H100 | 0.16 | 0.19 | 0% (0/32) | 15.0 ms | 2.81 s | 2,702 MiB |
 | Interim Goal-CNN | same | 112.65 s / H100 | 13.03 | 0.17 | 3.13% (1/32) | 25.7 ms | 3.75 s | 2,729 MiB |
+| Matched BC | 1,035 demos / 290,030 frames | 357.74 s / H100 | 24.32 | 0.42 | 6.25% (2/32) | 14.5 ms | 2.80 s | 2,702 MiB |
+| Matched Goal-CNN | same | 521.26 s / H100 | 13.02 | 0.68 | 3.13% (1/32) | 22.3 ms | 2.79 s | 2,701 MiB |
+| Matched Goal-attention | same | 527.04 s / H100 | 14.00 | 0.37 | 3.13% (1/32) | 24.5 ms | 2.83 s | 2,702 MiB |
 
 The leaderboard baseline is a submission reference only: the participant bundle does not
 identify its policy or weights. No learned checkpoint here has demonstrated that it clears 55.
+All 96 matched repetitions scored without policy failures in the pinned v13 image on
+NVIDIA A10. Load is median time to `/readyz`; peak GPU memory includes the renderer.
+All four completions were on `bolt_to_tray`. None of the three policies completed the
+second public task or any mock repetition. BC had the highest public score, while
+Goal-CNN's lead on mock points came entirely from partial credit. Do not submit these
+checkpoints. The evaluation seeds are held out, but this data mixture includes collection
+on the public and mock task definitions. The results therefore do not measure
+generalization to unseen task compositions. Raw results are under
+`v13-transit-dart-r3-full1000/<architecture>/evaluations/run-*/result.json` on the private
+Modal volume.
 
 The interim policies used the same frozen receipt-backed manifest and 3,000 optimizer
 updates at batch 128. Collection used training-only seeds but reused the selected
