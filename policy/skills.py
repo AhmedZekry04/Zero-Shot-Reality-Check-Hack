@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -29,6 +30,10 @@ SAFETY_PLANES = {
     "front": (0, 0.95, -1),
 }
 SAFETY_MARGIN = 0.03
+HEX_NUT_ANGLES = (math.pi / 3, -math.pi / 3, 2 * math.pi / 3, -2 * math.pi / 3, math.pi)
+BOLT_AXIS_ANGLES = (math.pi / 2, -math.pi / 2, math.pi)
+TWO_FINGER_ANGLES = (math.pi,)
+WASHER_ANGLES = HEX_NUT_ANGLES
 TABLE_Z = -0.187
 OPEN_PAD_TIP = 0.114630188
 CLOSING_LOCAL = np.array([0.0, 1.0, 0.0])
@@ -86,6 +91,97 @@ def arm_box_path_margin(start, end):
     return margin
 
 
+@dataclass(frozen=True)
+class Symmetry:
+    point_local: np.ndarray
+    axis_local: np.ndarray
+    angles: tuple[float, ...]
+
+
+def axis_angle(axis, angle):
+    axis = np.asarray(axis, dtype=float)
+    axis = axis / max(np.linalg.norm(axis), 1e-12)
+    x, y, z = axis
+    skew = np.array([[0.0, -z, y], [z, 0.0, -x], [-y, x, 0.0]])
+    return np.eye(3) + math.sin(angle) * skew + (1 - math.cos(angle)) * (skew @ skew)
+
+
+def symmetry_from_world(point, axis, target, rotation, angles):
+    axis = np.asarray(axis, dtype=float).copy()
+    axis /= max(np.linalg.norm(axis), 1e-12)
+    rotation = np.asarray(rotation, dtype=float)
+    return Symmetry(rotation.T @ (np.asarray(point, dtype=float) - target),
+                    rotation.T @ axis, tuple(float(angle) for angle in angles))
+
+
+def held_part_symmetry(shape, point, axis, palm, rotation):
+    axis = np.asarray(axis, dtype=float).copy()
+    axis /= max(np.linalg.norm(axis), 1e-12)
+    if shape == "nut" and abs(axis[2]) >= 0.9:
+        angles = HEX_NUT_ANGLES
+    elif shape == "washer" and abs(axis[2]) >= 0.9:
+        angles = WASHER_ANGLES
+    elif shape == "bolt" and abs(axis[2]) >= math.cos(math.radians(10)):
+        angles = BOLT_AXIS_ANGLES
+    else:
+        return None
+    return symmetry_from_world(point, axis, palm, rotation, angles)
+
+
+def symmetry_poses(target, rotation, symmetry):
+    target = np.asarray(target, dtype=float)
+    rotation = np.asarray(rotation, dtype=float)
+    center = target + rotation @ symmetry.point_local
+    axis = rotation @ symmetry.axis_local
+    for angle in symmetry.angles:
+        turn = axis_angle(axis, angle)
+        yield center + turn @ (target - center), turn @ rotation
+
+
+def waypoint_reached(position, rotation, target, target_rotation, tol, tol_rot=0.05):
+    position_error = np.linalg.norm(np.asarray(position) - np.asarray(target))
+    relative = np.asarray(rotation).T @ np.asarray(target_rotation)
+    angle_error = math.acos(float(np.clip((np.trace(relative) - 1) * 0.5, -1.0, 1.0)))
+    return position_error <= tol and angle_error <= tol_rot
+
+
+class WaypointRetry:
+    def __init__(self, hold_limit=20):
+        self.hold_limit = hold_limit
+        self.used = False
+        self.held_steps = 0
+        self.retreating = False
+
+    def begin_waypoint(self):
+        self.held_steps = 0
+
+    def update(self, held, *, retreat_reached=False):
+        if self.retreating and retreat_reached:
+            self.retreating = False
+            self.held_steps = 0
+            return "reapproach"
+        self.held_steps = self.held_steps + 1 if held else 0
+        if self.held_steps < self.hold_limit:
+            return None
+        self.held_steps = 0
+        if self.used:
+            return "give_up"
+        self.used = self.retreating = True
+        return "retreat"
+
+
+def retreat_waypoints(position, target_z, staging_xy=(0.55, -0.10), distance=0.08):
+    position = np.asarray(position, dtype=float)
+    lift = position.copy()
+    lift[2] = max(target_z, position[2] + 0.10)
+    direction = np.asarray(staging_xy, dtype=float) - position[:2]
+    length = np.linalg.norm(direction)
+    shift = direction * min(1.0, distance / max(length, 1e-12))
+    stage = lift.copy()
+    stage[:2] += shift
+    return lift, stage
+
+
 def flange_jacobian(joints):
     _, rotation, jacobian = palm_kinematics(joints)
     offset = -(rotation @ PALM_POSITION)
@@ -103,7 +199,7 @@ class MotionLimiter:
         def limit(values):
             values = np.clip(values, -0.05, 0.05)
             values = np.clip(joints + values, -JOINT_LIMITS, JOINT_LIMITS) - joints
-            return values * min(1.0, 0.22 * dt / max(np.linalg.norm(jacobian @ values), 1e-12))
+            return values * min(1.0, 0.20 * dt / max(np.linalg.norm(jacobian @ values), 1e-12))
 
         previous = self.previous
         change = limit(delta) - previous
@@ -129,7 +225,7 @@ def branch_ik(joints, target, rotation, kinematics, jacobian, *, iters=8):
 
 
 def safe_branch_ik(joints, target, rotation, kinematics, jacobian, *, path_start=None, iters=8,
-                   margin=SAFETY_MARGIN, step_limit=0.045):
+                   margin=SAFETY_MARGIN, step_limit=0.045, symmetry: Symmetry | None = None):
     if path_start is None:
         return branch_ik(joints, target, rotation, kinematics, jacobian, iters=iters)
     path_start = np.asarray(path_start)
@@ -139,8 +235,8 @@ def safe_branch_ik(joints, target, rotation, kinematics, jacobian, *, path_start
     if primary_margin >= required_margin - 1e-9:
         return primary
     candidates = [(primary, primary_margin)]
-    for k in (1, -1, 2, -2, 3):
-        candidate = branch_ik(joints, target, yaw(k * math.pi / 3) @ rotation, kinematics, jacobian, iters=iters)
+    for candidate_target, candidate_rotation in symmetry_poses(target, rotation, symmetry) if symmetry else ():
+        candidate = branch_ik(joints, candidate_target, candidate_rotation, kinematics, jacobian, iters=iters)
         candidates.append((candidate, arm_box_path_margin(path_start, candidate)))
     safe = [(candidate, path_margin) for candidate, path_margin in candidates
             if path_margin >= required_margin - 1e-9]
@@ -156,6 +252,42 @@ def safe_branch_ik(joints, target, rotation, kinematics, jacobian, *, path_start
         if safe_steps:
             return min(safe_steps, key=lambda item: np.linalg.norm(item[0] - joints))[0]
     return np.asarray(joints).copy()
+
+
+def plan_safe_rotation(joints, anchor, palm, rotation, axis, angle, kinematics, jacobian, *,
+                       staging_xy=(0.55, -0.10), max_shift=0.20, step=0.04, lifts=(0.0, 0.08),
+                       sub_angle=0.20):
+    joints = np.asarray(joints, dtype=float)
+    anchor = np.asarray(anchor, dtype=float)
+    palm = np.asarray(palm, dtype=float)
+    axis = np.asarray(axis, dtype=float).copy()
+    axis /= max(np.linalg.norm(axis), 1e-12)
+    direction = np.asarray(staging_xy, dtype=float) - anchor[:2]
+    direction /= max(np.linalg.norm(direction), 1e-12)
+    count = max(1, math.ceil(abs(angle) / sub_angle))
+    distances = [0.0]
+    distances.extend(np.arange(step, max_shift + step * 0.5, step).tolist())
+    for distance in distances:
+        for lift in lifts:
+            shift = np.r_[distance * direction, lift]
+            current = joints.copy()
+            if np.linalg.norm(shift) > 1e-9:
+                staged = branch_ik(current, palm + shift, rotation, kinematics, jacobian)
+                if arm_box_path_margin(current, staged) < SAFETY_MARGIN:
+                    continue
+                current = staged
+            safe = True
+            for index in range(1, count + 1):
+                turn = axis_angle(axis, angle * index / count)
+                target = anchor + shift + turn @ (palm - anchor)
+                candidate = branch_ik(current, target, turn @ rotation, kinematics, jacobian)
+                if arm_box_path_margin(current, candidate) < SAFETY_MARGIN:
+                    safe = False
+                    break
+                current = candidate
+            if safe:
+                return shift
+    return None
 
 
 def palm_down_rotation(closing_world, reference, closing_local):

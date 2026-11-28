@@ -270,6 +270,103 @@ class EvaluationTest(unittest.TestCase):
             actual = safe_branch_ik(start, np.zeros(3), np.eye(3), Mock(), Mock(), path_start=start)
         np.testing.assert_array_equal(actual, start)
 
+    def test_symmetry_poses_preserve_nut_and_held_bolt_axis(self):
+        import numpy as np
+
+        from policy.skills import (BOLT_AXIS_ANGLES, HEX_NUT_ANGLES, Symmetry, axis_angle,
+                                   symmetry_poses)
+
+        rotation = axis_angle([1.0, -2.0, 0.5], 0.7)
+        target = np.array([0.4, -0.2, 0.6])
+        nut = Symmetry(np.array([0.03, -0.01, 0.02]), np.array([0.0, 0.0, 1.0]), HEX_NUT_ANGLES)
+        candidates = list(symmetry_poses(target, rotation, nut))
+        center = target + rotation @ nut.point_local
+        axis = rotation @ nut.axis_local
+        self.assertEqual(len(candidates), len(HEX_NUT_ANGLES))
+        for candidate_target, candidate_rotation in candidates:
+            np.testing.assert_allclose(candidate_target + candidate_rotation @ nut.point_local, center,
+                                       atol=1e-12)
+            np.testing.assert_allclose(candidate_rotation @ nut.axis_local, axis, atol=1e-12)
+        expected_rotation = axis_angle(axis, HEX_NUT_ANGLES[0]) @ rotation
+        np.testing.assert_allclose(candidates[0][1], expected_rotation, atol=1e-12)
+
+        bolt = Symmetry(np.array([-0.02, 0.04, 0.01]), np.array([0.0, 0.0, 1.0]), BOLT_AXIS_ANGLES)
+        bolt_candidates = list(symmetry_poses(target, rotation, bolt))
+        bolt_center = target + rotation @ bolt.point_local
+        bolt_axis = rotation @ bolt.axis_local
+        self.assertEqual(len(bolt_candidates), len(BOLT_AXIS_ANGLES))
+        for candidate_target, candidate_rotation in bolt_candidates:
+            np.testing.assert_allclose(candidate_target + candidate_rotation @ bolt.point_local, bolt_center,
+                                       atol=1e-12)
+            np.testing.assert_allclose(candidate_rotation @ bolt.axis_local, bolt_axis, atol=1e-12)
+
+    def test_lying_bolt_pick_symmetry_has_one_pose_and_preserves_approach(self):
+        import numpy as np
+
+        from policy.skills import Symmetry, symmetry_poses
+
+        target = np.array([0.5, -0.15, 0.2])
+        rotation = np.eye(3)
+        lying_bolt = Symmetry(np.zeros(3), np.array([0.0, 0.0, 1.0]), (np.pi,))
+        candidates = list(symmetry_poses(target, rotation, lying_bolt))
+        self.assertEqual(len(candidates), 1)
+        np.testing.assert_allclose(candidates[0][0], target, atol=1e-12)
+        np.testing.assert_allclose(candidates[0][1][:, 2], rotation[:, 2], atol=1e-12)
+
+    def test_safe_branch_ik_without_symmetry_tries_no_alternatives(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+        from rc_engine.embodiment import HOME_Q
+
+        from policy.skills import safe_branch_ik
+
+        start = np.array(HOME_Q)
+        unsafe = np.array([-3.1951, -2.3251, -1.518, -0.9785, 1.5708, 1.9058])
+        with patch("policy.skills.branch_ik", return_value=unsafe) as solve:
+            result = safe_branch_ik(start, np.zeros(3), np.eye(3), Mock(), Mock(),
+                                    path_start=start, symmetry=None)
+        self.assertEqual(solve.call_count, 1)
+        np.testing.assert_array_equal(result, start)
+
+    def test_waypoint_retry_resets_counter_and_uses_one_goal_retry(self):
+        from policy.skills import WaypointRetry
+
+        retry = WaypointRetry(hold_limit=2)
+        self.assertIsNone(retry.update(True))
+        retry.begin_waypoint()
+        self.assertIsNone(retry.update(True))
+        self.assertEqual(retry.update(True), "retreat")
+        self.assertEqual(retry.update(False, retreat_reached=True), "reapproach")
+        retry.begin_waypoint()
+        self.assertIsNone(retry.update(True))
+        self.assertEqual(retry.update(True), "give_up")
+
+    def test_plan_safe_rotation_selects_zero_and_safe_nonzero_shift(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.skills import SAFETY_MARGIN, plan_safe_rotation
+
+        joints = np.zeros(6)
+        anchor = np.array([0.45, -0.1, 0.4])
+        palm = np.array([0.5, -0.1, 0.4])
+        rotation = np.eye(3)
+        with patch("policy.skills.branch_ik", side_effect=lambda q, *_args, **_kwargs: q.copy()), \
+             patch("policy.skills.arm_box_path_margin", return_value=SAFETY_MARGIN + 0.01):
+            shift = plan_safe_rotation(joints, anchor, palm, rotation, [0, 0, 1], 0.1,
+                                       Mock(), Mock(), lifts=(0.0,))
+        np.testing.assert_allclose(shift, np.zeros(3), atol=1e-12)
+
+        margins = iter([SAFETY_MARGIN - 0.01, SAFETY_MARGIN + 0.01, SAFETY_MARGIN + 0.01])
+        with patch("policy.skills.branch_ik", side_effect=lambda q, *_args, **_kwargs: q.copy()), \
+             patch("policy.skills.arm_box_path_margin", side_effect=lambda *_args: next(margins)):
+            shift = plan_safe_rotation(joints, anchor, palm, rotation, [0, 0, 1], 0.1,
+                                       Mock(), Mock(), lifts=(0.0,), max_shift=0.04, step=0.04)
+        self.assertIsNotNone(shift)
+        self.assertGreater(np.linalg.norm(shift), 0.0)
+
     def test_motion_limiter_caps_speed_and_slew_without_consuming_clean_label(self):
         import numpy as np
         from rc_engine.embodiment import HOME_Q
@@ -286,7 +383,7 @@ class EvaluationTest(unittest.TestCase):
             np.testing.assert_array_equal(limiter.previous, previous)
             actual = limiter.step(joints, delta)
             np.testing.assert_array_equal(actual, label)
-            self.assertLessEqual(np.linalg.norm(jac @ actual), 0.22 * 0.05 + 1e-10)
+            self.assertLessEqual(np.linalg.norm(jac @ actual), 0.20 * 0.05 + 1e-10)
             self.assertLessEqual(np.linalg.norm(jac @ (actual - previous)), 2.0 * 0.05**2 + 1e-10)
             previous = actual
 

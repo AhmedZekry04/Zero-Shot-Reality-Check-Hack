@@ -5,10 +5,10 @@ palm site, and records exactly what the judged policy sees (three JPEG'd camera 
 proprio, the instruction, and the expert's clean joint-delta labels. With --noise, executed actions are
 perturbed (DART-style) while labels stay clean, so the learned policy sees recovery behaviour.
 
-Run inside the engine image (rc-engine:dev), which has rc_engine at /app:
+Run inside the zip-pack engine image (rc-engine:a4979fc), which has rc_engine at /app:
 
-    docker run --rm --gpus all -e MUJOCO_GL=egl -e PYTHONPATH=/app:/submission -v $REPO:/submission:ro -v $WORK:/work \
-      --entrypoint python rc-engine:dev -m tools.expert --task bolt_to_tray --seeds 100-399 --out /work/x.npz
+    docker run --rm -e MUJOCO_GL=osmesa -e PYTHONPATH=/app:/submission -v $REPO:/submission:ro -v $WORK:/work \
+      --entrypoint python rc-engine:a4979fc -m tools.expert --task bolt_to_tray --seeds 100-399 --out /work/x.npz
 
 Not part of the policy: judging never imports this file.
 """
@@ -27,7 +27,10 @@ from PIL import Image
 from rc_engine.schema import JointDelta
 from rc_engine.tasks import builtin_catalog
 
-from policy.skills import MotionLimiter, palm_down_rotation, safe_branch_ik, square_rgb, waypoint_action
+from policy.skills import (HEX_NUT_ANGLES, TWO_FINGER_ANGLES, WASHER_ANGLES, MotionLimiter, Symmetry,
+                           WaypointRetry, axis_angle, held_part_symmetry,
+                           palm_down_rotation, plan_safe_rotation, retreat_waypoints, safe_branch_ik,
+                           square_rgb, symmetry_from_world, waypoint_action, waypoint_reached)
 
 IMG_W, IMG_H = 96, 54
 CAMS = ("wrist", "left", "right")
@@ -48,12 +51,6 @@ def rz(a: float) -> np.ndarray:
 
 def wrap(a: float, period: float) -> float:
     return (a + period / 2) % period - period / 2
-
-
-def rotate(axis, angle):
-    x, y, z = axis
-    cross = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
-    return np.eye(3) + math.sin(angle) * cross + (1 - math.cos(angle)) * (cross @ cross)
 
 
 class Expert:
@@ -84,18 +81,41 @@ class Expert:
         return self.ikd.site_xpos[self.tip].copy(), self.ikd.site_xmat[self.tip].reshape(3, 3).copy()
 
     def ik(self, q, p_des, r_des, iters=8):
-        def jacobian():
-            mujoco.mj_jacSite(self.m, self.ikd, self.jacp, self.jacr, self.tip)
-            return np.vstack([self.jacp[:, :6], self.jacr[:, :6]])
-
         raw = getattr(self, "raw", None)
         path_start = None if raw is None else raw.joint_pos
-        return safe_branch_ik(q, p_des, r_des, self.fk, jacobian, path_start=path_start, iters=iters,
-                              step_limit=0.9 * MAXD)
+        symmetry = getattr(self, "_active_symmetry", None)
+        world_symmetry = getattr(self, "_active_symmetry_world", None)
+        if world_symmetry is not None:
+            point, axis, angles = world_symmetry
+            symmetry = symmetry_from_world(point, axis, p_des, r_des, angles)
+        result = safe_branch_ik(q, p_des, r_des, self.fk, self.jacobian, path_start=path_start, iters=iters,
+                                step_limit=0.9 * MAXD, symmetry=symmetry)
+        self._ik_held = False
+        if np.allclose(result, q) and hasattr(self, "env"):
+            position, rotation = self.palm()
+            self._ik_held = not waypoint_reached(position, rotation, p_des, r_des, 0.01)
+        return result
+
+    def jacobian(self):
+        mujoco.mj_jacSite(self.m, self.ikd, self.jacp, self.jacr, self.tip)
+        return np.vstack([self.jacp[:, :6], self.jacr[:, :6]])
 
     def palm(self):
         d = self.env.data
         return d.site_xpos[self.tip].copy(), d.site_xmat[self.tip].reshape(3, 3).copy()
+
+    def part_center_axis(self, name):
+        if self.env.task.part(name).part.shape == "bolt":
+            bolt = self.env.bolt_points(name)
+            return 0.5 * (bolt["under_head"] + bolt["tip"]), bolt["axis"]
+        position, rotation = self.env.part_pose(name)
+        return position, rotation[:, 2]
+
+    def held_part_symmetry(self, name):
+        point, axis = self.part_center_axis(name)
+        palm, rotation = self.palm()
+        shape = self.env.task.part(name).part.shape
+        return held_part_symmetry(shape, point, axis, palm, rotation)
 
     def pad_tip_offset(self) -> float:
         m, d = self.m, self.env.data
@@ -135,7 +155,7 @@ class Expert:
 
     def step(self, dq, grip, noisy):
         raw = self.raw
-        nominal = dq if self.motion is None else self.motion.step(self.q_tgt, dq, commit=False)
+        nominal = dq if self.motion is None else self.motion.step(raw.joint_pos, dq, commit=False)
         if self.record:
             images = raw.images
             if self.render_width:
@@ -150,7 +170,7 @@ class Expert:
         if noisy and self.noise > 0:
             exe = np.clip(dq + self.rng.normal(0.0, self.noise, 6) * MAXD, -MAXD, MAXD)
         if self.motion is not None:
-            exe = self.motion.step(self.q_tgt, exe)
+            exe = self.motion.step(raw.joint_pos, exe)
         self.advance(exe, grip)
 
     def advance(self, dq, grip):
@@ -162,32 +182,77 @@ class Expert:
         if res.done or self.success or self.steps >= self.max_steps:
             raise EpisodeDone
 
-    def go(self, xy, z, r_des, grip, hold=0, vmax=0.30, tol=0.010, max_steps=180, label="", *, transit=False):
+    def go(self, xy, z, r_des, grip, hold=0, vmax=0.30, tol=0.010, max_steps=180, label="", *,
+           transit=False, symmetry=None, world_symmetry=None, retry=True):
         """Move the palm site to (xy, z) with orientation r_des; or hold still for `hold` steps."""
+        if getattr(self, "_episode_giveup", False):
+            return False
+        previous_symmetry = getattr(self, "_active_symmetry", None)
+        previous_world_symmetry = getattr(self, "_active_symmetry_world", None)
+        self._active_symmetry = symmetry
+        self._active_symmetry_world = world_symmetry
+        try:
+            return self._go_waypoint(xy, z, r_des, grip, hold, vmax, tol, max_steps, label, transit, retry)
+        finally:
+            self._active_symmetry = previous_symmetry
+            self._active_symmetry_world = previous_world_symmetry
+
+    def _go_waypoint(self, xy, z, r_des, grip, hold, vmax, tol, max_steps, label, transit, retry_enabled):
         wp = np.array([xy[0], xy[1], z])
+        original_wp = wp.copy()
         still, done, n = 0, 0, 0
         last = self.palm()[0]
+        retry = getattr(self, "_waypoint_retry", None) if retry_enabled and hold == 0 else None
+        if retry is not None:
+            retry.begin_waypoint()
         while True:
             dq, self.setp, at_setp = waypoint_action(
                 self.ik, self.q_tgt, self.setp, wp, r_des, vmax, 0.9 * MAXD)
             self.step(dq, grip, noisy=transit and hold == 0)
             n += 1
-            pos = self.palm()[0]
+            pos, rotation = self.palm()
+            if retry is not None:
+                decision = retry.update(getattr(self, "_ik_held", False))
+                if decision == "retreat":
+                    lift, stage = retreat_waypoints(pos, wp[2])
+                    retreat_rotation = rotation.copy()
+                    if not self.go(lift[:2], lift[2], retreat_rotation, grip, max_steps=60,
+                                   label="retry lift", transit=True, retry=False):
+                        self._episode_giveup = True
+                        return False
+                    if not self.go(stage[:2], stage[2], retreat_rotation, grip, max_steps=60,
+                                   label="retry stage", transit=True, retry=False):
+                        self._episode_giveup = True
+                        return False
+                    decision = retry.update(False, retreat_reached=True)
+                if decision == "reapproach":
+                    wp = original_wp
+                    still, done, n = 0, 0, 0
+                    last = self.palm()[0]
+                    continue
+                if decision == "give_up":
+                    self._episode_giveup = True
+                    return False
             still = still + 1 if np.linalg.norm(pos - last) < 0.0004 else 0
             last = pos
             if hold:
                 done += 1
                 if done >= hold:
                     break
-            elif at_setp and (np.linalg.norm(pos - wp) < tol or still >= 8):
+            elif at_setp and waypoint_reached(pos, rotation, wp, r_des, tol):
                 done += 1
                 if done >= 3:
                     break
+            elif still >= 8 and not (retry is not None and getattr(self, "_ik_held", False)):
+                break
             if n >= max_steps:
                 break
         if self.debug:
-            print(f"    {label:14s} step {self.steps:4d} palm_err {np.linalg.norm(self.palm()[0] - wp):.3f} "
+            position_error = np.linalg.norm(self.palm()[0] - wp)
+            print(f"    {label:14s} step {self.steps:4d} palm_err {position_error:.3f} "
                   f"grip {self.raw.gripper:.2f}", flush=True)
+        final_pos, final_rotation = self.palm()
+        return waypoint_reached(final_pos, final_rotation, wp, r_des, tol)
 
     # ------------------------------------------------------------------ skills
     def pick(self, name, *, flatten_nut=True, near_head=False):
@@ -197,6 +262,8 @@ class Expert:
         pos, rot = env.part_pose(name)
         r_now = self.palm()[1]
         pad = self.pad_tip
+        symmetry = None
+        world_symmetry = None
         if part.shape == "bolt":
             bp = env.bolt_points(name)
             u = bp["tip"] - bp["head"]
@@ -207,6 +274,7 @@ class Expert:
                 r_g = self.r_closing(np.cross(UP, u), r_now)
                 z = TABLE_Z + pad + (0.012 if part.diameter <= 0.016 else 0.004)
                 kind = "lying"
+                symmetry = Symmetry(np.zeros(3), np.array([0.0, 0.0, 1.0]), TWO_FINGER_ANGLES)
             elif u[2] > 0:
                 g = bp["under_head"] + (0.2 if near_head else 0.45) * (bp["tip"] - bp["under_head"])
                 horiz = u.copy()
@@ -223,6 +291,7 @@ class Expert:
             g, kind = pos, "flat"
             r_g = r_now
             z = TABLE_Z + pad + 0.001
+            world_symmetry = (pos, rot[:, 2], WASHER_ANGLES)
         else:  # nut
             if abs(rot[2, 2]) < 0.9:
                 return flatten_nut and self.flatten_nut(name, pos, rot) and self.pick(name, flatten_nut=False)
@@ -235,10 +304,24 @@ class Expert:
             r_g = self.r_closing(closing, r_now)
             top = pos[2] + 0.5 * part.thickness
             z = top - 0.010 + pad
-        self.go(g[:2], z + 0.10, r_g, 1.0, label=f"hover {kind}", transit=True)
-        self.go(g[:2], z, r_g, 1.0, vmax=0.15, label="descend")
-        self.go(g[:2], z, r_g, 0.0, hold=15, label="close")
-        self.go(g[:2], max(z, TABLE_Z) + 0.17, r_g, 0.0, label="lift", transit=True)
+            world_symmetry = (pos, rot[:, 2], HEX_NUT_ANGLES)
+        if not self.go(g[:2], z + 0.10, r_g, 1.0, label=f"hover {kind}", transit=True,
+                       symmetry=symmetry, world_symmetry=world_symmetry):
+            palm, rotation = self.palm()
+            self.go(palm[:2], max(palm[2] + 0.10, z + 0.10), rotation, 1.0, max_steps=60,
+                    label="abort pick hover", transit=True, retry=False)
+            return False
+        if not self.go(g[:2], z, r_g, 1.0, vmax=0.15, label="descend",
+                       symmetry=symmetry, world_symmetry=world_symmetry):
+            palm, rotation = self.palm()
+            self.go(palm[:2], max(palm[2] + 0.10, z + 0.10), rotation, 1.0, max_steps=60,
+                    label="abort pick descend", transit=True, retry=False)
+            return False
+        self.go(g[:2], z, r_g, 0.0, hold=15, label="close",
+                symmetry=symmetry, world_symmetry=world_symmetry)
+        self.held_symmetry = self.held_part_symmetry(name) if part.shape in ("nut", "washer") else None
+        self.go(g[:2], max(z, TABLE_Z) + 0.17, r_g, 0.0, label="lift", transit=True,
+                symmetry=self.held_symmetry)
         return env.part_pose(name)[0][2] > pos[2] + 0.035
 
     def flatten_nut(self, name, pos, rot):
@@ -259,10 +342,12 @@ class Expert:
         normal = lifted_rot[:, 2]
         if normal[2] < 0:
             normal = -normal
-        self.rotate_grasp(anchor, normal, UP, "turn nut flat")
+        self.rotate_grasp(anchor, normal, UP, "turn nut flat", part_name=name)
+        self.held_symmetry = self.held_part_symmetry(name)
         self.move_part(name, np.array([*anchor[:2], 0.065]), speed=0.16)
         palm, r = self.palm()
-        self.go(palm[:2], palm[2], r, 1.0, hold=25, label="release flat nut")
+        self.go(palm[:2], palm[2], r, 1.0, hold=25, label="release flat nut", symmetry=self.held_symmetry)
+        self.held_symmetry = None
         self.go(palm[:2], palm[2] + 0.12, r, 1.0, label="retreat")
         self.go(lift[:2], lift[2], lift_rot, 1.0, label="reorient above nut", transit=True)
         return abs(self.env.part_pose(name)[1][2, 2]) >= 0.9
@@ -286,6 +371,7 @@ class Expert:
 
     def place_tray(self, name, goal):
         env = self.env
+        self.held_symmetry = self.held_part_symmetry(name)
         seat_pos, seat_quat = env.seated_pose(goal)
         r_seat = np.zeros(9)
         mujoco.mju_quat2Mat(r_seat, seat_quat)
@@ -299,13 +385,17 @@ class Expert:
             r_c = r_now
         high = TABLE_Z + 0.32
         offset = palm_now[2] - pos_now[2]
-        self.go(seat_pos[:2], high, r_c, 0.0, label="carry", transit=True)
-        self.go(seat_pos[:2], seat_pos[2] + offset + 0.03, r_c, 0.0, vmax=0.2, label="lower")
-        self.go(seat_pos[:2], self.palm()[0][2], r_c, 1.0, hold=12, label="release")
+        self.go(seat_pos[:2], high, r_c, 0.0, label="carry", transit=True, symmetry=self.held_symmetry)
+        self.go(seat_pos[:2], seat_pos[2] + offset + 0.03, r_c, 0.0, vmax=0.2, label="lower",
+                symmetry=self.held_symmetry)
+        self.go(seat_pos[:2], self.palm()[0][2], r_c, 1.0, hold=12, label="release",
+                symmetry=self.held_symmetry)
+        self.held_symmetry = None
         self.go(seat_pos[:2], high, r_c, 1.0, label="retreat")
 
     def place_hex(self, name, goal):
         env = self.env
+        self.held_symmetry = self.held_part_symmetry(name)
         seat_pos, seat_quat = env.seated_pose(goal)
         r_seat = np.zeros(9)
         mujoco.mju_quat2Mat(r_seat, seat_quat)
@@ -317,18 +407,22 @@ class Expert:
         r_c = rz(dyaw) @ r_now
         offset = palm_now[2] - pos_now[2]
         high = TABLE_Z + 0.32
-        self.go(seat_pos[:2], high, r_c, 0.0, label="carry", transit=True)
-        self.go(seat_pos[:2], seat_pos[2] + offset + 0.04, r_c, 0.0, vmax=0.2, label="above pocket")
-        self.go(seat_pos[:2], seat_pos[2] + offset + 0.004, r_c, 0.0, vmax=0.05, tol=0.004, label="lower")
-        self.go(seat_pos[:2], self.palm()[0][2], r_c, 1.0, hold=12, label="release")
+        self.go(seat_pos[:2], high, r_c, 0.0, label="carry", transit=True, symmetry=self.held_symmetry)
+        self.go(seat_pos[:2], seat_pos[2] + offset + 0.04, r_c, 0.0, vmax=0.2, label="above pocket",
+                symmetry=self.held_symmetry)
+        self.go(seat_pos[:2], seat_pos[2] + offset + 0.004, r_c, 0.0, vmax=0.05, tol=0.004, label="lower",
+                symmetry=self.held_symmetry)
+        self.go(seat_pos[:2], self.palm()[0][2], r_c, 1.0, hold=12, label="release",
+                symmetry=self.held_symmetry)
+        self.held_symmetry = None
         self.go(seat_pos[:2], high, r_c, 1.0, label="retreat")
 
     def align_bolt(self, name, direction):
         bolt = self.env.bolt_points(name)
         anchor = 0.5 * (bolt["under_head"] + bolt["tip"])
-        self.rotate_grasp(anchor, -bolt["axis"], direction, "tilt bolt")
+        self.rotate_grasp(anchor, -bolt["axis"], direction, "tilt bolt", part_name=name)
 
-    def rotate_grasp(self, anchor, u, direction, label):
+    def rotate_grasp(self, anchor, u, direction, label, *, part_name=None):
         palm, r = self.palm()
         axis = np.cross(u, direction)
         length = np.linalg.norm(axis)
@@ -337,19 +431,27 @@ class Expert:
         axis = axis / length if length >= 1e-5 else r @ self.c_loc
         angle = math.atan2(length, u @ direction)
         count = max(1, math.ceil(angle / 0.20))
+        shift = plan_safe_rotation(self.raw.joint_pos, anchor, palm, r, axis, angle,
+                                   self.fk, self.jacobian)
+        if shift is not None and np.linalg.norm(shift) > 1e-9:
+            self.move_part(part_name, self.env.part_pose(part_name)[0] + shift, speed=0.12, transit=True)
+            palm, r = self.palm()
+            anchor = anchor + shift
         for i in range(1, count + 1):
-            delta = rotate(axis, angle * i / count)
+            delta = axis_angle(axis, angle * i / count)
             p = anchor + delta @ (palm - anchor)
             self.go(p[:2], p[2], delta @ r, 0.0, tol=0.005, max_steps=32, label=label)
 
     def move_part(self, name, pos, *, speed=0.1, hold=0, transit=False):
         palm, r = self.palm()
         p = palm + pos - self.env.part_pose(name)[0]
-        self.go(p[:2], p[2], r, 0.0, vmax=speed, tol=0.0015, hold=hold, label="position part", transit=transit)
+        self.go(p[:2], p[2], r, 0.0, vmax=speed, tol=0.0015, hold=hold, label="position part",
+                transit=transit, symmetry=self.held_symmetry)
 
     def release(self):
         palm, r = self.palm()
-        self.go(palm[:2], palm[2], r, 1.0, hold=15, label="release")
+        self.go(palm[:2], palm[2], r, 1.0, hold=15, label="release", symmetry=self.held_symmetry)
+        self.held_symmetry = None
         back = palm - 0.045 * r[:, 2]
         self.go(back[:2], back[2], r, 1.0, vmax=0.12, label="back off")
         self.go(back[:2], back[2] + 0.12, r, 1.0, label="retreat")
@@ -377,7 +479,8 @@ class Expert:
         for i in range(1, count + 1):
             turn = rz(angle * i / count)
             p = anchor + turn @ (palm - anchor)
-            self.go(p[:2], p[2], turn @ r, 0.0, vmax=0.20, tol=0.006, max_steps=25, label="turn grasp")
+            self.go(p[:2], p[2], turn @ r, 0.0, vmax=0.20, tol=0.006, max_steps=25, label="turn grasp",
+                    symmetry=self.held_symmetry)
 
     def approach_washer_bore(self, name, target, above):
         anchor = self.env.part_pose(name)[0]
@@ -402,10 +505,11 @@ class Expert:
         _, waypoints = min(ranked, key=lambda candidate: candidate[0])
         for p, orient in waypoints:
             self.go(p[:2], p[2], orient, 0.0, vmax=0.20, tol=0.003, max_steps=24, label="approach bore",
-                    transit=True)
+                    transit=True, symmetry=self.held_symmetry)
 
     def place_washer(self, name, goal):
         env = self.env
+        self.held_symmetry = self.held_part_symmetry(name)
         target, _ = env.seated_pose(goal)
         above = target.copy()
         above[2] = env.bolt_points(goal.on)["tip"][2] + 0.025 if goal.on else target[2] + 0.06
@@ -423,6 +527,7 @@ class Expert:
         standing = goal.pose == "standing"
         self.align_bolt(name, UP if standing else DOWN)
         self.align_bolt(name, UP if standing else DOWN)
+        self.held_symmetry = self.held_part_symmetry(name)
         slot, slots = env._tray_slots().get(name, (0, 1))
         target, _ = env.seated_pose(goal, slot, slots)
         above = target + (0.08 if standing else env.task.part(name).part.length + 0.025) * UP
@@ -469,6 +574,8 @@ class Expert:
         self.pad_tip = self.pad_tip_offset()
         self.c_loc = self.closing_axis_local()
         self.instruction = env.spec.instruction or ""
+        self.held_symmetry = None
+        self._episode_giveup = False
         goals = env.task.goals
         if not env.task.ordered and not any(goal.on for goal in goals):
             goals = sorted(goals, key=lambda g: g.seat in env.seats and env.seats[g.seat].kind == "hole_vertical")
@@ -481,13 +588,22 @@ class Expert:
                 for _ in range(2):
                     if env._goal_ok(goal):
                         break
+                    self._waypoint_retry = WaypointRetry()
+                    self.held_symmetry = None
                     if not self.pick(name, near_head=near_head):
+                        if self._episode_giveup:
+                            break
                         continue
                     self.place(name, goal, kind)
+                    if self._episode_giveup:
+                        break
+                if self._episode_giveup:
+                    break
                 if env.task.ordered and not env._goal_ok(goal):
                     break
-            p, r = self.palm()
-            self.go(p[:2], p[2], r, 1.0, hold=40, max_steps=40)
+            if not self._episode_giveup:
+                p, r = self.palm()
+                self.go(p[:2], p[2], r, 1.0, hold=40, max_steps=40, retry=False)
         except EpisodeDone:
             pass
         return "success" if self.success else "fail"
