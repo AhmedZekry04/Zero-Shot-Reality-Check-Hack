@@ -489,6 +489,31 @@ The pinned generator, reference, and pack are available, but the historical coll
 
 Prefer copying the original weights for an enforced rescore, or copying the exact LeRobot export for the pinned 3,500-update, seed-2026 fit under the new `a4979fc-synthetic-baseline-repro-r1` tag. If neither team artifact can be copied, the next independent check is an enforced 9000–9003 comparison of the already-staged 200-demo final checkpoint with its unchanged feedback adapter. Its historical 0.053188 estimate came from `measure` receipts and is not an enforced score. Candidate-v1 remains unchanged.
 
+### Enforced 200-demo comparison and approximate baseline reproduction
+
+Both runs used the personal `oparaugunna` workspace. The 200-demo final checkpoint was not retrained or modified. Its [enforced comparison](https://modal.com/apps/oparaugunna/main/ap-7i8UY2tr03WliRQ4guJFol) used the production feedback adapter with prefix 8; all eight task receipts verified `safety_stop: enforce`. It took about **7m11s** elapsed, with **2,339.8 scored worker-seconds** (about **$0.92** at the previous evaluation rate, excluding self-test and startup). Mean/p95 `/act` time was **266.1/306.0 ms**, and the longest cumulative call time was **45.843 s**. The one stop was TCP force on `bolt_and_nut_to_fixture`, seed 9003 (step 851, 152.1 N). Two individual targets were picked up, but no repetition completed or placed a target.
+
+For `a4979fc-synthetic-baseline-repro-r1`, collection attempted exactly the 43 receipt task/seed pairs using the `5ded73f` expert, the `46885d9` reference, and the pinned v13 pack. It retained the original shard ranges and recorder options, with `RC_SAFETY_STOP=enforce` and success-only recording. All **39 retained episodes** matched their historical frame counts; the other **4/43** differed because TCP-force stops dropped the entire trajectories (below). The result was **17,108 frames**, compared with 19,358 originally. The 25 collection shards totaled 6,999.8 CPU worker-seconds. Matching frame counts is not a byte-for-byte comparison: this is an approximate reproduction, not the original data or checkpoint.
+
+| Dropped task | Seed | Historical frames | Stop step |
+|---|---:|---:|---:|
+| `train_insert_decoy_1` | 25002 | 578 | 500 |
+| `train_stand_0` | 25000 | 566 | 261 |
+| `train_stand_1` | 25000 | 596 | 49 |
+| `train_stand_2` | 25000 | 510 | 50 |
+
+The pinned LeRobot converter and trainer used all remaining episodes, the original base model, seed 2026, batch 8, LR 1e-4, four loader workers, BF16 and 3,500 updates with a 16-action horizon. [Training](https://modal.com/apps/oparaugunna/main/ap-14bSOM2RB4pVu87PULsJiF) on A100 80 GB took **450.9 s**, about **$0.44** in estimated fit compute. The new tag did not overwrite any previous run.
+
+| Enforced 9000–9003 comparison (32 reps each) | Public | Mock | Estimated weighted proxy | TCP-force stops | Completions |
+|---|---:|---:|---:|---:|---:|
+| Candidate-v1 | 0.005736 | 0.000000 | 0.001434 | 21 | 0 |
+| A: 200-demo final, unchanged | 0.055574 | 0.014784 | 0.024982 | 1 | 0 |
+| B: Approximate 43-pair reproduction | 0.075857 | 0.207562 | **0.174636** | 8 | 0 |
+
+The [reproduction comparison](https://modal.com/apps/oparaugunna/main/ap-q1mKqLJrGlN7rm7hLaJr6O) confirmed enforcement on all eight tasks. It took **8m40s**, with **2,300.9 scored worker-seconds** (about **$0.91** at the prior evaluation rate). Mean/p95 `/act` time was **284.5/434.0 ms**, and the longest cumulative call time was **65.192 s**. Three individual targets were picked up, none were placed. Four of the eight stops were on mock washer over hole, which earned no points. The weighted proxy selects B for packaging; A is the lower-stop fallback, and neither has demonstrated reliable task completion. B is not an enforced rescore of the original historical 0.181867 checkpoint.
+
+[Candidate-v2](https://modal.com/apps/oparaugunna/main/ap-X7ZrXmLUDkkyZWEMQ9694u) is private at `smolvla-ur12e-models-1795877809:/candidate-v2`. The package includes the benchmarked policy revision, weights mountable at `/weights`, checksums, the official receipt, and `selftest.log` (`10 passed · 0 skipped · 0 notes`, `ALL PASS`). Candidate-v1 was preserved. Nothing was published, submitted, or merged. The two scored runs plus the reproduction fit account for about **$2.28** in estimated compute, excluding collection, conversion, startup, and packaging; the parallel milestone took about **36 minutes** through packaging.
+
 ### Checkpoint inventory
 
 The private Modal volume `smolvla-ur12e-models-1795877809` contains `/a4979fc-real-baseline-r1/weights` and `/a4979fc-synthetic-baseline-r1/weights`; each checkpoint directory also has a sibling `training.json`. The evaluation container mounts the volume read-only. The safety adapter is policy code, not a new checkpoint. Neither snapshot was published.
