@@ -280,6 +280,32 @@ class EvaluationTest(unittest.TestCase):
         self.assertLess(solved[2], 0.)
         self.assertGreater(solved[2], q[2])
 
+    def test_safe_expert_ik_uses_requested_candidate_budget(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.skills import branch_ik
+        from tools.expert import Expert
+
+        expert = Expert.__new__(Expert)
+        expert.motion = Mock()
+        q = np.array([0., 0., -0.1, 0., 0., 0.])
+        target = np.array([3., 0., -0.1])
+        expert.fk = Mock(side_effect=lambda joints: (joints[:3], np.eye(3)))
+        expert.jacp, expert.jacr = np.zeros((3, 6)), np.zeros((3, 6))
+
+        def jac_site(_model, _data, jacp, jacr, _tip):
+            jacp[:] = np.eye(6)[:3]
+            jacr[:] = np.eye(6)[3:]
+
+        expert.m, expert.ikd, expert.tip = Mock(), Mock(), 0
+        with patch("tools.expert.mujoco.mj_jacSite", side_effect=jac_site):
+            actual = expert.ik(q, target, np.eye(3), iters=35)
+        self.assertEqual(expert.fk.call_count, 35)
+        short = branch_ik(q, target, np.eye(3), lambda joints: (joints[:3], np.eye(3)), lambda: np.eye(6))
+        self.assertGreater(actual[0], short[0])
+
     def test_calibrated_keypoints_reconstruct_near_contact_labels(self):
         import subprocess
         import sys

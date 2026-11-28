@@ -89,7 +89,7 @@ class Expert:
                 mujoco.mj_jacSite(self.m, self.ikd, self.jacp, self.jacr, self.tip)
                 return np.vstack([self.jacp[:, :6], self.jacr[:, :6]])
 
-            return branch_ik(q, p_des, r_des, self.fk, jacobian)
+            return branch_ik(q, p_des, r_des, self.fk, jacobian, iters=iters)
         q = q.copy()
         for _ in range(iters):
             p, r = self.fk(q)

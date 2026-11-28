@@ -70,9 +70,9 @@ class MotionLimiter:
         return limited.copy()
 
 
-def branch_ik(joints, target, rotation, kinematics, jacobian):
+def branch_ik(joints, target, rotation, kinematics, jacobian, *, iters=8):
     q = joints.copy()
-    for _ in range(8):
+    for _ in range(iters):
         p, r = kinematics(q)
         error = np.r_[target - p, 0.3 * np.cross(r.T, rotation.T).sum(axis=0)]
         jac = jacobian()
