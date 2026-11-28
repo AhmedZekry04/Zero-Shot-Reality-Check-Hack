@@ -1,0 +1,303 @@
+"""Modal entry points for the SmolVLA baseline."""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import modal
+
+ROOT = Path(__file__).resolve().parents[1]
+BUNDLE = Path(os.environ.get("RC_BUNDLE", ROOT.parent / "reality-check-contestants"))
+REFERENCE = Path(os.environ.get("RC_REFERENCE", ROOT.parent / "Zero-Shot-SmolVLA-reference"))
+REFERENCE_REVISION = "46885d9"
+BASE_ID = "lerobot/smolvla_base"
+BASE_REV = "5e8d12a6e2975b0e5e5fce7c8caf47c371d257b6"
+VLM_ID = "HuggingFaceTB/SmolVLM2-500M-Video-Instruct"
+VLM_REV = "4cde9d208e19519c36917aa170fffc7e381aa0ad"
+ARTIFACTS = Path("/smolvla-data")
+SOURCE = Path("/source")
+image = None
+if modal.is_local():
+    revision = subprocess.check_output(
+        ["git", "-C", str(REFERENCE), "rev-parse", "--short=7", "HEAD"], text=True
+    ).strip()
+    if revision != REFERENCE_REVISION:
+        raise ValueError(f"RC_REFERENCE must be pinned to {REFERENCE_REVISION}, got {revision}")
+    refs = ("infra/training_pack.py", "infra/eval.py", "infra/suite.py", "infra/modal_eval.py",
+            "infra/mock_tasks/suite.json", "tools/expert.py", "policy/skills.py")
+    for path in refs:
+        if (REFERENCE / path).read_bytes() != subprocess.check_output(
+            ["git", "-C", str(REFERENCE), "show", f"{REFERENCE_REVISION}:{path}"]
+        ):
+            raise ValueError(f"modified pinned harness file: {path}")
+    release = json.loads((BUNDLE / "runtime/release.json").read_text())["image"]
+    pinned_image = f"{release['repository']}@{release['platform_digests']['linux/amd64']}"
+    image = (
+        modal.Image.from_registry(pinned_image)
+        .dockerfile_commands("ENTRYPOINT []")
+        .env({"NVIDIA_DRIVER_CAPABILITIES": "all", "OPENBLAS_NUM_THREADS": "1",
+              "OMP_NUM_THREADS": "2", "PYTHONPATH": "/source:/reference:/bundle",
+              "HF_HOME": "/scratch/hf", "HF_HUB_OFFLINE": "0", "HF_HUB_DISABLE_TELEMETRY": "1",
+              "TOKENIZERS_PARALLELISM": "false"})
+        .add_local_dir(BUNDLE / "engine/rc_engine", "/bundle/rc_engine", ignore=["**/__pycache__"])
+        .add_local_dir(BUNDLE / "runner/rc_runner", "/bundle/rc_runner", ignore=["**/__pycache__"])
+        .add_local_dir(BUNDLE / "checks/rc_checks/rc_checks", "/bundle/rc_checks", ignore=["**/__pycache__"])
+        .add_local_dir(ROOT / "smolvla", "/source/smolvla", ignore=["**/__pycache__"])
+        .add_local_dir(ROOT / "scripts", "/source/scripts", ignore=["**/__pycache__"])
+        .add_local_dir(ROOT / "rc_sdk", "/source/rc_sdk", ignore=["**/__pycache__"])
+        .add_local_file(ROOT / "examples/smolvla/smolvla.py", "/source/base_example.py")
+        .add_local_file(BUNDLE / "runtime/release.json", "/opt/rc-eval/release.json")
+    )
+    for path in refs:
+        image = image.add_local_file(REFERENCE / path, f"/reference/{path}")
+
+app = modal.App("smolvla-ur12e-1795877809", image=image)
+data_volume = modal.Volume.from_name("smolvla-ur12e-data-1795877809", create_if_missing=True)
+model_volume = modal.Volume.from_name("smolvla-ur12e-models-1795877809", create_if_missing=True)
+
+
+def run_python(*args: str, env: dict | None = None) -> None:
+    subprocess.run([sys.executable, *args], cwd=SOURCE, env=env, check=True)
+
+
+def valid_tag(tag: str) -> str:
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", tag):
+        raise ValueError(f"invalid tag: {tag!r}")
+    return tag
+
+
+@app.function(cpu=2, memory=6144, timeout=2400, max_containers=18,
+              volumes={str(ARTIFACTS): data_volume})
+def collect_shard(tag: str, task: str, first: int, last: int) -> dict:
+    import time
+
+    import numpy as np
+    from infra.training_pack import FIRST_SEED, LAST_SEED, pack, write_pack
+
+    if not FIRST_SEED <= first <= last <= LAST_SEED or task not in {
+        spec["task_id"] for spec in pack()["tasks"]
+    }:
+        raise ValueError("only training-only compositions and seeds are allowed")
+    started = time.monotonic()
+    root = ARTIFACTS / valid_tag(tag) / "demos"
+    root.mkdir(parents=True, exist_ok=True)
+    stem = root / f"{task}_{first}-{last}"
+    receipt = stem.with_suffix(".json")
+    if receipt.is_file():
+        return json.loads(receipt.read_text())
+    pack_dir = write_pack(Path("/scratch/smolvla-training-pack"))
+    env = {**os.environ, "MUJOCO_GL": "osmesa", "PYOPENGL_PLATFORM": "osmesa", "LP_NUM_THREADS": "2"}
+    run_python("-m", "tools.expert", "--task", task, "--seeds", f"{first}-{last}",
+               "--task-packs", str(pack_dir), "--out", str(stem), "--noise", "0",
+               "--keep", "success", "--render-width", "224", "--square-frames", "224", env=env)
+    frames, episodes = 0, 0
+    for shard in root.glob(f"{stem.name}_part*.npz"):
+        with np.load(shard) as data:
+            frames += len(data["eps"])
+            episodes += len(np.unique(data["eps"]))
+    result = {"task": task, "first": first, "last": last, "frames": frames, "episodes": episodes,
+              "noise": 0, "reference_revision": REFERENCE_REVISION, "seconds": time.monotonic() - started}
+    receipt.write_text(json.dumps(result))
+    data_volume.commit()
+    return result
+
+
+def collect_all(tag: str, first: int, last: int, tasks: str, shard_size: int) -> None:
+    sys.path.insert(0, str(REFERENCE))
+    from infra.training_pack import FIRST_SEED, LAST_SEED, pack
+
+    available = [spec["task_id"] for spec in pack()["tasks"]]
+    chosen = tasks.split(",") if tasks else available
+    if not set(chosen) <= set(available) or len(set(chosen)) != len(chosen):
+        raise ValueError("unknown or repeated training task")
+    if shard_size < 1 or not FIRST_SEED <= first <= last <= LAST_SEED:
+        raise ValueError("invalid training seed range or shard size")
+    work = [(tag, task, start, min(last, start + shard_size - 1))
+            for task in chosen for start in range(first, last + 1, shard_size)]
+    episodes = frames = 0
+    for result in collect_shard.starmap(work, order_outputs=False):
+        print(json.dumps(result), flush=True)
+        episodes += result["episodes"]
+        frames += result["frames"]
+    print(f"{tag}: {episodes} successful episodes, {frames} frames", flush=True)
+
+
+@app.function(cpu=2, memory=4096, timeout=1800, volumes={str(ARTIFACTS): model_volume})
+def stage_models() -> None:
+    from huggingface_hub import snapshot_download
+
+    base = ARTIFACTS / "base"
+    snapshot_download(BASE_ID, revision=BASE_REV, local_dir=base, token=False,
+                      allow_patterns=["config.json", "model.safetensors", "policy_*processor*"])
+    snapshot_download(VLM_ID, revision=VLM_REV, local_dir=base / "vlm", token=False,
+                      allow_patterns=["*.json", "*.txt", "model.safetensors"])
+    model_volume.commit()
+    print(f"Staged {BASE_REV} and {VLM_REV}", flush=True)
+
+
+@app.local_entrypoint()
+def prepare(tag: str = "exact-r1", first: int = 25000, last: int = 25003,
+            tasks: str = "", shard_size: int = 4) -> None:
+    staging = stage_models.spawn()
+    collect_all(tag, first, last, tasks, shard_size)
+    staging.get()
+
+
+@app.function(cpu=8, memory=24576, timeout=2700, block_network=True,
+              volumes={str(ARTIFACTS): data_volume})
+def convert_data(tag: str, episode_limit: int) -> str:
+    data = ARTIFACTS / valid_tag(tag)
+    name = f"lerobot-{episode_limit}" if episode_limit else "lerobot"
+    target = data / name
+    if (target / "conversion.json").is_file():
+        return name
+    scratch = Path("/scratch/smolvla-convert") / name
+    run_python("-m", "smolvla.data", str(data / "demos"), str(scratch), "--limit", str(episode_limit))
+    shutil.copytree(scratch, target)
+    data_volume.commit()
+    return name
+
+
+@app.function(gpu=["H100", "A100"], cpu=8, memory=49152, timeout=7800, block_network=True,
+              volumes={"/smolvla-data": data_volume.with_mount_options(read_only=True),
+                       "/smolvla-models": model_volume})
+def train_model(data_tag: str, dataset: str, tag: str, steps: int, batch: int,
+                lr: float, max_seconds: int) -> dict:
+    models = Path("/smolvla-models")
+    target = models / valid_tag(tag)
+    if target.exists():
+        raise FileExistsError(target)
+    source = ARTIFACTS / valid_tag(data_tag) / valid_tag(dataset)
+    scratch = Path("/scratch/smolvla-train")
+    shutil.copytree(source, scratch / "data")
+    run_python("-m", "smolvla.train", "--data", str(scratch / "data"), "--base", str(models / "base"),
+               "--output", str(scratch / "out"), "--steps", str(steps), "--batch", str(batch),
+               "--learning-rate", str(lr), "--max-seconds", str(max_seconds),
+               env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
+    training = scratch / "out" / "training.json"
+    result = json.loads(training.read_text())
+    gpu = result["gpu"]
+    rate = 0.001097 if "H100" in gpu else (0.000694 if "80GB" in gpu else 0.000583)
+    result["estimated_gpu_usd"] = round(rate * result["train_seconds"], 4)
+    result["gpu_rate_usd_per_second"] = rate
+    training.write_text(json.dumps(result, indent=2) + "\n")
+    shutil.copytree(scratch / "out", target)
+    model_volume.commit()
+    return result
+
+
+def prepare_submission(repo: Path, *, example: bool = False) -> Path:
+    module = "base_example:ExamplePolicy" if example else "smolvla.policy:UR12eSmolVLA"
+    repo.mkdir(parents=True)
+    (repo / "smolvla").mkdir()
+    for name in ("policy.py", "data.py"):
+        shutil.copyfile(SOURCE / "smolvla" / name, repo / "smolvla" / name)
+    if example:
+        shutil.copyfile(SOURCE / "base_example.py", repo / "base_example.py")
+    (repo / "manifest.json").write_text(json.dumps(
+        {"contract": "v0", "schema_version": 3, "entry_point": module}))
+    return repo
+
+
+@app.function(gpu=["L4", "A10G"], cpu=4, memory=16384, timeout=2400, block_network=True,
+              volumes={str(ARTIFACTS): model_volume.with_mount_options(read_only=True)})
+def selftest(tag: str) -> None:
+    repo = prepare_submission(Path("/scratch/smolvla-selftest"))
+    weights = ARTIFACTS / valid_tag(tag) / "weights"
+    shutil.copytree(SOURCE / "scripts", repo / "scripts")
+    shutil.copytree(SOURCE / "rc_sdk", repo / "rc_sdk")
+    subprocess.run([sys.executable, str(repo / "scripts/selftest.py"), "--weights", str(weights)],
+                   cwd=repo, env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"},
+                   check=True)
+
+
+@app.function(gpu=["L4", "A10G"], cpu=4, memory=16384, timeout=2700, max_containers=8,
+              block_network=True, volumes={str(ARTIFACTS): model_volume.with_mount_options(read_only=True)})
+def eval_task(tag: str, task: str, seeds: str, max_steps: int, prefix: int) -> dict:
+    import infra.eval as harness
+    from infra.modal_eval import run_harness, setup
+    from rc_runner.practice import act_timing
+
+    setup()
+    repo = prepare_submission(Path("/scratch/smolvla-eval-repo"))
+    saved = ARTIFACTS / valid_tag(tag) / "weights"
+    weights = Path("/scratch/smolvla-eval-weights")
+    weights.mkdir()
+    for path in saved.iterdir():
+        (weights / path.name).symlink_to(path)
+    if prefix:
+        (weights / "inference.json").write_text(json.dumps({"prefix": prefix}))
+    os.environ["MUJOCO_GL"] = "egl"
+    act_ms = []
+    run_episode = harness.run_episode
+
+    def capture(*args, **kwargs):
+        result = run_episode(*args, **kwargs)
+        act_ms.extend(result.act_ms)
+        return result
+
+    harness.run_episode = capture
+    try:
+        result = run_harness(repo, weights, task, seeds, max_steps or None, Path("/scratch/smolvla-logs"))
+    finally:
+        harness.run_episode = run_episode
+    result["act"] = {**act_timing(act_ms), "mean_ms": sum(act_ms) / len(act_ms) if act_ms else None}
+    result["act_samples_ms"] = act_ms
+    return result
+
+
+def evaluate(tag: str, seeds: str, max_steps: int, tasks: str, prefix: int, output: str) -> dict:
+    from statistics import mean
+
+    sys.path.insert(0, str(REFERENCE))
+    from infra.suite import MOCK, PUBLIC
+
+    all_tasks = PUBLIC + MOCK
+    chosen = tasks.split(",") if tasks else all_tasks
+    if not set(chosen) <= set(all_tasks) or len(set(chosen)) != len(chosen):
+        raise ValueError("select distinct held-out tasks")
+    by_task = {}
+    for task_result in eval_task.starmap(
+        [(tag, task, seeds, max_steps, prefix) for task in chosen], order_outputs=False
+    ):
+        name, stats = next(iter(task_result["tasks"].items()))
+        by_task[name] = task_result
+        print(f"{name}: {json.dumps(stats)}, /act {json.dumps(task_result['act'])}", flush=True)
+
+    def suite_mean(names):
+        points = [by_task.get(name, {}).get("tasks", {}).get(name, {}).get("mean_points") for name in names]
+        return mean(points) if all(p is not None for p in points) else None
+
+    public, mock = suite_mean(PUBLIC), suite_mean(MOCK)
+    estimate = 0.25 * public + 0.75 * mock if public is not None and mock is not None else None
+    latencies = sorted(ms for task in by_task.values() for ms in task["act_samples_ms"])
+    timings = {
+        "calls": len(latencies),
+        "mean_ms": mean(latencies) if latencies else None,
+        "p50_ms": latencies[(len(latencies) - 1) // 2] if latencies else None,
+        "p95_ms": latencies[(95 * len(latencies) - 1) // 100] if latencies else None,
+    }
+    report = {"tag": tag, "seeds": seeds, "max_steps": max_steps or 1200, "prefix": prefix or 8,
+              "public_points": public, "mock_points": mock, "estimated_overall_mock_proxy": estimate,
+              "act": timings, "tasks": by_task}
+    if output:
+        Path(output).write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps({key: value for key, value in report.items() if key != "tasks"}), flush=True)
+    return report
+
+
+@app.local_entrypoint()
+def experiment(data_tag: str = "exact-r1", tag: str = "smoke-r1", steps: int = 200,
+               batch: int = 8, lr: float = 1e-4, max_seconds: int = 5400, episode_limit: int = 8,
+               seeds: str = "9000", max_steps: int = 120, tasks: str = "bolt_to_tray",
+               output: str = "", evaluate_only: bool = False, prefix: int = 0) -> None:
+    if not evaluate_only:
+        dataset = convert_data.remote(data_tag, episode_limit)
+        result = train_model.remote(data_tag, dataset, tag, steps, batch, lr, max_seconds)
+        print(json.dumps(result), flush=True)
+    selftest.remote(tag)
+    evaluate(tag, seeds, max_steps, tasks, prefix, output)

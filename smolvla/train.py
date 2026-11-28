@@ -1,0 +1,125 @@
+"""Fine-tune the pretrained SmolVLA expert on exact commanded UR12e deltas."""
+
+import argparse
+import json
+import random
+import shutil
+import time
+from pathlib import Path
+
+import torch
+from lerobot.configs import FeatureType, PolicyFeature, PreTrainedConfig
+from lerobot.datasets import LeRobotDataset
+from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
+from lerobot.policies.smolvla.processor_smolvla import make_smolvla_pre_post_processors
+from torch.utils.data import DataLoader
+
+from smolvla.data import FPS, LIVE_KEYS, REPO_ID, SIZE
+
+CHUNK = 16
+TRAIN_KEYS = ("task", "observation.state", "action", "action_is_pad", *LIVE_KEYS)
+
+
+def collate(samples):
+    from torch.utils.data import default_collate
+
+    return default_collate([{key: sample[key] for key in TRAIN_KEYS} for sample in samples])
+
+
+def train(data: Path, base: Path, output: Path, steps: int, batch: int, workers: int,
+          learning_rate: float, max_seconds: int, seed: int) -> dict:
+    if steps < 1 or batch < 1 or workers < 0 or max_seconds < 1 or learning_rate <= 0:
+        raise ValueError("invalid training hyperparameters")
+    started = time.monotonic()
+    random.seed(seed)
+    torch.manual_seed(seed)
+    torch.set_float32_matmul_precision("high")
+    output.mkdir(parents=True, exist_ok=False)
+    dataset = LeRobotDataset(
+        REPO_ID, root=data, video_backend="pyav", return_uint8=True,
+        delta_timestamps={"action": [offset / FPS for offset in range(CHUNK)]},
+    )
+    loader = DataLoader(dataset, batch_size=batch, shuffle=True, num_workers=workers,
+                        pin_memory=True, persistent_workers=workers > 0, collate_fn=collate)
+    config = PreTrainedConfig.from_pretrained(base, local_files_only=True)
+    config.device = "cuda"
+    config.vlm_model_name = str(base / "vlm")
+    config.load_vlm_weights = False
+    config.chunk_size = config.n_action_steps = CHUNK
+    config.resize_imgs_with_padding = (SIZE, SIZE)
+    config.freeze_vision_encoder = config.train_expert_only = True
+    config.input_features = {
+        "observation.state": PolicyFeature(FeatureType.STATE, (7,)),
+        **{key: PolicyFeature(FeatureType.VISUAL, (3, SIZE, SIZE)) for key in LIVE_KEYS},
+    }
+    config.output_features = {"action": PolicyFeature(FeatureType.ACTION, (7,))}
+    stats = {key: dataset.meta.stats[key] for key in ("observation.state", "action")}
+    preprocess, postprocess = make_smolvla_pre_post_processors(config, stats)
+    policy = SmolVLAPolicy.from_pretrained(base, config=config, strict=True, local_files_only=True)
+    policy.train()
+    params = [p for p in policy.parameters() if p.requires_grad]
+    optimizer = torch.optim.AdamW(params, lr=learning_rate, betas=(0.9, 0.95), fused=True)
+    torch.cuda.reset_peak_memory_stats()
+    loop_started = time.monotonic()
+    losses = []
+    batches = iter(loader)
+    for step in range(1, steps + 1):
+        sample = next(batches, None)
+        if sample is None:
+            batches = iter(loader)
+            sample = next(batches)
+        inputs = preprocess(sample)
+        optimizer.zero_grad(set_to_none=True)
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            loss, _ = policy(inputs)
+        if not torch.isfinite(loss):
+            raise RuntimeError(f"non-finite loss at step {step}: {loss.item()}")
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(params, 1.0, error_if_nonfinite=True)
+        optimizer.step()
+        losses.append(loss.item())
+        if step == 1 or step % 25 == 0:
+            print(f"step={step} loss={sum(losses[-25:]) / len(losses[-25:]):.5f} "
+                  f"elapsed_s={time.monotonic() - loop_started:.1f}", flush=True)
+        if time.monotonic() - started >= max_seconds:
+            break
+    torch.cuda.synchronize()
+    loop_seconds = time.monotonic() - loop_started
+    peak_mib = torch.cuda.max_memory_allocated() / 1024**2
+    weights = output / "weights"
+    policy.config.vlm_model_name = "vlm"
+    policy.eval().to(device="cpu", dtype=torch.bfloat16)
+    policy.save_pretrained(weights)
+    preprocess.save_pretrained(weights, config_filename="policy_preprocessor.json")
+    postprocess.save_pretrained(weights, config_filename="policy_postprocessor.json")
+    processor_path = weights / "policy_preprocessor.json"
+    processor_config = json.loads(processor_path.read_text())
+    for processor in processor_config["steps"]:
+        if processor.get("registry_name") == "tokenizer_processor":
+            processor["config"]["tokenizer_name"] = "vlm"
+    processor_path.write_text(json.dumps(processor_config, indent=2) + "\n")
+    shutil.copytree(base / "vlm", weights / "vlm",
+                    ignore=shutil.ignore_patterns(".cache", "model.safetensors"))
+    result = {
+        "steps": len(losses), "batch_size": batch, "learning_rate": learning_rate, "seed": seed,
+        "frames": len(dataset), "episodes": dataset.num_episodes, "chunk": CHUNK,
+        "loss_first": losses[0], "loss_last_25_mean": sum(losses[-25:]) / len(losses[-25:]),
+        "loop_seconds": loop_seconds, "train_seconds": time.monotonic() - started,
+        "peak_allocated_gpu_mib": round(peak_mib, 1), "gpu": torch.cuda.get_device_name(),
+    }
+    (output / "training.json").write_text(json.dumps(result, indent=2) + "\n")
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data", type=Path, required=True)
+    parser.add_argument("--base", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--steps", type=int, default=200)
+    parser.add_argument("--batch", type=int, default=8)
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--learning-rate", type=float, default=1e-4)
+    parser.add_argument("--max-seconds", type=int, default=5400)
+    parser.add_argument("--seed", type=int, default=2026)
+    print(json.dumps(train(**vars(parser.parse_args())), indent=2), flush=True)
