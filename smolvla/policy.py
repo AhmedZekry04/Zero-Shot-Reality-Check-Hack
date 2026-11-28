@@ -93,7 +93,13 @@ class UR12eSmolVLA(Policy):
         with autocast:
             chunk = self.policy.predict_action_chunk(self.preprocess(frame), noise=noise)
         actions = self.postprocess(chunk.float())
-        return format_chunk(actions[0], self.prefix)
+        return self.format_prediction(actions[0])
+
+    def format_prediction(self, actions: torch.Tensor) -> dict:
+        return format_chunk(actions, self.prefix)
+
+    def requested_delta(self, reference, values):
+        return values
 
     def act(self, obs: dict) -> dict:
         episode, step = obs["episode_id"], obs["step"]
@@ -118,7 +124,7 @@ class UR12eSmolVLA(Policy):
         measured = np.array(proprio["joint_pos"], dtype=np.float64)
         self.pending = []
         for element in action["actions"]:
-            delta = safe_delta(reference, element["values"], measured, feedback=True)
+            delta = safe_delta(reference, self.requested_delta(reference, element["values"]), measured, feedback=True)
             reference += delta
             self.pending.append(delta)
             element["values"] = delta.tolist()
