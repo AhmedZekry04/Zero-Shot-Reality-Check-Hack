@@ -826,6 +826,7 @@ class EvaluationTest(unittest.TestCase):
         gate = IdleGate()
         rows = [gate.step([0.0] * 6, 0.0, "close") for _ in range(9)]
         self.assertEqual(rows, [(False, True)] + [(True, True)] * 5 + [(True, False)] * 3)
+        self.assertEqual(json.dumps({"raw_idle": sum(idle for idle, _ in rows)}), '{"raw_idle": 8}')
         self.assertEqual(gate.step([0.0] * 6, 1.0, "release"), (False, True))
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "episode.npz"

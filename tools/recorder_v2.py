@@ -48,7 +48,7 @@ class IdleGate:
         self.run = 0
 
     def step(self, delta, grip, phase):
-        idle = self.grip == grip and np.max(np.abs(delta)) <= IDLE_RAD
+        idle = bool(self.grip == grip and np.max(np.abs(delta)) <= IDLE_RAD)
         self.run = (self.run + 1 if self.phase == phase else 1) if idle else 0
         self.grip, self.phase = grip, phase
         return idle, self.run <= IDLE_CAP
