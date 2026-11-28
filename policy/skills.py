@@ -1053,7 +1053,8 @@ class Expert:
             clearance += max(0.0, env.bolt_points(goal.on)["tip"][2] - seat_pos[2])
         high = target[2] + clearance
         self.go(target[:2], high, r, 0.0, label="above washer seat", transit=True)
-        self.go(target[:2], target[2] + 0.001, r, 0.0, vmax=0.04, tol=0.002, label="lower washer")
+        release_clearance = 0.0 if goal.on else 0.001
+        self.go(target[:2], target[2] + release_clearance, r, 0.0, vmax=0.04, tol=0.002, label="lower washer")
         self.go(target[:2], self.palm()[0][2], r, 1.0, hold=15, label="release")
         self.go(target[:2], high, r, 1.0, label="retreat")
 
