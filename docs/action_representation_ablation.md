@@ -33,6 +33,19 @@ J5 has little commanded motion; its large ratio does not mean it has large absol
 
 ![Per-joint and per-phase action mismatch on clean episodes](action_representation_errors.png)
 
+## Open-loop oracle replay
+
+Both no-noise, rendered episodes replayed through the pinned runtime HTTP `/act` and shared runner. Exact replay matched each recorded pre-action image and proprioceptive state, submitted command, target before and after application, measured post-state, physics hash, and score on every step. In both streams the episode finished successfully with `end_reason=null`, no protective stops, no runner clamps, and no holds.
+
+| Seed | Commands | Official score | Steps | Grasp / pickup | Max lift (mm) | Max joint trajectory deviation (mrad) |
+|---|---|---:|---:|---|---:|---:|
+| 50000 | Exact | 102.28973 | 181 | Yes / yes | 183.47 | 0 |
+| 50000 | Measured | 102.28973 | 181 | Yes / yes | 182.83 | 52.29 |
+| 50001 | Exact | 101.81924 | 187 | Yes / yes | 186.47 | 0 |
+| 50001 | Measured | 101.81924 | 187 | Yes / yes | 192.57 | 33.02 |
+
+The two measured-command sequences altered the trajectory (worst-joint trajectory RMSE 20.64 and 14.83 mrad) without altering either score or outcome. That rules out a necessary failure from substituting measured deltas **on these two tray sequences**. It does not establish that the representations are interchangeable for learning, that safety-limited demonstrations cover learner errors, or that other tasks tolerate substitution. No weights were trained. The next discriminating experiment is the paired closed-loop BC comparison with an identical initial model, observations, split, gripper labels, and safety guard; omit real data in this experiment. Do not switch the shared pipeline on the basis of these two open-loop results.
+
 ## Reproduction
 
 Use the a4979fc pack's `engine`, `runner` and `checks/rc_checks` on `PYTHONPATH`; use `MUJOCO_GL=egl RC_SAFETY_STOP=measure`. Fetch the safe expert revision before collecting. Keep large traces outside Git.
