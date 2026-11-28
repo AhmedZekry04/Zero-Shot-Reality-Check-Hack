@@ -8,13 +8,16 @@ from types import SimpleNamespace
 import mujoco
 import numpy as np
 
+from .camera_geometry import WRIST_MOUNT, WRIST_OFFSET
 from .instruction_parser import PartObservation, parse_instruction
 from .pose_estimator import frame_triplet
 from .scene_model import BORES, PARTS, POCKETS, WORLD_FROM_BASE, quaternion
 from .scene_perception import PartPose
-from .skills import DOWN, UP, EpisodeDone, Expert, ROBOT_HOME_Q, safe_branch_ik, yaw
+from .skills import DOWN, UP, EpisodeDone, Expert, ROBOT_HOME_Q, rotation_error, safe_branch_ik, yaw
 
 MIN_CONFIDENCE = .50
+SURVEY_CENTERS = ((.70, -.27), (.70, -.46))
+SURVEY_HEIGHT = .35
 
 
 @dataclass(frozen=True)
@@ -252,6 +255,32 @@ class ObservedExpert(Expert):
         self.steps += 1
         self.mirror(obs, target)
 
+    def _wrist_down(self, xy, height, label):
+        _, reference = self.palm()
+        mount = yaw(np.pi / 2) @ WRIST_MOUNT
+        rotation = max((yaw(angle) @ mount.T for angle in (0., np.pi)),
+                       key=lambda r: np.trace(reference.T @ r))
+        target = np.r_[xy, height] - rotation @ yaw(np.pi / 2) @ WRIST_OFFSET
+        self.go(target[:2], target[2], rotation, 1., vmax=.20, tol=.012, rot_tol=.06,
+                max_steps=90, label=label, transit=True)
+        position, measured = self.palm()
+        return np.linalg.norm(position - target) <= .018 and np.linalg.norm(rotation_error(rotation, measured)) <= .08
+
+    def _survey(self, current, end):
+        views = []
+        for center in SURVEY_CENTERS:
+            if self._wrist_down(center, SURVEY_HEIGHT, "survey"):
+                frames = frame_triplet(self.obs["images"], native_wrist=True)
+                views.append((frames, self.obs["proprio"]["joint_pos"]))
+        return self.perception.survey(views, current, end)
+
+    def _grasp_part(self, name, adjustment=0., *, near_head=False):
+        if getattr(self.perception, "native_wrist", False) is True:
+            position, _ = self.env.part_pose(name)
+            if self._wrist_down(position[:2], max(.25, position[2] + .21), "hover refine"):
+                self._refine(held=False)
+        return super()._grasp_part(name, adjustment, near_head=near_head)
+
     def _refine(self, *, held):
         if self.active is None:
             return False
@@ -354,6 +383,8 @@ class ObservedExpert(Expert):
         fixture = self.perception.fixture
         if fixture is None or not np.isfinite(fixture).all():
             return "no_reliable_plan"
+        if getattr(self.perception, "native_wrist", False) is True:
+            current = self._survey(current, end)
         self.env.observe_fixture(fixture, seats)
         for item in current:
             self.env.observe_part(item)

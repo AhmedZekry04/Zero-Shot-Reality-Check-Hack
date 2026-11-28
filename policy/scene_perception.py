@@ -149,6 +149,34 @@ def _axis(pixels, confidence, cameras, support, center, sku):
     return -axis if not sku.startswith("bolt_") and axis[2] < 0 else axis
 
 
+def _survey_center(pixels, scores, cameras, wrist, prior):
+    best = None
+    for i, j in combinations(np.flatnonzero(scores >= .10), 2):
+        use = [i, j]
+        if not any(wrist[use]) or max(scores[use]) < .50:
+            continue
+        point = triangulate(pixels[use], cameras[use], scores[use])
+        if point is None or not (.35 < point[0] < 1.02 and -.53 < point[1] < .43
+                                 and _ON_BENCH_Z[0] < point[2] < _ON_BENCH_Z[1]):
+            continue
+        error = _error(point, pixels, cameras)
+        support = (error < 2.5) & (scores >= .10)
+        if not support[use].all():
+            continue
+        agreement = scores[support] @ (1 - error[support] / 5)
+        if prior is not None and np.linalg.norm(point - prior) < .030:
+            agreement += .25
+        weight = scores[support] * np.where(wrist[support], 2., 1.)
+        fit = triangulate(pixels[support], cameras[support], weight)
+        if (fit is not None and _ON_BENCH_Z[0] < fit[2] < _ON_BENCH_Z[1]
+                and np.linalg.norm(fit - point) <= .006):
+            point = fit
+        rank = (np.count_nonzero(wrist & support), agreement)
+        if best is None or rank > best[0]:
+            best = (rank, point, support)
+    return best
+
+
 class ScenePerception:
     def __init__(self, weights: Path | None = None, *, device=None):
         weights = Path(weights or os.environ.get("RC_WEIGHTS_DIR", "/weights"))
@@ -220,6 +248,7 @@ class ScenePerception:
         seats = seat_observations(self.fixture) if self.fixture is not None else []
         goal_frames = frame_triplet(obs["goal"], native_wrist=native_wrist)
         goal = self.coarse(goal_frames, ROBOT_HOME_Q)
+        self._home_views = standard_frames(frames), standard_frames(goal_frames), self.rig(joints)
         views = (0, 1, 2) if np.max(np.abs(np.asarray(joints) - ROBOT_HOME_Q)) < .01 else (0, 2)
         self.goal_motion = goal_differences(
             standard_frames(frames), standard_frames(goal_frames), self.rig(joints),
@@ -227,6 +256,55 @@ class ScenePerception:
             {name: pose.part for name, pose in goal.items()}, views,
         )
         return list(current.values()), seats, list(goal.values())
+
+    def survey(self, views, current, goal):
+        """Fuse guarded wrist survey frames with the side views, keeping confirmed HOME detections."""
+        if not views:
+            return current
+        samples = [(self.detector.landmarks(frames), self.rig(joints)) for frames, joints in views]
+        _, cameras = samples[-1]
+        wrist = np.array([False, False, *([True] * len(samples))])
+        cameras = np.stack([cameras[0], cameras[2], *(rig[1] for _, rig in samples)])
+        found = {pose.part.part_id: pose for pose in current}
+        recovered = []
+        frames = standard_frames(views[-1][0])
+        for k, sku in enumerate(self.detector.part_ids):
+            side = [max((data for data, _ in samples), key=lambda d: d[1][i, k, 0])
+                    for i in (0, 2)]
+            pixels = np.stack([side[0][0][0, k], side[1][0][2, k],
+                               *(data[0][1, k] for data, _ in samples)])
+            scores = np.stack([side[0][1][0, k], side[1][1][2, k],
+                               *(data[1][1, k] for data, _ in samples)])
+            existing = found.get(sku)
+            prior = existing.part.position if existing is not None else None
+            fit = _survey_center(pixels[:, 0], scores[:, 0], cameras, wrist, prior)
+            if fit is None:
+                continue
+            rank, point, support = fit
+            # The most recent frame triplet is left/wrist/right; only its wrist has index 1.
+            axis = _axis(pixels, scores, cameras, support, point, sku)
+            latest_rig = samples[-1][1]
+            pose = _part_pose(sku, point, axis, max(scores[support, 0]), frames, latest_rig,
+                              (1,) if support[-1] else ())
+            if existing is not None and np.linalg.norm(point - prior) < .035:
+                pose = replace(pose, axis=existing.axis if axis is None else axis,
+                               yaw_rad=existing.yaw_rad if pose.yaw_rad is None else pose.yaw_rad)
+            recovered.append((rank, pose))
+        home, goal_frames, home_rig = self._home_views
+        expected = {pose.part.part_id: pose.part for pose in goal}
+        for _, pose in sorted(recovered, key=lambda item: item[0], reverse=True):
+            sku = pose.part.part_id
+            evidence = goal_differences(home, goal_frames, home_rig, {sku: pose.part}, expected, (0, 2))
+            if evidence.get(sku) is False and self.goal_motion.get(sku) is True:
+                continue
+            if any(other != sku and item.part.kind == pose.part.kind and
+                   np.linalg.norm(np.subtract(item.part.position, pose.part.position)) < .025
+                   for other, item in found.items()):
+                continue
+            found[sku] = pose
+        self.goal_motion = goal_differences(home, goal_frames, home_rig,
+                                            {sku: pose.part for sku, pose in found.items()}, expected, (0, 2))
+        return list(found.values())
 
     def refine_part(self, frames, joints, coarse: PartPose, *, expected_z: float | None = None) -> PartPose:
         """Use measured hover joints and exact wrist rays; keep coarse on inconsistent views."""

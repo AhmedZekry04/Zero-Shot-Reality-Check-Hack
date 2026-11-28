@@ -1,4 +1,5 @@
 """Collision-only UR12e cell in a table-height world frame."""
+import os
 from pathlib import Path
 
 import mujoco
@@ -72,7 +73,29 @@ def _fastener(body, sku, dims):
 
 
 def load_scene_model():
-    """One loader boundary: return a compiled model with the declared names and world frame."""
+    """Load the optional weights-side scene, or build the independent collision model."""
+    scene = Path(os.environ.get("RC_WEIGHTS_DIR") or "/weights") / "scene" / "scene.xml"
+    if scene.exists():
+        model = mujoco.MjModel.from_xml_path(str(scene))
+        if not np.allclose(model.body("base_link").pos, WORLD_FROM_BASE, atol=1e-8, rtol=0):
+            raise ValueError(f"{scene}: expected base_link 187 mm above the table frame")
+        if (not np.array_equal(model.jnt_qposadr[:6], np.arange(6))
+                or not np.array_equal(model.jnt_dofadr[:6], np.arange(6))
+                or not np.allclose(model.jnt_range[:6, 1], JOINT_LIMITS)):
+            raise ValueError(f"{scene}: unexpected UR12e arm joint layout")
+        model.site("gripper/grasp_site")
+        for name in ("forearm_collision", "wrist_3_collision"):
+            model.geom(name)
+        for name in ("fixture", *PARTS):
+            if model.body_mocapid[model.body(name).id] < 0:
+                raise ValueError(f"{scene}: {name} must be a mocap body")
+        print("[scene_model] weights organizer scene", flush=True)
+        return model
+    print("[scene_model] independent primitive scene", flush=True)
+    return _primitive_model()
+
+
+def _primitive_model():
     spec = mujoco.MjSpec()
     spec.compiler.degree = False
     spec.option.cone = mujoco.mjtCone.mjCONE_ELLIPTIC

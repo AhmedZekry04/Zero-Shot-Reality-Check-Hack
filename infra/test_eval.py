@@ -11,6 +11,61 @@ from .suite import DEFAULT_SEEDS, MOCK, PACK, PUBLIC, suite_mean, summarize
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_survey_triangulates_a_new_part_only_with_wrist_support(self):
+        import numpy as np
+
+        from policy.camera_geometry import calibration, project
+        from policy.scene_perception import _survey_center
+
+        target = np.array([.70, -.35, -.16])
+        cameras = np.stack([calibration([.70, y, .163], np.eye(3), 61.1)
+                            for y in (-.25, -.43, -.33)])
+        pixels = np.stack([project(target, cam)[0] for cam in cameras])
+        wrist = np.array([True, True, False])
+        fit = _survey_center(pixels, np.array([.8, .9, .1]), cameras, wrist, None)
+        np.testing.assert_allclose(fit[1], target)
+        self.assertIsNone(_survey_center(pixels, np.zeros(3), cameras, wrist, None))
+        self.assertIsNone(_survey_center(pixels, np.ones(3), cameras, ~np.ones(3, dtype=bool), None))
+
+    def test_survey_uses_only_reached_poses_and_preserves_empty_fallback(self):
+        from unittest.mock import Mock, patch
+
+        from policy.scene_perception import ScenePerception
+        from policy.shadow_expert import ObservedExpert
+
+        current, goal = [], []
+        scene = ScenePerception.__new__(ScenePerception)
+        self.assertIs(scene.survey([], current, goal), current)
+
+        expert = ObservedExpert.__new__(ObservedExpert)
+        expert._wrist_down = Mock(side_effect=(False, True))
+        expert.obs = {"images": {"wrist": "frame"}, "proprio": {"joint_pos": [1.] * 6}}
+        expert.perception = Mock()
+        with patch("policy.shadow_expert.frame_triplet", return_value="measured") as frames:
+            expert._survey(current, goal)
+        frames.assert_called_once_with(expert.obs["images"], native_wrist=True)
+        expert.perception.survey.assert_called_once_with([("measured", [1.] * 6)], current, goal)
+
+    def test_scene_loader_uses_weights_before_fallback(self):
+        from unittest.mock import patch
+
+        from policy.scene_model import _primitive_model, load_scene_model
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"RC_WEIGHTS_DIR": directory}):
+            with patch("builtins.print") as log:
+                model = load_scene_model()
+            self.assertIn("independent primitive scene", log.call_args.args[0])
+            scene = Path(directory) / "scene" / "scene.xml"
+            scene.parent.mkdir()
+            scene.write_text("not MJCF")
+            with self.assertRaises(ValueError):
+                load_scene_model()
+            with patch("policy.scene_model.mujoco.MjModel") as loader, patch("builtins.print") as log:
+                loader.from_xml_path.return_value = model
+                self.assertIs(load_scene_model(), model)
+            loader.from_xml_path.assert_called_once_with(str(scene))
+            self.assertIn("weights organizer scene", log.call_args.args[0])
+
     def test_independent_scene_mirrors_ur12e_and_updates_mocap_parts(self):
         import mujoco
         import numpy as np
