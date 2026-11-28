@@ -57,11 +57,14 @@ class VerifiedTransport(TrayTransport):
                 tip = self.close_palm + .107 * self.close_rotation[:, 2]
                 candidates = [part for part in self.parts if np.linalg.norm(part.point - tip) < .07]
                 lift = palm - self.close_palm
-                if (lift[2] >= .042 and .04 <= grip <= .80 and len(candidates) == 1
-                        and part_follows(obs["images"], candidates[0], lift)):
-                    super().start_carry(palm, rotation)
-                else:
-                    self.phase, self.attempt_started = "reopen", step
+                if lift[2] >= .042 and .04 <= grip <= .80 and len(candidates) == 1:
+                    part = candidates[0]
+                    relative = part.point - self.close_palm
+                    displacement = lift + rotation @ self.close_rotation.T @ relative - relative
+                    if part_follows(obs["images"], part, displacement):
+                        super().start_carry(palm, rotation)
+                        return
+                self.phase, self.attempt_started = "reopen", step
 
     def waypoints(self, measured, commanded, prefix, step):
         if self.phase.startswith("guide"):

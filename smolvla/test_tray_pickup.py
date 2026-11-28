@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import cv2
 import numpy as np
+from scipy.spatial.transform import Rotation
 
 from smolvla.grasp_vision import CAMERAS, VIEWS, part_candidates, part_follows
 from smolvla.safety import HOME_Q
@@ -60,3 +61,23 @@ class VerifiedPickupTest(unittest.TestCase):
         self.assertEqual(guided.phase, "guide_transit")
         np.testing.assert_allclose(guided.guide_hover[:2], point[:2], atol=.012)
         self.assertEqual(VerifiedTransport(tray, obs, HOME_Q, guided=False).phase, "approach")
+
+    def test_verification_search_accounts_for_rotation_about_closed_palm(self):
+        point = np.array([.72, -.16, -.174])
+        tray = np.array([.62, .09, -.183])
+        obs = {"images": scene(point), "goal": scene(tray), "step": 48, "proprio": {"gripper": .22}}
+        planner = VerifiedTransport(tray, obs, HOME_Q, guided=False)
+        planner.close_palm = point + [0., 0., .107]
+        planner.close_rotation = np.diag([1., -1., -1.])
+        planner.start_carry(planner.close_palm + [0., 0., .030], planner.close_rotation)
+        planner.attempt_started = 16
+        lift = np.array([0., 0., .055])
+        tilt = Rotation.from_euler("y", .35).as_matrix()
+        palm = planner.close_palm + lift
+        with patch("smolvla.tray_pickup.palm_kinematics", return_value=(palm, tilt @ planner.close_rotation, None)), \
+                patch("smolvla.tray_pickup.part_follows", return_value=True) as verify:
+            planner.observe(obs, HOME_Q, 0.)
+        part = planner.parts[0]
+        relative = part.point - planner.close_palm
+        np.testing.assert_allclose(verify.call_args.args[2], lift + tilt @ relative - relative)
+        self.assertEqual(planner.phase, "raise")
