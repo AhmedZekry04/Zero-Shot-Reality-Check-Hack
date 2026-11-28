@@ -89,7 +89,11 @@ def record_shard(tag: str, task: str, first: int, last: int, backend: str) -> di
     prefix = f"{task}_{first}-{last}"
     receipt = data / f"{prefix}.json"
     if receipt.exists():
-        return json.loads(receipt.read_text())
+        result = json.loads(receipt.read_text())
+        previous = result.get("render_backend", "unknown")
+        if previous != backend:
+            raise ValueError(f"{receipt} used {previous}, not {backend}; use a fresh tag or disjoint seeds")
+        return result
     task_packs = PACK if task in MOCK else write_pack(Path("/scratch/training-pack"))
     env = {**os.environ, "MUJOCO_GL": backend, "LP_NUM_THREADS": "2"}
     py("-m", "tools.expert", "--task", task, "--seeds", f"{first}-{last}",
@@ -101,7 +105,7 @@ def record_shard(tag: str, task: str, first: int, last: int, backend: str) -> di
             episodes += len(np.unique(demo["eps"]))
             frames += len(demo["eps"])
     result = {"task": task, "first": first, "last": last, "attempted": last - first + 1,
-              "episodes": episodes, "frames": frames}
+              "episodes": episodes, "frames": frames, "render_backend": backend}
     receipt.write_text(json.dumps(result))
     artifacts.commit()
     return result
