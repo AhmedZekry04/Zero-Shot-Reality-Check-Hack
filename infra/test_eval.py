@@ -864,10 +864,10 @@ class EvaluationTest(unittest.TestCase):
         from tools.train_bc import chunk_targets, contiguous_chunk_mask, load
 
         gate = IdleGate()
-        rows = [gate.step([0.0] * 6, 0.0, "close") for _ in range(9)]
+        rows = [gate.step([0.0] * 6, 0.0, "close", holding=True) for _ in range(9)]
         self.assertEqual(rows, [(False, True)] + [(True, True)] * 5 + [(True, False)] * 3)
         self.assertEqual(json.dumps({"raw_idle": sum(idle for idle, _ in rows)}), '{"raw_idle": 8}')
-        self.assertEqual(gate.step([0.0] * 6, 1.0, "release"), (False, True))
+        self.assertEqual(gate.step([0.0] * 6, 1.0, "release", holding=True), (False, True))
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "episode.npz"
             np.savez(path, imgs=np.zeros((3, 144, 256, 9), np.uint8), props=np.zeros((3, 7)),
@@ -880,6 +880,17 @@ class EvaluationTest(unittest.TestCase):
         np.testing.assert_array_equal(chunk_targets(data["acts"], segments)[:2, :3, 0], [[1, 1, 0], [1, 0, 0]])
         np.testing.assert_array_equal(contiguous_chunk_mask(segments)[:, :3],
                                       [[True, True, False], [True, False, False], [True, False, False]])
+
+    def test_recorder_v2_keeps_small_transit_commands(self):
+        from tools.recorder_v2 import IDLE_RAD, IdleGate
+
+        gate = IdleGate()
+        delta = [IDLE_RAD / 2] * 6
+        rows = [gate.step(delta, 0.0, "carry", holding=False) for _ in range(12)]
+        self.assertEqual(rows, [(False, True)] + [(True, True)] * 11)
+        holds = [gate.step(delta, 0.0, "carry", holding=True) for _ in range(6)]
+        self.assertEqual(holds, [(True, True)] * 5 + [(True, False)])
+        self.assertEqual(gate.step(delta, 0.0, "carry", holding=False), (True, True))
 
     def test_recorder_v2_probe_renders_saved_physics_not_live_state(self):
         from unittest.mock import patch

@@ -60,6 +60,7 @@ class Expert:
     motion = None
     a4979fc_guard = False
     recorder = None
+    holding = False
 
     def __init__(self, task: str, noise: float, record: bool, debug: bool, *,
                  catalog=None, max_steps: int = MAX_STEPS, headless: bool = False,
@@ -178,6 +179,7 @@ class Expert:
         """Move the palm site to (xy, z) with orientation r_des; or hold still for `hold` steps."""
         wp = np.array([xy[0], xy[1], z])
         self.phase = label
+        self.holding = bool(hold)
         still, done, n = 0, 0, 0
         last = self.palm()[0]
         while True:

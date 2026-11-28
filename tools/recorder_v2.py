@@ -47,9 +47,9 @@ class IdleGate:
         self.phase = None
         self.run = 0
 
-    def step(self, delta, grip, phase):
+    def step(self, delta, grip, phase, *, holding):
         idle = bool(self.grip == grip and np.max(np.abs(delta)) <= IDLE_RAD)
-        self.run = (self.run + 1 if self.phase == phase else 1) if idle else 0
+        self.run = (self.run + 1 if self.phase == phase else 1) if idle and holding else 0
         self.grip, self.phase = grip, phase
         return idle, self.run <= IDLE_CAP
 
@@ -64,7 +64,7 @@ class Recorder:
         phase = expert.phase.split(" ", 1)[0]
         if phase not in PHASES:
             phase = "retreat" if phase == "back" else "hover" if phase == "reorient" else "carry"
-        idle, keep = self.gate.step(delta, grip, expert.phase)
+        idle, keep = self.gate.step(delta, grip, expert.phase, holding=expert.holding)
         self.idle_seen += idle
         if not keep:
             return
