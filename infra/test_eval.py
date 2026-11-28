@@ -53,6 +53,43 @@ class EvaluationTest(unittest.TestCase):
         finally:
             expert.env.close()
 
+    def test_dagger_keeps_learner_chunk_when_it_continues_recovery_motion(self):
+        from collections import deque
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from tools.dagger import EpisodeStats, MixedExpert
+
+        expert = MixedExpert.__new__(MixedExpert)
+        expert.record = expert.holding = False
+        expert.grasp = None
+        expert.pending = deque()
+        expert.raw = Mock()
+        expert.q_tgt = np.zeros(6)
+        expert.stats = EpisodeStats()
+        expert.recovery_steps = 8
+        expert.waypoint = np.array([0.5, 0.0, 0.0])
+        position = np.zeros(3)
+        expert.reference = position.copy()
+        expert.palm = lambda: (position.copy(), np.eye(3))
+        expert.fk = lambda _: expert.palm()
+        expert.speed, expert.tolerance, expert.drift = 0.3, 0.010, 0.045
+        row = [0.015, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+        def advance(values, _):
+            position[0] += values[0]
+
+        expert.advance = advance
+        for _ in range(8):
+            expert.step(row, 1.0, noisy=False)
+        self.assertEqual(expert.recovery_steps, 0)
+        expert.pending.extend([{"type": "joint_delta", "values": row, "gripper": 1.0}] * 2)
+        expert.step(row, 1.0, noisy=False)
+        self.assertEqual(expert.recovery_steps, 0)
+        self.assertEqual(len(expert.pending), 1)
+        np.testing.assert_allclose(expert.reference, position)
+
     def test_dagger_restarts_pickup_after_learner_drops_the_tray_bolt(self):
         from unittest.mock import Mock, patch
 

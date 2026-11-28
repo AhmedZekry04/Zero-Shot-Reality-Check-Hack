@@ -117,12 +117,15 @@ class MixedExpert(Expert):
 
         if expert_used:
             self.stats.expert_steps += 1
-            self.recovery_steps = max(0, self.recovery_steps - 1)
+            recovering = self.recovery_steps > 0
+            if recovering:
+                self.recovery_steps -= 1
             self.advance(dq, grip)
             self._check_grasp()
             if not self.recovery_steps:
-                self.reference = waypoint_setpoint(self.reference, self.waypoint, self.speed)[0]
-                self.distance = np.linalg.norm(self.waypoint - self.palm()[0])
+                current = self.palm()[0]
+                self.reference = current if recovering else waypoint_setpoint(self.reference, self.waypoint, self.speed)[0]
+                self.distance = np.linalg.norm(self.waypoint - current)
             self.stalled_steps = 0
             return
 
