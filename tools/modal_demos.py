@@ -14,7 +14,7 @@ import modal
 from tools.demo_subset import build_subset
 from tools.generate_demos import (
     ROOT, generate_shard, gl_renderer, merge_shards, packed_shards, pick_variants,
-    shard_arguments, verify_merged,
+    shard_arguments, variant_quotas, verify_merged, write_recorder_collection,
 )
 
 ENGINE = Path(os.environ.get("RC_ENGINE_DIR", Path.home() / "data" / "pack2" /
@@ -26,13 +26,27 @@ GPUS = os.environ.get("RC_DEMO_GPU", "L4,A10,T4").split(",")
 H100_MAX_CONTAINERS = int(os.environ.get("RC_H100_MAX_CONTAINERS", "10"))
 H100_CPU, H100_MEMORY = 32, 65536
 POLICY_IMAGE = "ghcr.io/lucasucal/rc-policy@sha256:35798e9e7beb1bad67e375b3b8b6ad4173672dd4bd72c33e182bfba9ea3850f4"
+
+
+def collection_env():
+    env = {"RC_POLICY_IMAGE": POLICY_IMAGE}
+    if modal.is_local():
+        published = ENGINE.parent / "PUBLISHED_FROM"
+        if published.is_file():
+            env["RC_ENGINE_COMMIT"] = published.read_text().strip()
+        if subprocess.run(["git", "diff", "--quiet", "HEAD", "--", "policy/skills.py"], cwd=ROOT).returncode == 0:
+            env["RC_EXPERT_COMMIT"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    return env
+
+
 image = (
     modal.Image.from_registry(POLICY_IMAGE, setup_dockerfile_commands=["USER root", "ENTRYPOINT []"])
     .env({"MUJOCO_GL": "egl", "PYTHONPATH": "/work:/engine", "OPENBLAS_NUM_THREADS": "1",
-          "OMP_NUM_THREADS": "1", "NVIDIA_DRIVER_CAPABILITIES": "compute,utility,graphics"})
+          "OMP_NUM_THREADS": "1", "NVIDIA_DRIVER_CAPABILITIES": "compute,utility,graphics", **collection_env()})
     .workdir("/work")
     .add_local_dir(ENGINE / "rc_engine", "/engine/rc_engine", ignore=["**/__pycache__"])
     .add_local_dir(ROOT / "tools", "/work/tools", ignore=["**/__pycache__"])
+    .add_local_file(ROOT / "infra/recording_schema.py", "/work/infra/recording_schema.py")
     .add_local_dir(ROOT / "policy", "/work/policy", ignore=["**/__pycache__"])
     .add_local_dir(ROOT / "training", "/work/training")
 )
@@ -133,9 +147,17 @@ def merge(run):
     volume.reload()
     target = run_path(run)
     shards = [p.parent for p in (target / "shards").glob("*/report.json")]
+    recorder_shards = [shard for shard in shards if (shard / "recorder-v2" / "dataset.json").is_file()]
+    if recorder_shards and len(recorder_shards) != len(shards):
+        raise ValueError("cannot combine recorder-v2 shards with legacy or incomplete recorder exports")
     out = target / "merged"
     merge_shards(shards, out)
     report = verify_merged(out)
+    if recorder_shards:
+        recorder_out = target / "recorder-v2"
+        card = write_recorder_collection(shards, recorder_out, copy_archives=True)
+        report["recorder_v2"] = {"path": f"modal://zeroshot-lerobot-demos/{run}/recorder-v2",
+                                 "families": card["families"], "totals": card["totals"]}
     (target / "merge-report.json").write_text(json.dumps(report, indent=2) + "\n")
     volume.commit()
     return report
@@ -153,12 +175,12 @@ def subset(run, budget):
 
 
 @app.local_entrypoint()
-def main(run: str, seed_start: int = 0, seed_stop: int = 5, variants: str = "all",
+def main(run: str, seed_start: int = 30000, seed_stop: int = 30005, variants: str = "all",
          episodes_per_variant: int = 5, seeds_per_worker: int = 25, noise: float = 0.05,
          combine: bool = False, merge_only: bool = False, report_out: str = "",
          extra_distractors: bool = False, backend: str = "h100", successful_per_variant: int = 0,
          subset_budget_bytes: int = 0, processes_per_gpu: int = 48, successes_per_process: int = 2,
-         sweep_process_counts: str = "", probe_h100: bool = False):
+         sweep_process_counts: str = "", probe_h100: bool = False, family_quotas: str = ""):
     if probe_h100:
         print(json.dumps(h100_probe.remote(), indent=2), flush=True)
         return
@@ -174,9 +196,24 @@ def main(run: str, seed_start: int = 0, seed_stop: int = 5, variants: str = "all
     if backend not in workers:
         raise ValueError("backend must be h100, gpu, or cpu")
     if not merge_only:
+        if not 30000 <= seed_start < seed_stop <= 40000:
+            raise ValueError("new generation requires a seed range inside [30000, 40000)")
+        if family_quotas and successful_per_variant:
+            raise ValueError("choose either family quotas or a uniform per-variant quota")
         chosen = pick_variants(variants)
         arguments = shard_arguments(run, chosen, seed_start, seed_stop, episodes_per_variant, seeds_per_worker,
                                     successful_per_variant, noise, extra_distractors)
+        quotas = (variant_quotas(chosen, json.loads(family_quotas)) if family_quotas else
+                  {name: successful_per_variant for name in chosen})
+        if family_quotas:
+            arguments = []
+            for name, quota in quotas.items():
+                if backend == "h100":
+                    arguments.extend(packed_shards(run, [name], seed_start, seed_stop, quota,
+                                                   min(quota, successes_per_process), noise, extra_distractors))
+                else:
+                    arguments.extend(shard_arguments(run, [name], seed_start, seed_stop, 0, seeds_per_worker,
+                                                     quota, noise, extra_distractors))
         if backend == "h100":
             if not 1 <= processes_per_gpu <= 48:
                 raise ValueError("processes per GPU must be in [1, 48]")
@@ -203,7 +240,7 @@ def main(run: str, seed_start: int = 0, seed_stop: int = 5, variants: str = "all
         print(f"protective stops: {sum(r['protective_stops'] for r in reports)}")
         if report_out:
             Path(report_out).write_text(json.dumps(reports, indent=2) + "\n")
-        underfilled = [name for name, count in per_variant.items() if count < successful_per_variant]
+        underfilled = [name for name, count in per_variant.items() if count < quotas[name]]
         if underfilled:
             raise RuntimeError(f"seed range exhausted below success quota: {', '.join(underfilled)}")
         combine = combine and successful > 0

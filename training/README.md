@@ -4,7 +4,7 @@ The generator runs privileged MuJoCo physics separately from the policy. Point i
 
 ## Modal
 
-Run from the policy repository root with Modal configured for the shared workspace. The example below shows the seed allocation; use the upstream safe expert and the agreed recorder v2 contract before starting a new production run.
+Run from the policy repository root with Modal configured for the shared workspace. The generator uses the shared, safety-previewed expert and exports LeRobot plus recorder-v2.
 
 ```sh
 RC_ENGINE_DIR=/path/to/practice/engine modal run -m tools.modal_demos \
@@ -22,14 +22,11 @@ Modal defaults to the H100 backend, with up to 48 separate EGL processes packed 
 
 An explicit `--backend gpu` selects the older single-process fallback list (`RC_DEMO_GPU=L4,A10,T4`), while `--backend cpu` uses OSMesa. The logs and shard reports identify the actual OpenGL renderer.
 
-The historical a4979fc baseline was launched before the new seed allocation, with `[40000, 42000)`:
-
-```sh
-modal run -m tools.modal_demos --run zip-a4979fc-h100-shared-baseline --seed-start 40000 --seed-stop 42000 \
-  --successful-per-variant 44 --combine
-```
+The historical a4979fc run `zip-a4979fc-h100-shared-baseline` predates the new seed allocation and used `[40000, 42000)`. The current Modal generation command rejects ranges outside `[30000, 40000)`.
 
 With a success quota, the H100 backend divides each variant's quota and seed range into disjoint stripes (`--successes-per-process` sets the maximum successes per stripe). Other backends use one worker per variant. This overrides the attempt cap and the shard size; reaching the end of the seed range below quota prevents automatic merge.
+
+Alternatively, pass `--family-quotas '{"bolt_bore":176,"nut_pocket":264,"tray":308,"washer_bore":132,"stack":44,"sequence":88}'` for all 23 variants. Family quotas split evenly over selected members, with remainders assigned by task ID; do not combine this option with `--successful-per-variant`.
 
 After merging, a size-limited LeRobot subset can be built on the Volume without downloading the full dataset:
 
@@ -53,6 +50,8 @@ MUJOCO_GL=osmesa python -m tools.generate_demos --engine-dir /path/to/practice/e
 The 23 training variants cover legal fit pairs for the seven primary kit parts, all seven tray placements, washer stacking and ordered two- and three-part tasks. M12–M20 nuts and washers are clutter, not separate task targets. The wider profile uses engine collision rejection, checks part outlines against the spawn region, and rejects layouts without a joint- and box-constrained kinematic approach to each required part and seat. A level approach near a side edge can send wrist 2 out of the box even when the palm is inside. The layout check samples every arm origin along a nominal joint-space path from HOME to the approach pose; this is an early filter, not a guarantee that a differently oriented grasp or noisy execution is safe. The four room assets vary wall appearance; the tabletop's existing texture is tinted, not replaced.
 
 The dataset uses three 640×360 RGB videos at 20 Hz. A failed screening attempt is not recorded. A successful rollout is replayed with the same seed and action noise; the generator rejects a replay that changes the outcome or frame count. The observation is from the noisy trajectory, but the arm label is the predicted next measured absolute joint pose after a clean, one-step MuJoCo servo rollout from the same state. The gripper label is the current command. Both clean and DART-perturbed moves are previewed against the SafetyBox, including flange speed at physics substeps. Any engine protective stop is discarded and counted. Shard reports and merged `dart_provenance.json` track the noise configuration, realized RMS and goal-capture pose. Goal sample PNGs stay separate from LeRobot observations so its feature schema matches the real data.
+
+Recorder-v2 is a separate archive under `recorder-v2/` in each shard and at `/RUN/recorder-v2/` on the Volume after merge. It records the **guarded clean joint command delta**, not the LeRobot next-measured absolute target; grip remains absolute. Each NPZ has 256×144 wrist/left/right views, separate HOME goal images, privileged part/fixture/camera/goal labels, and the original step and phase. No more than five unchanged-gripper idle rows at ≤0.001 rad are kept in each hold run. `chunk_start` marks gaps; the dense LeRobot timeline is untouched. `dataset.json` and the task receipts carry quota, seed, outcome, and source metadata.
 
 The BC trainer in the v13 policy image takes two local datasets. Download the LeRobot `meta/`, `data/`, and `videos/` directories from Hugging Face `w3joe/reality-check-dataset@v3.0`; by default the trainer looks in `~/data/reality-check-dataset-v3.0`. Pack 60b22ac lists 93 real episodes, but the published v3.0 snapshot at `39a058fa0a71ab0ae60dbdc14a83bab9e4964551` contains 90.
 

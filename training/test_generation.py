@@ -8,7 +8,10 @@ from rc_engine.schema import JointDelta
 from rc_engine.tasks.tabletop import GOAL_ARM_Q
 
 from policy.skills import Expert, arm_box_path_margin, arm_box_points
-from tools.generate_demos import DISTRACTORS, FEATURES, PROFILE, TASKS, packed_shards, pick_variants, shard_arguments
+from tools.generate_demos import (
+    DISTRACTORS, FEATURES, PROFILE, TASKS, packed_shards, pick_variants, shard_arguments, variant_quotas,
+)
+from tools.recorder_v2 import IdleGate
 from tools.train_augment import augment_rgb, measured_delta
 from tools.training_sim import TrainingEnv, load_profile, load_tasks
 
@@ -159,6 +162,22 @@ class TrainingGenerationTest(unittest.TestCase):
         for name in ("bolt", "nut"):
             self.assertEqual([(start, stop, count) for _, variant, start, stop, count, _, _ in groups if variant == name],
                              [(100, 120, 2), (120, 140, 2), (140, 161, 1)])
+
+    def test_family_quota_distributes_remainder_across_variants(self):
+        variants = ["train_m30b_tray", "train_m16b_tray", "train_washer_on_bolt"]
+        self.assertEqual(variant_quotas(variants, {"tray": 5, "stack": 1}),
+                         {"train_m16b_tray": 3, "train_m30b_tray": 2, "train_washer_on_bolt": 1})
+        with self.assertRaises(ValueError):
+            variant_quotas(variants, {"tray": 1, "stack": 1})
+
+    def test_idle_cap_resets_on_gripper_change(self):
+        gate = IdleGate()
+        hold = np.zeros(6)
+        self.assertEqual(gate.step(hold, 0.0, "close"), (False, True))
+        self.assertEqual([gate.step(hold, 0.0, "close") for _ in range(7)],
+                         [(True, True)] * 5 + [(True, False)] * 2)
+        self.assertEqual(gate.step(hold, 1.0, "close"), (False, True))
+        self.assertEqual(gate.step(hold, 1.0, "close"), (True, True))
 
     def test_standing_bolt_and_ordered_sequence(self):
         tasks = load_tasks(TASKS)

@@ -1,8 +1,10 @@
 """Generate successful seed-indexed LeRobot v3 demonstrations."""
 import argparse
+from collections import Counter
 import json
 import os
 from pathlib import Path
+from shutil import copyfile
 import sys
 import time
 
@@ -31,6 +33,40 @@ def pick_variants(value):
     if len(chosen) != len(set(chosen)) or set(chosen) - set(names):
         raise ValueError(f"expected unique task IDs from {', '.join(names)}")
     return chosen
+
+
+def task_families():
+    families = {}
+    for task in json.loads(TASKS.read_text())["tasks"]:
+        goals = task["goals"]
+        goal = goals[-1]
+        if goal.get("on"):
+            family = "stack"
+        elif len(goals) > 1:
+            family = "sequence"
+        elif goal["seat"] == "tray":
+            family = "tray"
+        else:
+            part = next(part["part"] for part in task["parts"] if part["id"] == goal["part"])
+            family = {"bolt": "bolt_bore", "nut": "nut_pocket", "washer": "washer_bore"}[part.split("_", 1)[0]]
+        families[task["task_id"]] = family
+    return families
+
+
+def variant_quotas(variants, family_quotas):
+    families = task_families()
+    members = {family: sorted(name for name in variants if families[name] == family)
+               for family in sorted({families[name] for name in variants})}
+    if not isinstance(family_quotas, dict) or set(members) != set(family_quotas):
+        raise ValueError(f"provide quotas for the selected families: {', '.join(members)}")
+    counts = {}
+    for family, names in members.items():
+        quota = family_quotas[family]
+        if type(quota) is not int or quota < len(names):
+            raise ValueError(f"{family} quota must allow at least one episode per variant")
+        per_variant, extra = divmod(quota, len(names))
+        counts.update({name: per_variant + (i < extra) for i, name in enumerate(names)})
+    return counts
 
 
 def shard_arguments(run, variants, seed_start, seed_stop, episodes_per_variant, seeds_per_worker,
@@ -102,6 +138,7 @@ def generate(variant, start, stop, limit, out, noise=0.05, profile=PROFILE, *,
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
     from PIL import Image
     from policy.skills import Expert
+    from tools.recorder_v2 import Recorder
     from tools.training_sim import RejectedLayout, TrainingEnv, engine_revision, load_profile, load_tasks
 
     if not (0 <= start < stop and limit >= 0 and success_limit >= 0 and 0 <= noise <= 1):
@@ -161,9 +198,15 @@ def generate(variant, start, stop, limit, out, noise=0.05, profile=PROFILE, *,
                         sample.update({cam: obs.images[cam].copy() for cam in CAMERAS})
                     record(obs, *args)
 
+                recorder = Recorder()
+                recorder.reset()
                 expert.record = record_with_sample
+                expert.record_command = recorder.capture
                 env.render = True
-                replay = expert.run(seed)
+                try:
+                    replay = expert.run(seed)
+                finally:
+                    expert.record_command = None
                 if replay == "protective_stop":
                     ds.clear_episode_buffer(delete_images=True)
                     item.update(success=False, status=replay, protective_stop=env.protective_stop)
@@ -172,6 +215,12 @@ def generate(variant, start, stop, limit, out, noise=0.05, profile=PROFILE, *,
                     raise RuntimeError(f"rendered replay diverged from seed {seed} physics screening")
                 else:
                     ds.save_episode()
+                    archive = out / "recorder-v2" / "shards" / variant / f"{seed}.npz"
+                    archive.parent.mkdir(parents=True, exist_ok=True)
+                    recorder.save(archive, expert, seed)
+                    item["recorder_v2_frames"] = len(recorder.rows)
+                    item["recorder_v2_idle_seen"] = recorder.idle_seen
+                    item["recorder_v2_idle_kept"] = sum(row["idle"] for row in recorder.rows)
                     item["dart_rms_rad"] = float(np.sqrt(np.mean(noise_squares)))
                     item["goal_capture"] = env.episode_goal.capture
                     if keep_sample:
@@ -187,14 +236,18 @@ def generate(variant, start, stop, limit, out, noise=0.05, profile=PROFILE, *,
         env.close()
         if ds is not None:
             ds.finalize()
-    report = {"variant": variant, "seed_start": start, "seed_stop": stop,
+    report = {"variant": variant, "seed_start": start, "seed_stop": stop, "success_quota": success_limit,
               "attempted": len(episodes), "successful": sum(ep["success"] for ep in episodes),
               "engine_revision": revision,
               "protective_stops": sum(ep["status"] == "protective_stop" for ep in episodes),
               "worker_seconds": time.perf_counter() - tick, "episodes": episodes,
               "render_backend": render_backend, "renderer": renderer,
+              "engine_commit": os.environ.get("RC_ENGINE_COMMIT"),
+              "expert_commit": os.environ.get("RC_EXPERT_COMMIT"),
+              "policy_image": os.environ.get("RC_POLICY_IMAGE"),
               "extra_distractors": distractors is not None}
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    write_recorder_collection([out], out / "recorder-v2")
     print(f"{variant}: {report['successful']}/{report['attempted']} successes; "
           f"{report['protective_stops']} protective stops", flush=True)
     return report
@@ -228,14 +281,81 @@ def merge_shards(shards, out):
     if len(revisions) != 1 or None in revisions:
         raise ValueError("merge requires shards from the same safety-enabled engine revision")
     aggregate_datasets([f"training/{p.parent.name}" for p in included], "training/merged",
-                       roots=included, aggr_root=out)
+                       roots=included, aggr_root=out, concatenate_videos=False, concatenate_data=False)
     (out / "dart_provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
     (out / "engine_revision.txt").write_text(revisions.pop() + "\n")
 
 
-def verify_merged(out):
-    from collections import Counter
+def write_recorder_collection(shards, out, *, copy_archives=False):
+    from infra.recording_schema import FIELDS, HEIGHT, IDLE_CAP, IDLE_RAD, PHASES, WIDTH
+    from policy.skills import EXPERT_CAMERAS
 
+    counters = ("attempted", "kept", "stops", "failed", "quota", "raw_frames", "raw_idle", "kept_frames", "kept_idle")
+    tasks = {}
+    settings = None
+    family_of = task_families()
+    for shard in sorted(shards):
+        report = json.loads((shard / "report.json").read_text())
+        if "success_quota" not in report:
+            raise ValueError("recorder-v2 collection requires recorder-v2 shard reports")
+        current = {key: report[key] for key in ("engine_commit", "expert_commit", "policy_image", "render_backend")}
+        current["engine_revision"] = report["engine_revision"]
+        if settings is None:
+            settings = current
+        elif current != settings:
+            raise ValueError("mixed recorder-v2 collection settings")
+        task = report["variant"]
+        row = tasks.setdefault(task, dict(
+            task=task, family=family_of[task], seed_range=[report["seed_start"], report["seed_stop"]],
+            **current, files=[], stop_rows=[], **dict.fromkeys(counters, 0)))
+        row["seed_range"] = [min(row["seed_range"][0], report["seed_start"]),
+                             max(row["seed_range"][1], report["seed_stop"])]
+        row["attempted"] += report["attempted"]
+        row["quota"] += report["success_quota"]
+        for episode in report["episodes"]:
+            if not episode["success"]:
+                if episode["status"] == "protective_stop":
+                    row["stops"] += 1
+                    row["stop_rows"].append(episode)
+                else:
+                    row["failed"] += 1
+                continue
+            name = Path("shards") / task / f"{episode['seed']}.npz"
+            if str(name) in row["files"]:
+                raise ValueError(f"overlapping recorder-v2 episode: {name}")
+            if copy_archives:
+                dest = out / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                copyfile(shard / "recorder-v2" / name, dest)
+            row["files"].append(str(name))
+            row["kept"] += 1
+            row["raw_frames"] += episode["steps"]
+            row["raw_idle"] += episode["recorder_v2_idle_seen"]
+            row["kept_frames"] += episode["recorder_v2_frames"]
+            row["kept_idle"] += episode["recorder_v2_idle_kept"]
+    if not tasks:
+        raise ValueError("no recorder-v2 shard reports")
+    families = {}
+    totals = Counter()
+    for task, row in sorted(tasks.items()):
+        receipt = out / "receipts" / f"{task}.json"
+        receipt.parent.mkdir(parents=True, exist_ok=True)
+        receipt.write_text(json.dumps(row, indent=2) + "\n")
+        counts = {key: row[key] for key in counters}
+        families.setdefault(row["family"], Counter()).update(counts)
+        totals.update(counts)
+    card = dict(schema_version=2, **settings, resolution=[WIDTH, HEIGHT], image_dtype="uint8",
+                cameras=EXPERT_CAMERAS, fields=FIELDS, phase_ids=PHASES,
+                world_frame="MuJoCo world; table at z=0; quaternion wxyz",
+                seed_range_half_open=[min(row["seed_range"][0] for row in tasks.values()),
+                                      max(row["seed_range"][1] for row in tasks.values())],
+                idle_frame_cap=IDLE_CAP, idle_command_rad=IDLE_RAD, families=families, totals=totals,
+                tasks=[tasks[task] for task in sorted(tasks)])
+    (out / "dataset.json").write_text(json.dumps(card, indent=2) + "\n")
+    return card
+
+
+def verify_merged(out):
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
     ds = LeRobotDataset("training/merged", root=out, video_backend="pyav")

@@ -293,6 +293,7 @@ class Expert:
     motion = None
     box_preview = False
     noise_all_moves = False
+    record_command = None
 
     def __init__(self, task: str, noise: float, record=False, debug=False, *,
                  catalog=None, max_steps: int = 900, headless: bool = False,
@@ -522,6 +523,8 @@ class Expert:
         if self.motion is not None and not self.box_preview:
             exe = self.motion.step(self.q_tgt, exe)
 
+        if self.record_command is not None:
+            self.record_command(self, nominal, grip)
         if callable(self.record):
             if clean_next is None:
                 raise RuntimeError("next-measured recording requires the safety-enabled practice engine")
@@ -545,6 +548,7 @@ class Expert:
 
     def go(self, xy, z, r_des, grip, hold=0, vmax=0.30, tol=0.010, max_steps=180, label="", rot_tol=None, *, transit=False):
         """Move the palm site to (xy, z) with orientation r_des; or hold still for `hold` steps."""
+        self.phase = label or "carry"
         wp = np.array([xy[0], xy[1], z])
         still, done, n = 0, 0, 0
         last = self.palm()[0]
@@ -1078,7 +1082,7 @@ class Expert:
         self.home_r = self.palm()[1]
         self.instruction = env.spec.instruction or ""
         try:
-            for goal in env.task.goals:
+            for self.active_goal, goal in enumerate(env.task.goals):
                 name = goal.part
                 kind = env.seats[goal.seat].kind if goal.seat in env.seats else ""
                 bolt = env.task.part(name).part.shape == "bolt"
@@ -1095,7 +1099,8 @@ class Expert:
                 if self.goal_attempts > 1 and env.task.ordered and not env._goal_ok(goal):
                     break
             p, r = self.palm()
-            self.go(p[:2], p[2], r, 1.0, hold=30 if self.goal_attempts == 1 else 40)
+            self.active_goal = -1
+            self.go(p[:2], p[2], r, 1.0, hold=30 if self.goal_attempts == 1 else 40, label="settle")
         except EpisodeDone:
             pass
         if self.protective_stop is not None or getattr(env, "protective_stop", None) is not None:
