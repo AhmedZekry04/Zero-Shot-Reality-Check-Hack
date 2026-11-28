@@ -15,9 +15,12 @@ nut yaw is the angle of a flat's outward normal (mod 60 degrees); positions are 
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
+import itertools
+import math
+
 import numpy as np
 
 from .camera_geometry import HEIGHT, WIDTH, camera_rig
@@ -105,6 +108,16 @@ def _width_profile(points, axis2d):
     return width(a), width(b), lo, hi
 
 
+# Lying-bolt blob size vs kit dimensions, fitted on 84 validation bolts: length ~1.07 x (L + head), width ~1.10 x head AF.
+LEN_FACTOR, WIDTH_FACTOR = 1.07, 1.10
+
+
+def _bolt_cost(total, width, sku, scale=0.0):
+    _, l, hh, af = BOLTS[sku]
+    return ((math.log(max(total, 1.0) / (LEN_FACTOR * (l + hh))) - scale) / 0.06) ** 2 + (
+        (math.log(max(width, 1.0) / (WIDTH_FACTOR * af)) - scale) / 0.09) ** 2
+
+
 def classify_blob(camera, contour, filled_area_px, hole_area_px, image_shape, prefer=None):
     """Return a Detection for one blob, or None if it does not look like a kit part."""
     px = contour.reshape(-1, 2).astype(float)
@@ -128,9 +141,9 @@ def classify_blob(camera, contour, filled_area_px, hole_area_px, image_shape, pr
             if wa > wb:
                 axis2d = -axis2d
             total = hi - lo
-            sku = min(BOLTS, key=lambda k: abs(0.95 * (BOLTS[k][1] + BOLTS[k][2]) - total))
+            sku = min(BOLTS, key=lambda k: _bolt_cost(total, width, k))
             d, l, hh, af = BOLTS[sku]
-            err = abs(0.95 * (l + hh) - total) / (0.95 * (l + hh))
+            err = abs(LEN_FACTOR * (l + hh) - total) / (LEN_FACTOR * (l + hh))
             z_c = TABLE_Z + 0.5 * af / 1000
             pts_c = _on_plane(camera, px, image_shape, z_c)[:, :2] * 1000.0
             s = pts_c @ axis2d
@@ -244,3 +257,37 @@ def merge(*inventories, radius=0.03):
         if all(np.linalg.norm(det.position[:2] - k.position[:2]) >= radius for k in kept):
             kept.append(det)
     return kept
+
+
+def assign_bolts(dets):
+    """The kit holds one bolt of each size: give the lying bolts their sizes jointly. A room can make every blob
+    read 15-20% large; one shared scale (prior: none) plus length and head-width residuals keeps the ranking, and
+    head widths (AF ratios 1.5 and 1.28) separate M16/M24 from M24/M30 where length ratios (both ~1.40) cannot."""
+    bolts = [d for d in dets if d.kind == "bolt" and d.pose == "lying" and "width" in d.size_mm and d.score > 0.31]
+    if len(bolts) < 2:
+        return list(dets)
+    bolts = sorted(bolts, key=lambda d: -d.score)[:len(BOLTS)]
+    if len({d.sku for d in bolts}) == len(bolts):
+        return list(dets)  # no two bolts claim one size: the per-bolt sizes stand
+    best = None
+    for skus in itertools.permutations(BOLTS, len(bolts)):
+        resid = []
+        for d, k in zip(bolts, skus):
+            _, l, hh, af = BOLTS[k]
+            resid.append((math.log(max(d.size_mm["length"], 1.0) / (LEN_FACTOR * (l + hh))), 0.06))
+            resid.append((math.log(max(d.size_mm["width"], 1.0) / (WIDTH_FACTOR * af)), 0.09))
+        w = [1 / sd ** 2 for _, sd in resid]
+        scale = sum(v * wi for (v, _), wi in zip(resid, w)) / (sum(w) + 1 / 0.10 ** 2)
+        cost = sum(((v - scale) / sd) ** 2 for v, sd in resid) + (scale / 0.10) ** 2
+        if best is None or cost < best[0]:
+            best = (cost, skus)
+    relabel = {id(d): k for d, k in zip(bolts, best[1])}
+    out = []
+    for d in dets:
+        sku = relabel.get(id(d))
+        if sku is None or sku == d.sku:
+            out.append(d)
+            continue
+        z_c = TABLE_Z + 0.5 * BOLTS[sku][3] / 1000
+        out.append(replace(d, sku=sku, position=np.array([d.position[0], d.position[1], z_c])))
+    return out

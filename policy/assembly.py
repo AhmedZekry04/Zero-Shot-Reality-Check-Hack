@@ -19,7 +19,7 @@ from .skills import (
     axis_turn, grasp_target, palm_down_rotation,
     ROBOT_HOME_Q, limit_joint_step, palm_kinematics, yaw,
 )
-from .topdown import NUTS as NUT_DIMS, inventory as topdown_inventory, merge as topdown_merge
+from .topdown import NUTS as NUT_DIMS, assign_bolts, inventory as topdown_inventory, merge as topdown_merge
 
 MIN_CONFIDENCE = 0.50
 # Active perception: at HOME the parked gripper hides parts from the left camera and the wrist camera sees the
@@ -31,7 +31,8 @@ SURVEY = __import__("os").environ.get("ZS_SURVEY", "1") != "0"  # A/B switch for
 TOPDOWN = __import__("os").environ.get("ZS_TOPDOWN", "1") != "0"  # classical wrist inventory (policy/topdown.py)
 DIAG = __import__("os").environ.get("ZS_DIAG", "0") == "1"  # evaluation-only logging
 CARRIED_REFINE = __import__("os").environ.get("ZS_CARRIED_REFINE", "1") != "0"
-TIP_OVER = __import__("os").environ.get("ZS_TIP", "1") != "0"  # push nuts standing on a flat over before picking
+TIP_OVER = __import__("os").environ.get("ZS_TIP", "1") != "0"
+NEAR_HEAD = __import__("os").environ.get("ZS_NEAR_HEAD", "1") != "0"  # hole insertions: grasp near the head (less tilt)  # push nuts standing on a flat over before picking
 CLOSED_PAD_TIP = 0.1381  # palm to closed fingertips (engine, 2F-140 closed); open: OPEN_PAD_TIP 0.1146
 ACT_BUDGET = 90.0
 STOP_PLANNING = 85.0
@@ -81,7 +82,7 @@ def _topdown_detections(obs, fixture):
 def _topdown_poses(obs, fixture, *, detections=None):
     """Measured inventory from the wrist camera, as PartPose objects keyed by SKU (best score per SKU)."""
     found = {}
-    dets = _topdown_detections(obs, fixture) if detections is None else detections
+    dets = assign_bolts(_topdown_detections(obs, fixture) if detections is None else detections)
     for det in sorted(dets, key=lambda d: -d.score):
         kind, size, length = re.fullmatch(r"(bolt|nut|washer)_m(\d+)(?:x(\d+))?", det.sku).groups()
         observation = PartObservation(det.sku, kind, int(size), tuple(float(v) for v in det.position),
@@ -464,7 +465,8 @@ class AssemblyPlanner(CameraPlanner):
         joints = obs["proprio"]["joint_pos"]
         _, reference, _ = palm_kinematics(joints)
         axis = _axis(part)
-        stack = part.part.kind == "bolt" and bool(step.on_part_id)
+        stack = part.part.kind == "bolt" and (bool(step.on_part_id) or (
+            NEAR_HEAD and step.target_seat_id.startswith("bore") and part.part.size_mm <= 24))
         grasp = grasp_target(step.part_id, np.asarray(part.part.position), axis, _flats_reference(reference, part),
                              near_head=stack) if axis is not None else None
         if grasp is None:
@@ -541,6 +543,10 @@ class AssemblyPlanner(CameraPlanner):
         raised[2] = max(raised[2], hover[2])
         obs = yield _Move(raised, carried_rotation, 0.0)
         obs = yield _Move(hover, rotation, 0.0)
+        if DIAG:
+            p_now = palm_kinematics(obs["proprio"]["joint_pos"])[0]
+            print(f"[diag] probe hover part={step.part_id} center_est={np.round(p_now - offset, 4).tolist()} "
+                  f"grasp_palm={np.round(grasp_palm, 4).tolist()} part_est={np.round(part.part.position, 4).tolist()}", flush=True)
         frames = self._frames(obs)
         joints = obs["proprio"]["joint_pos"]
         if CARRIED_REFINE and step.target_seat_id and part.part.kind in ("bolt", "washer"):
@@ -577,6 +583,10 @@ class AssemblyPlanner(CameraPlanner):
             part.part.kind == "washer" and step.target_seat_id) else 0.002
         lower = center + offset + release_clearance * UP
         obs = yield _Move(lower, rotation, 0.0, tolerance=0.005)
+        if DIAG:
+            p_now = palm_kinematics(obs["proprio"]["joint_pos"])[0]
+            print(f"[diag] probe release part={step.part_id} seat={np.round(center, 4).tolist()} "
+                  f"center_est={np.round(p_now - offset, 4).tolist()} palm_dz_mm={1000 * (p_now[2] - lower[2]):.1f}", flush=True)
         obs = yield _Move(lower, rotation, 1.0, hold=18)
         obs = yield _Move(lower + 0.10 * UP, rotation, 1.0)
         missed = self._missed_placement(obs, step, center, fixture)
