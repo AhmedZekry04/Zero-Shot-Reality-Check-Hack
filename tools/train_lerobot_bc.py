@@ -13,8 +13,8 @@ from policy.net import BCNet, CAMS, CHUNK, HOME_Q, IMG_H, IMG_W, MAX_STEP, instr
 from tools.train_augment import augment_rgb, measured_delta
 
 
-def action_chunks(action, state, episodes):
-    deltas = measured_delta(action, state)
+def action_chunks(action, state, episodes, *, clean_delta=None):
+    deltas = measured_delta(action, state) if clean_delta is None else clean_delta.copy()
     deltas[:, :6] /= MAX_STEP
     frames = np.arange(len(episodes))
     ends = np.r_[np.flatnonzero(episodes[1:] != episodes[:-1]), len(episodes) - 1]
@@ -47,7 +47,7 @@ def mixed_indices(sim, real, size, real_fraction, rng):
 
 
 class Source:
-    def __init__(self, root, repo_id, rng):
+    def __init__(self, root, repo_id, rng, *, prefer_clean=False):
         from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
         if not (root / "meta/info.json").is_file():
@@ -56,9 +56,12 @@ class Source:
         if self.dataset.fps != 20:
             raise ValueError(f"expected 20 Hz data: {root}")
         cols = ["observation.state", "action", "episode_index"]
+        if prefer_clean and "action.clean_delta" in self.dataset.features:
+            cols.append("action.clean_delta")
         rows = self.dataset.hf_dataset.select_columns(cols).with_format("numpy")[:]
         self.states = rows["observation.state"]
-        self.targets = action_chunks(rows["action"], self.states, rows["episode_index"])
+        self.targets = action_chunks(rows["action"], self.states, rows["episode_index"],
+                                     clean_delta=rows.get("action.clean_delta"))
         self.train, self.valid = split_episodes(rows["episode_index"], rng)
 
     def sample(self, i, augment, rng):
@@ -105,6 +108,8 @@ def main():
     parser.add_argument("--real-data", type=Path, default=Path.home() / "data" / "reality-check-dataset-v3.0",
                         help="local real LeRobot v3 dataset (default: %(default)s)")
     parser.add_argument("--real-fraction", type=float, default=0.15)
+    parser.add_argument("--sim-action", choices=("clean", "measured"), default="clean",
+                        help="prefer clean commands when present, or force legacy measured labels")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--steps", type=int, default=15000)
     parser.add_argument("--batch", type=int, default=32)
@@ -116,7 +121,8 @@ def main():
         parser.error("expected 10–20% real, positive steps and batch, and 1–16 execution steps")
     rng = np.random.default_rng(args.seed)
     torch.manual_seed(args.seed)
-    sources = (Source(args.data, "training/sim", rng), Source(args.real_data, "w3joe/reality-check-dataset", rng))
+    sources = (Source(args.data, "training/sim", rng, prefer_clean=args.sim_action == "clean"),
+               Source(args.real_data, "w3joe/reality-check-dataset", rng))
     device = "cuda" if torch.cuda.is_available() else "cpu"
     net = BCNet().to(device)
     opt = torch.optim.AdamW(net.parameters(), lr=1e-3, weight_decay=1e-4)

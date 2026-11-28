@@ -28,6 +28,17 @@ class TrainBCTest(unittest.TestCase):
         np.testing.assert_allclose(targets[0, :4, 0], [0.5, 1.0, 0.0, 0.0], atol=1e-6)
         np.testing.assert_array_equal(targets[0, :4, 6], [0.0, 1.0, 1.0, 1.0])
 
+    def test_clean_delta_chunks_do_not_subtract_measured_state(self):
+        from tools.train_lerobot_bc import action_chunks
+
+        state = np.ones((2, 7), dtype=np.float32)
+        clean = np.zeros_like(state)
+        clean[:, 0] = [0.025, -0.05]
+        clean[:, 6] = [0.0, 1.0]
+        targets = action_chunks(state, state, np.array([0, 0]), clean_delta=clean)
+        np.testing.assert_allclose(targets[0, :3, 0], [0.5, -1.0, 0.0])
+        np.testing.assert_array_equal(targets[0, :3, 6], [0.0, 1.0, 1.0])
+
 
 if __name__ == "__main__":
     unittest.main()

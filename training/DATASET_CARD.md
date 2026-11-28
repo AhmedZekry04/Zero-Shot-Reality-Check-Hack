@@ -189,3 +189,13 @@ The step gaps must not be treated as new continuous 20 Hz steps. The
 generator now writes this contract as a parallel archive with task receipts
 and a family-quota collection card; the LeRobot feature set and labels stay
 unchanged. No new production v2 data from this branch is published yet.
+
+The exact-replay generator adds `action.submitted_delta`,
+`action.commanded_target`, and `action.clean_delta` to both exports.
+`action.commanded_target` is HOME plus cumulative submitted arm deltas, which
+may differ from the engine's target if the engine applies additional limits.
+Recorder-v2 also adds the existing measured label as `action.measured_next`
+and writes `replay.submitted_delta` for dense replay across pruned idle frames.
+`acts` remains the clean corrective delta, and LeRobot's legacy `action` is
+unchanged. The trainer defaults to clean simulation commands when available and
+converts the real measured targets to deltas.

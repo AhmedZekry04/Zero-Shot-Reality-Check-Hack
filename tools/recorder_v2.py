@@ -62,10 +62,17 @@ class IdleGate:
 class Recorder:
     def reset(self):
         self.rows = []
+        self.commands = []
         self.gate = IdleGate()
         self.idle_seen = 0
 
-    def capture(self, expert, delta, grip):
+    def capture(self, expert, delta, grip, submitted, target, measured):
+        self.commands.append(np.r_[submitted, grip])
+        self.action_features = {
+            "action.submitted_delta": self.commands[-1],
+            "action.commanded_target": np.r_[target, grip],
+            "action.clean_delta": np.r_[delta, grip].astype(np.float32),
+        }
         phase = expert.phase.split(" ", 1)[0]
         if phase not in PHASES:
             phase = "retreat" if phase == "back" else "hover" if phase == "reorient" else "carry"
@@ -81,7 +88,7 @@ class Recorder:
         fixture = env.fixture_pose
         self.rows.append(dict(
             imgs=rgb_views(expert.raw.images), props=np.r_[expert.raw.joint_pos, expert.raw.gripper].astype(np.float32),
-            acts=np.r_[delta, grip].astype(np.float32), step=expert.steps,
+            acts=self.action_features["action.clean_delta"], step=expert.steps,
             chunk_start=not self.rows or expert.steps != self.rows[-1]["step"] + 1, idle=idle,
             part_name=names, part_id=[p.part_id for p in parts], part_clutter=[n in env.active_clutter for n in names],
             part_size_mm=np.asarray([round(1000 * (p.diameter or p.hole)) for p in parts], dtype=np.int16),
@@ -91,6 +98,7 @@ class Recorder:
                                          for g in env.task.goals], dtype=np.float32),
             goal_part=[g.part for g in env.task.goals], active_goal=expert.active_goal,
             phase=PHASES.index(phase), camera=camera_rows(env),
+            **self.action_features, **{"action.measured_next": measured},
         ))
 
     def save(self, path, expert, seed):
@@ -101,6 +109,7 @@ class Recorder:
         columns = {key: np.asarray([r[key] for r in self.rows]) for key in self.rows[0]}
         columns.update(goals=goal_rgb[None], goal_eps=np.array([seed]), eps=np.full(len(self.rows), seed),
                        instr=np.full(len(self.rows), expert.instruction))
+        columns["replay.submitted_delta"] = np.asarray(self.commands, dtype=np.float64)
         with TemporaryDirectory(prefix=".recording-", dir=path.parent) as directory:
             stage = Path(directory) / path.name
             np.savez_compressed(stage, **columns)

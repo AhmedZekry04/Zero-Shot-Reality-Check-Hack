@@ -21,6 +21,9 @@ FEATURES = {
     "observation.state": {"dtype": "float32", "shape": (7,), "names": JOINTS + ["gripper_opening"]},
     "observation.velocity": {"dtype": "float32", "shape": (6,), "names": JOINTS},
     "action": {"dtype": "float32", "shape": (7,), "names": JOINTS + ["gripper_opening"]},
+    **{f"action.{name}": {"dtype": dtype, "shape": (7,), "names": JOINTS + ["gripper_opening"]}
+       for name, dtype in (("submitted_delta", "float64"), ("commanded_target", "float64"),
+                           ("clean_delta", "float32"))},
     "next.done": {"dtype": "bool", "shape": (1,), "names": None},
     **{f"observation.images.{cam}": {"dtype": "video", "shape": (360, 640, 3),
                                      "names": ["height", "width", "channels"]} for cam in CAMERAS},
@@ -186,6 +189,7 @@ def generate(variant, start, stop, limit, out, noise=0.05, profile=PROFILE, *,
                         "observation.state": np.r_[obs.joint_pos, obs.gripper].astype(np.float32),
                         "observation.velocity": obs.joint_vel.astype(np.float32),
                         "action": action, "next.done": np.array([done], dtype=bool),
+                        **recorder.action_features,
                         **{f"observation.images.{cam}": obs.images[cam] for cam in CAMERAS},
                     })
 
@@ -221,6 +225,7 @@ def generate(variant, start, stop, limit, out, noise=0.05, profile=PROFILE, *,
                     item["recorder_v2_frames"] = len(recorder.rows)
                     item["recorder_v2_idle_seen"] = recorder.idle_seen
                     item["recorder_v2_idle_kept"] = sum(row["idle"] for row in recorder.rows)
+                    item["replay_state_hash"] = env.state_hash()
                     item["dart_rms_rad"] = float(np.sqrt(np.mean(noise_squares)))
                     item["goal_capture"] = env.episode_goal.capture
                     if keep_sample:

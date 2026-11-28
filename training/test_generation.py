@@ -11,7 +11,7 @@ from policy.skills import Expert, arm_box_path_margin, arm_box_points
 from tools.generate_demos import (
     DISTRACTORS, FEATURES, PROFILE, TASKS, packed_shards, pick_variants, shard_arguments, variant_quotas,
 )
-from tools.recorder_v2 import IdleGate
+from tools.recorder_v2 import IdleGate, Recorder
 from tools.train_augment import augment_rgb, measured_delta
 from tools.training_sim import TrainingEnv, load_profile, load_tasks
 
@@ -178,6 +178,39 @@ class TrainingGenerationTest(unittest.TestCase):
                          [(True, True)] * 5 + [(True, False)] * 2)
         self.assertEqual(gate.step(hold, 1.0, "close"), (False, True))
         self.assertEqual(gate.step(hold, 1.0, "close"), (True, True))
+
+    def test_recorder_commands_replay_success_across_idle_gaps(self):
+        task = "train_m33w_bore_m16"
+        env = TrainingEnv(load_tasks(TASKS)[task], load_profile(PROFILE))
+        env.render = False
+        recorder = Recorder()
+        recorder.reset()
+        measured_joints = []
+        expert = Expert(task, 0.05, env=env, noise_all_moves=True, goal_attempts=1, safe_path_ik=True,
+                        record=lambda obs, *_: measured_joints.append(obs.joint_pos.copy()))
+        expert.record_command = recorder.capture
+        try:
+            with patch("tools.recorder_v2.rgb_views", return_value=None):
+                self.assertEqual(expert.run(100), "success")
+            expected_hash = env.state_hash()
+            self.assertLess(len(recorder.rows), len(recorder.commands))
+            for row in recorder.rows:
+                np.testing.assert_array_equal(row["action.submitted_delta"], recorder.commands[row["step"]])
+                np.testing.assert_array_equal(row["action.clean_delta"], row["acts"])
+                np.testing.assert_allclose(row["action.commanded_target"][:6],
+                                           HOME_Q + np.sum(recorder.commands[:row["step"] + 1], axis=0)[:6],
+                                           atol=1e-12, rtol=0)
+            obs = env.reset(100, {"profile": "public"})
+            for command, expected in zip(recorder.commands, measured_joints, strict=True):
+                np.testing.assert_array_equal(obs.joint_pos, expected)
+                result = env.step(JointDelta(tuple(command[:6]), float(command[6])))
+                obs = result.obs
+            np.testing.assert_allclose(env.target, HOME_Q + np.sum(recorder.commands, axis=0)[:6],
+                                       atol=1e-12, rtol=0)
+            self.assertTrue(result.success)
+            self.assertEqual(env.state_hash(), expected_hash)
+        finally:
+            env.close()
 
     def test_standing_bolt_and_ordered_sequence(self):
         tasks = load_tasks(TASKS)

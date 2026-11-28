@@ -523,8 +523,6 @@ class Expert:
         if self.motion is not None and not self.box_preview:
             exe = self.motion.step(self.q_tgt, exe)
 
-        if self.record_command is not None:
-            self.record_command(self, nominal, grip)
         if callable(self.record):
             if clean_next is None:
                 raise RuntimeError("next-measured recording requires the safety-enabled practice engine")
@@ -535,7 +533,16 @@ class Expert:
     def advance(self, dq, grip, sample=None):
         from rc_engine.schema import JointDelta
 
-        res = self.env.step(JointDelta(tuple(float(v) for v in dq), float(grip)))
+        command = JointDelta(tuple(float(v) for v in dq), float(grip))
+        engine_target = None
+        if self.record_command is not None:
+            _, measured, nominal = sample
+            self.command_target += np.asarray(command.values)
+            engine_target, _, _ = self.servo_inputs(np.asarray(command.values), command.gripper)
+            self.record_command(self, nominal, command.gripper, command.values, self.command_target, measured)
+        res = self.env.step(command)
+        if engine_target is not None and not np.allclose(engine_target, self.env.target, rtol=0, atol=1e-12):
+            raise RuntimeError("engine target disagrees with the predicted command after limits")
         if sample is not None:
             obs, action, nominal = sample
             self.record(obs, action, res.done, nominal, dq)
@@ -1073,6 +1080,8 @@ class Expert:
         self.motion = MotionLimiter() if self.safe_motion and not self.box_preview else None
         self.rng = np.random.default_rng(np.random.SeedSequence([seed, 7919]) if self.noise_all_moves else seed)
         self.q_tgt = env.target.copy()
+        if self.record_command is not None:
+            self.command_target = env.target.copy()
         self.setp = self.fk(self.q_tgt)[0]
         self.steps, self.success, self.score = 0, False, 0.0
         self.protective_stop, self.safety_blocked = None, False
