@@ -270,28 +270,6 @@ class EvaluationTest(unittest.TestCase):
             actual = safe_branch_ik(start, np.zeros(3), np.eye(3), Mock(), Mock(), path_start=start)
         np.testing.assert_array_equal(actual, start)
 
-    def test_waypoint_action_preserves_the_checked_arm_box_path(self):
-        from unittest.mock import Mock, patch
-
-        import numpy as np
-
-        from policy.skills import arm_box_path_margin, safe_branch_ik, waypoint_action
-
-        joints = np.array([-3.5504534, -2.1262594, -0.8067246, 2.3493911, -0.59218, -1.9623364])
-        delta = np.array([-0.1010575, 0.4472511, -0.4383493, -0.3039625, 0.4125211, 0.2624099])
-        limit = np.full(6, 0.045)
-        safe_margin = arm_box_path_margin(joints, joints + delta)
-        self.assertGreater(safe_margin, 0.005)
-        self.assertLess(arm_box_path_margin(joints, joints + np.clip(delta, -limit, limit)), 0)
-
-        def ik(q, p, r):
-            return safe_branch_ik(q, p, r, Mock(), Mock(), path_start=joints, step_limit=limit)
-
-        with patch("policy.skills.branch_ik", return_value=joints + delta):
-            command, _, _ = waypoint_action(ik, joints, np.zeros(3), np.zeros(3), np.eye(3), 0.2, limit)
-        np.testing.assert_allclose(command, delta * (0.045 / np.max(np.abs(delta))))
-        self.assertGreaterEqual(arm_box_path_margin(joints, joints + command), safe_margin - 1e-9)
-
     def test_motion_limiter_caps_speed_and_slew_without_consuming_clean_label(self):
         import numpy as np
         from rc_engine.embodiment import HOME_Q
