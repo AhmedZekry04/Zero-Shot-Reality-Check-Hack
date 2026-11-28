@@ -15,6 +15,9 @@ JOINT_OFFSETS = np.array([
 JOINT_ROTATIONS = (np.eye(3), RX_90, np.eye(3), np.eye(3), RX_90, RX_90.T)
 PALM_POSITION = np.array([0.0, 0.0, 0.0244 + 0.007 + 0.100])
 JOINT_LIMITS = np.array([2 * math.pi, 2 * math.pi, math.radians(160), *([2 * math.pi] * 3)])
+TABLE_Z = -0.187
+OPEN_PAD_TIP = 0.114630188
+CLOSING_LOCAL = np.array([0.0, 1.0, 0.0])
 
 
 def yaw(angle):
@@ -58,3 +61,57 @@ def palm_delta(joints, target, rotation):
     step = jacobian.T @ np.linalg.solve(jacobian @ jacobian.T + 1e-4 * np.eye(6), weighted)
     delta = np.clip(step, -0.045, 0.045)
     return np.clip(joints + delta, -JOINT_LIMITS, JOINT_LIMITS) - joints
+
+
+def grasp_target(name, position, axis, reference, *, near_head=False):
+    """Palm pose for a top-down grasp of a visually localized part."""
+    kind, size = name.split("_", 1)
+    target = position.copy()
+    closing = reference @ CLOSING_LOCAL
+    if kind == "bolt":
+        diameter, length = (float(mm) / 1000 for mm in size[1:].split("x"))
+        shank_fraction = 0.2 if near_head else 0.5
+        target += axis * ((0.5 - shank_fraction) * length - 0.32 * diameter)
+        if np.linalg.norm(axis[:2]) > 0.05:
+            closing = np.cross(UP, axis)
+        if axis[2] > 0.25:
+            return None
+        if axis[2] > -0.25:
+            target[2] = TABLE_Z + OPEN_PAD_TIP + (0.012 if diameter <= 0.016 else 0.004)
+        else:
+            target[2] = max(TABLE_Z + OPEN_PAD_TIP + 0.003, target[2] + OPEN_PAD_TIP - 0.007)
+    else:
+        if abs(axis[2]) < 0.85:
+            return None
+        if kind == "washer":
+            target[2] = TABLE_Z + OPEN_PAD_TIP + 0.001
+        else:
+            diameter = float(size[1:]) / 1000
+            target[2] += OPEN_PAD_TIP + 0.4 * diameter - 0.010
+    if np.linalg.norm(closing[:2]) < 0.05:
+        closing = reference[:, 0]
+    return target, palm_down_rotation(closing, reference, CLOSING_LOCAL)
+
+
+def axis_turn(current, target, fallback):
+    cross = np.cross(current, target)
+    sine = np.linalg.norm(cross)
+    cosine = np.clip(current @ target, -1.0, 1.0)
+    if sine > 1e-6:
+        normal = cross / sine
+    elif cosine > 0:
+        return np.eye(3)
+    else:
+        normal = fallback - current * (fallback @ current)
+        if np.linalg.norm(normal) < 1e-6:
+            normal = np.cross(current, np.eye(3)[np.argmin(np.abs(current))])
+        normal /= np.linalg.norm(normal)
+    x, y, z = normal
+    skew = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+    return np.eye(3) + sine * skew + (1 - cosine) * (skew @ skew)
+
+
+def square_rgb(image, size):
+    from PIL import Image, ImageOps
+
+    return ImageOps.pad(image, (size, size), method=Image.Resampling.BILINEAR)

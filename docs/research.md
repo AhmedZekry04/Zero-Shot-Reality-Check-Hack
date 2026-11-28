@@ -116,8 +116,8 @@ not submission scores.
 |---|---|---|---:|---:|---:|---:|---:|---:|
 | Public leaderboard baseline (team-reported) | — | — | 55 | — | — | — | — | — |
 | Local v1 BC (seeds 0–3, team-reported) | 132 demos | — | 12.7 | — | — | — | — | — |
-| Interim BC | 311 demos / 71,371 frames | 97.11 s / H100 | 0.16 | pending | 0% public (0/8) | pending | pending | pending |
-| Interim Goal-CNN | same | 112.65 s / H100 | 13.03 | pending | 12.5% public (1/8) | pending | pending | pending |
+| Interim BC | 311 demos / 71,371 frames | 97.11 s / H100 | 0.16 | 0.19 | 0% (0/32) | 15.0 ms | 2.81 s | 2,702 MiB |
+| Interim Goal-CNN | same | 112.65 s / H100 | 13.03 | 0.17 | 3.13% (1/32) | 25.7 ms | 3.75 s | 2,729 MiB |
 
 The leaderboard baseline is a submission reference only: the participant bundle does not
 identify its policy or weights. No learned checkpoint here has demonstrated that it clears 55.
@@ -125,10 +125,41 @@ identify its policy or weights. No learned checkpoint here has demonstrated that
 The interim policies used the same frozen receipt-backed manifest and 3,000 optimizer
 updates at batch 128. Collection used training-only seeds but reused the selected
 public and mock task definitions; this tests held-out seeds, not held-out compositions.
-The public-only snapshot above is
-from completed public repetitions in the pinned v13 harness (seeds 9000–9003);
-the six mock tasks are still running. Goal-CNN completed `bolt_to_tray` at
-seed 9001; both policies scored near zero on `bolt_and_nut_to_fixture`.
+Each policy ran all 32 repetitions in the pinned v13 harness (seeds 9000–9003)
+without protocol failures, on A10 for BC and A10G for Goal-CNN. Load seconds are
+median process start to /readyz; peak GPU memory includes the renderer. Goal-CNN
+completed `bolt_to_tray` at seed 9001; both policies scored near zero on
+`bolt_and_nut_to_fixture`.
+
+### Camera-only pose milestone
+
+The first three-view regressor trained on 4,608 scenes from the separate synthetic
+compositions (13,824 triplets, 6,000 updates × 64, 258.30 s on NVIDIA A10 with data
+loading). It was evaluated on 192 public/mock scenes from seeds 9000–9023.
+
+| View pair | Part | Position median / p90 (mm) | Axis median / p90 (deg) | Detection recall | Detection precision |
+|---|---|---:|---:|---:|---:|
+| Current, home | Bolt | 72.54 / 232.25 | 83.35 / 120.04 | 63/180 | 75.9% |
+| Current, home | Nut | 56.69 / 207.87 | 1.18 / 89.23 | 31/72 | 13.0% |
+| Current, home | Washer | 43.66 / 123.80 | 0.69 / 2.10 | 45/84 | 93.8% |
+| Current, repositioned wrist | Bolt | 78.08 / 245.44 | 87.34 / 121.41 | 60/180 | 78.9% |
+| Current, repositioned wrist | Nut | 70.49 / 223.93 | 1.73 / 89.63 | 33/72 | 13.9% |
+| Current, repositioned wrist | Washer | 46.25 / 135.97 | 0.64 / 2.05 | 54/84 | 90.0% |
+| Goal | Bolt | 49.12 / 329.76 | 68.85 / 152.60 | 97/180 | 68.3% |
+| Goal | Nut | 28.56 / 65.75 | 0.66 / 1.31 | 53/72 | 27.5% |
+| Goal | Washer | 19.12 / 152.69 | 0.59 / 2.61 | 64/84 | 76.2% |
+
+Position and axis errors include all labeled instances in the learned SKU vocabulary,
+even below detection threshold. Recall also counts unsupported target instances.
+Clutter SKUs were not ignored in this first run, so reported precision can be
+pessimistic. Nut and washer errors are unsigned normal angles, not in-plane yaw.
+The raw report is `v13-poses-r1/pose-model/pose.json` on the private volume.
+
+The errors exceed the roughly 2–2.5 mm insertion clearances by an order of magnitude,
+and the repositioned-wrist images did not improve error. This is not evidence that
+the wrist fails up close: those frames use interposed arm poses without held fasteners,
+not labeled post-grasp or insertion approaches. Next, use per-view instance keypoints
+with camera projection and trained near-contact wrist views before tuning motion.
 
 ### Matched-data Modal pilot
 

@@ -11,6 +11,50 @@ from .suite import DEFAULT_SEEDS, MOCK, PACK, PUBLIC, suite_mean, summarize
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_camera_planner_uses_goal_order_and_refreshes_wrist_before_contact(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.camera import CameraPlanner, infer_order
+        from policy.pose_estimator import PoseEstimate
+
+        def pose(x, y, z, axis=(0.0, 0.0, 1.0)):
+            return PoseEstimate(0.99, np.array([x, y, z]), np.array(axis))
+
+        current = {"nut_m36": pose(.72, -.14, -.17), "nut_m24": pose(.73, -.33, -.17)}
+        goal = {"nut_m36": pose(.81, -.25, -.10), "nut_m24": pose(.80, -.15, -.10)}
+        self.assertEqual(infer_order("Seat the smaller nut before seating the larger nut.", current, goal),
+                         ["nut_m24", "nut_m36"])
+
+        name = "washer_m33"
+        home, refined = pose(.72, -.23, -.185), pose(.735, -.22, -.185)
+        seated = pose(.81, -.30, -.09)
+        observations = []
+        for step, wrist in enumerate(("home", "above grasp", "above insert")):
+            observations.append({"episode_id": "episode", "step": step * 4, "instruction": "Lay the washer over the hole.",
+                                 "images": {"wrist": wrist}, "goal": {"wrist": "goal"},
+                                 "proprio": {"joint_pos": [-2.93, -1.28, -2.08, -1.37, 1.57, .62], "gripper": 1.0}})
+        initial, at_grasp, at_insert = observations
+        estimate = Mock(side_effect=[{name: home}, {name: seated}, {name: refined}, {name: home}])
+        planner = CameraPlanner(estimate)
+        plan = planner._sequence(initial)
+        np.testing.assert_allclose(next(plan).position[:2], home.position[:2])
+        np.testing.assert_allclose(plan.send(at_grasp).position[:2], refined.position[:2])
+        for _ in range(4):
+            plan.send(at_grasp)
+        self.assertEqual(plan.send(at_insert).grip, 0.0)
+        self.assertEqual(estimate.call_args_list[1].kwargs, {"goal": True})
+        self.assertEqual([call.args[0]["images"]["wrist"] for call in estimate.call_args_list],
+                         ["home", "home", "above grasp", "above insert"])
+
+        estimate.side_effect = [{name: home}, {name: seated}]
+        action = planner.act(initial)
+        self.assertEqual(planner.act(initial), action)
+        self.assertEqual(len(action["actions"]), 4)
+        self.assertTrue(all(len(row["values"]) == 6 and np.max(np.abs(row["values"])) <= .05
+                            for row in action["actions"]))
+
     def test_robot_only_kinematics_matches_observed_palm(self):
         import mujoco
         import numpy as np
@@ -151,6 +195,35 @@ class EvaluationTest(unittest.TestCase):
             report = metrics(DetectClutter(), data, vocabulary, unsupported, "cpu")
             self.assertEqual(report["home"]["bolt"]["precision"], 1.0)
             self.assertIsNone(report["home"]["nut"]["precision"])
+
+    def test_pi05_pilot_archives_keep_square_rgb_and_bounded_actions(self):
+        import numpy as np
+        from PIL import Image
+
+        from policy.pi05 import action_chunk, encode_actions
+        from policy.skills import square_rgb
+        from tools.train_pi05 import load_pilot
+
+        sample = Image.fromarray(np.full((126, 224, 3), 123, dtype=np.uint8))
+        square = np.asarray(square_rgb(sample, 224))
+        self.assertEqual(square.shape, (224, 224, 3))
+        self.assertTrue(np.all(square[49:-49] == 123))
+        self.assertTrue(np.all(square[:49] == 0))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            images = np.stack([np.concatenate([square] * 3, axis=-1)] * 2)
+            action = np.zeros((2, 7), dtype=np.float32)
+            action[0, 0], action[1, 6] = -.05, 1.0
+            np.savez(root / "test.npz", imgs=images, acts=action, props=action,
+                     eps=[24000, 24001], instr=["move the bolt"] * 2)
+            frames, _, actions, _, episodes = load_pilot(root, {"files": ["test.npz"], "frames": 2, "episodes": 2})
+            np.testing.assert_array_equal(frames, images)
+            np.testing.assert_array_equal(episodes, [0, 1])
+            scaled = encode_actions(actions)
+            np.testing.assert_array_equal(scaled[:, 6], [-1, 1])
+            chunk = action_chunk(scaled)
+            self.assertEqual([row["gripper"] for row in chunk["actions"]], [0.0, 1.0])
+            self.assertAlmostEqual(chunk["actions"][0]["values"][0], -.05)
 
     def test_committed_dataset_ignores_unreceipted_shards(self):
         from .collection import committed_dataset

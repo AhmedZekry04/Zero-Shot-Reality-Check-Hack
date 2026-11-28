@@ -27,7 +27,7 @@ from PIL import Image
 from rc_engine.schema import JointDelta
 from rc_engine.tasks import builtin_catalog
 
-from policy.skills import palm_down_rotation
+from policy.skills import palm_down_rotation, square_rgb
 
 IMG_W, IMG_H = 96, 54
 CAMS = ("wrist", "left", "right")
@@ -59,11 +59,12 @@ def rotate(axis, angle):
 class Expert:
     def __init__(self, task: str, noise: float, record: bool, debug: bool, *,
                  catalog=None, max_steps: int = MAX_STEPS, headless: bool = False,
-                 render_width: int | None = None):
+                 render_width: int | None = None, square_frames: int = 0):
         self.env = (builtin_catalog() if catalog is None else catalog).make(task)
         self.env.configure_episode("three_view", 1200, None)
         self.env.render = not headless and render_width is None
         self.render_width = render_width
+        self.square_frames = square_frames
         self.max_steps = max_steps
         self.noise, self.record, self.debug = noise, record, debug
 
@@ -125,7 +126,8 @@ class Expert:
         for cam in CAMS:
             buf = io.BytesIO()
             Image.fromarray(images[cam]).save(buf, format="JPEG", quality=90)
-            img = Image.open(io.BytesIO(buf.getvalue())).convert("RGB").resize((IMG_W, IMG_H), Image.BILINEAR)
+            img = Image.open(io.BytesIO(buf.getvalue())).convert("RGB")
+            img = square_rgb(img, self.square_frames) if self.square_frames else img.resize((IMG_W, IMG_H), Image.BILINEAR)
             out.append(np.asarray(img))
         return np.concatenate(out, axis=2)
 
@@ -497,7 +499,8 @@ def main():
     ap.add_argument("--goal-views", action="store_true", help="record one goal-image triplet per retained episode")
     ap.add_argument("--task-packs", type=Path)
     ap.add_argument("--max-steps", type=int, default=MAX_STEPS)
-    ap.add_argument("--render-width", type=int, choices=(192, 320, 640))
+    ap.add_argument("--render-width", type=int, choices=(192, 224, 320, 640))
+    ap.add_argument("--square-frames", type=int, choices=(224,), default=0)
     a = ap.parse_args()
     if a.render_width and (not a.out or a.keep != "success"):
         ap.error("--render-width requires --out and --keep success")
@@ -507,7 +510,7 @@ def main():
 
         load_packs(a.task_packs, catalog)
     ex = Expert(a.task, a.noise, record=bool(a.out), debug=a.debug, catalog=catalog,
-                max_steps=a.max_steps, headless=not a.out, render_width=a.render_width)
+                max_steps=a.max_steps, headless=not a.out, render_width=a.render_width, square_frames=a.square_frames)
     imgs, props, acts, eps, instr, goals, goal_eps = [], [], [], [], [], [], []
     stats: dict[str, int] = {}
     t0 = time.time()

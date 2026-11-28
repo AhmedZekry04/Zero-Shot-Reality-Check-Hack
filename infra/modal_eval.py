@@ -66,16 +66,16 @@ def demos(tag: str, train_seeds: str) -> dict:
 
 
 @app.function(cpu=2, memory=4096, timeout=1800, max_containers=128, volumes={"/eval-data": artifacts})
-def collect_shard(tag: str, task: str, first: int, last: int) -> dict:
-    return record_shard(tag, task, first, last, "osmesa")
+def collect_shard(tag: str, task: str, first: int, last: int, square_frames: int = 0) -> dict:
+    return record_shard(tag, task, first, last, "osmesa", square_frames)
 
 
 @app.function(gpu="L4", cpu=2, memory=4096, timeout=1800, max_containers=16, volumes={"/eval-data": artifacts})
-def collect_shard_l4(tag: str, task: str, first: int, last: int) -> dict:
-    return record_shard(tag, task, first, last, "egl")
+def collect_shard_l4(tag: str, task: str, first: int, last: int, square_frames: int = 0) -> dict:
+    return record_shard(tag, task, first, last, "egl", square_frames)
 
 
-def record_shard(tag: str, task: str, first: int, last: int, backend: str) -> dict:
+def record_shard(tag: str, task: str, first: int, last: int, backend: str, square_frames: int = 0) -> dict:
     import numpy as np
 
     from infra.suite import MOCK, PACK
@@ -93,25 +93,29 @@ def record_shard(tag: str, task: str, first: int, last: int, backend: str) -> di
         previous = result.get("render_backend", "unknown")
         if previous != backend:
             raise ValueError(f"{receipt} used {previous}, not {backend}; use a fresh tag or disjoint seeds")
+        if result.get("square_frames", 0) != square_frames:
+            raise ValueError(f"{receipt} used different frame dimensions; use a fresh tag or disjoint seeds")
         return result
     task_packs = PACK if task in MOCK else write_pack(Path("/scratch/training-pack"))
-    env = {**os.environ, "MUJOCO_GL": backend, "LP_NUM_THREADS": "2"}
+    env = {**os.environ, "MUJOCO_GL": backend, "PYOPENGL_PLATFORM": backend, "LP_NUM_THREADS": "2"}
+    frame_args = ("--square-frames", str(square_frames)) if square_frames else ("--goal-views",)
     py("-m", "tools.expert", "--task", task, "--seeds", f"{first}-{last}",
        "--task-packs", str(task_packs), "--out", str(data / prefix), "--noise", "0.03",
-       "--keep", "success", "--goal-views", "--render-width", "192", "--max-steps", "1200", env=env)
+       "--keep", "success", "--render-width", str(square_frames or 192), "--max-steps", "1200", *frame_args, env=env)
     episodes, frames = 0, 0
     for path in sorted(data.glob(f"{prefix}_part*.npz")):
         with np.load(path) as demo:
             episodes += len(np.unique(demo["eps"]))
             frames += len(demo["eps"])
     result = {"task": task, "first": first, "last": last, "attempted": last - first + 1,
-              "episodes": episodes, "frames": frames, "render_backend": backend}
+              "episodes": episodes, "frames": frames, "render_backend": backend, "square_frames": square_frames}
     receipt.write_text(json.dumps(result))
     artifacts.commit()
     return result
 
 
-def collect(tag: str, train_seeds: str, shard_size: int, task_arg: str = "", gpu: bool = False) -> dict:
+def collect(tag: str, train_seeds: str, shard_size: int, task_arg: str = "", gpu: bool = False,
+            square_frames: int = 0) -> dict:
     from hashlib import sha256
 
     from infra.suite import MOCK, PUBLIC
@@ -124,7 +128,9 @@ def collect(tag: str, train_seeds: str, shard_size: int, task_arg: str = "", gpu
     tasks = task_arg.split(",") if task_arg else defaults
     if len(tasks) != len(set(tasks)) or not set(tasks).issubset(defaults + list(MOCK)):
         raise ValueError("collection requires distinct known task IDs")
-    args = [(tag, task, start, min(start + shard_size - 1, last))
+    if square_frames not in {0, 224}:
+        raise ValueError("square-frames must be 0 (default) or 224")
+    args = [(tag, task, start, min(start + shard_size - 1, last), square_frames)
             for start in range(first, last + 1, shard_size) for task in tasks]
     worker = collect_shard_l4 if gpu else collect_shard
     shards = list(worker.starmap(args))
@@ -279,6 +285,29 @@ def smoke(tasks: str, seeds: str, max_steps: int) -> dict:
     return run_harness(repo, weights, tasks, seeds, max_steps, Path("/scratch/smoke-logs"))
 
 
+@app.function(gpu=GPU, cpu=4, memory=16384, timeout=5400, block_network=True,
+              volumes={"/eval-data": artifacts})
+def evaluate_camera(tag: str, tasks: str, seeds: str, max_steps: int) -> dict:
+    import shutil
+    import tempfile
+
+    setup()
+    root = Path("/eval-data") / tag / "pose-model"
+    repo = Path("/scratch/camera-repo")
+    repo.mkdir()
+    shutil.copytree("/submission/policy", repo / "policy", ignore=shutil.ignore_patterns("__pycache__"))
+    (repo / "manifest.json").write_text(json.dumps({"contract": "v0", "schema_version": 3,
+                                                   "entry_point": "policy.camera:CameraPolicy"}))
+    eval_root = root / "evaluations"
+    eval_root.mkdir(exist_ok=True)
+    logs = Path(tempfile.mkdtemp(prefix="run-", dir=eval_root))
+    result = run_harness(repo, root, tasks, seeds, max_steps or None, logs)
+    result.update(policy_image=POLICY_IMAGE, artifact_dir=str(logs.relative_to("/eval-data")))
+    (logs / "result.json").write_text(json.dumps(result, indent=2))
+    artifacts.commit()
+    return result
+
+
 @app.function(gpu=GPU, cpu=4, memory=16384, timeout=5400, volumes={"/eval-data": artifacts})
 def experiment(tag: str, arch: str, steps: int, batch: int, tasks: str, seeds: str,
                max_steps: int, train: bool) -> dict:
@@ -388,9 +417,13 @@ def stage_pi05() -> None:
     root = Path("/eval-data/pi05") / PI05_REVISION
     root.mkdir(parents=True, exist_ok=True)
     for name in ("config.json", "model.safetensors"):
-        hf_hub_download("lerobot/pi05_base", name, revision=PI05_REVISION, local_dir=root, token=False)
-    urlretrieve("https://storage.googleapis.com/big_vision/paligemma_tokenizer.model",
-                root / "paligemma_tokenizer.model")
+        if not (root / name).is_file():
+            hf_hub_download("lerobot/pi05_base", name, revision=PI05_REVISION, local_dir=root, token=False)
+    if not (root / "paligemma_tokenizer.model").is_file():
+        urlretrieve("https://storage.googleapis.com/big_vision/paligemma_tokenizer.model",
+                    root / "paligemma_tokenizer.model")
+    if not (root / "GEMMA_TERMS.html").is_file():
+        urlretrieve("https://ai.google.dev/gemma/terms", root / "GEMMA_TERMS.html")
     artifacts.commit()
 
 
@@ -417,11 +450,72 @@ def probe_pi05() -> dict:
     return result
 
 
+@app.function(gpu="H100", cpu=8, memory=65536, timeout=3600, block_network=True,
+              volumes={"/eval-data": artifacts})
+def train_pi05_pilot(tag: str, data_tag: str, steps: int, batch: int) -> dict:
+    import shutil
+
+    from infra.pi05_probe import PI05_REVISION
+
+    setup()
+    root = Path("/eval-data")
+    out = root / tag / "pi05-pilot"
+    base = root / "pi05" / PI05_REVISION
+    manifest = root / tag / "dataset.json"
+    training = out / "training.json"
+    data = json.loads(manifest.read_text())
+    if data["data_tag"] != data_tag:
+        raise ValueError(f"{manifest} refers to a different dataset")
+    if training.exists():
+        raise FileExistsError(f"{training} already exists")
+    py("-m", "tools.train_pi05", "--base", str(base), "--data", str(root / data_tag / "demos"),
+       "--manifest", str(manifest), "--out", str(out), "--steps", str(steps), "--batch", str(batch))
+    shutil.copyfile(base / "GEMMA_TERMS.html", out / "GEMMA_TERMS.html")
+    (out / "Notice").write_text(
+        "Gemma is provided under and subject to the Gemma Terms of Use found at ai.google.dev/gemma/terms.\n"
+        "The adapter was generated by LoRA fine-tuning LeRobot pi05_base for the Reality Check UR12e.\n"
+        "Confirm redistribution eligibility before publishing any model or adapter.\n"
+    )
+    artifacts.commit()
+    return json.loads(training.read_text())
+
+
+@app.function(gpu="RTX-PRO-6000", cpu=4, memory=49152, timeout=5400, block_network=True,
+              volumes={"/eval-data": artifacts})
+def evaluate_pi05_pilot(tag: str, tasks: str, seeds: str, max_steps: int) -> dict:
+    import shutil
+    import tempfile
+
+    from infra.pi05_probe import PI05_REVISION
+
+    setup()
+    root = Path("/eval-data")
+    pilot = root / tag / "pi05-pilot"
+    repo, weights = Path("/scratch/pi05-pilot-repo"), Path("/scratch/pi05-pilot-weights")
+    repo.mkdir()
+    weights.mkdir()
+    shutil.copytree("/submission/policy", repo / "policy", ignore=shutil.ignore_patterns("__pycache__"))
+    (repo / "manifest.json").write_text(json.dumps({"contract": "v0", "schema_version": 3,
+                                                   "entry_point": "policy.pi05:PI05PolicyUR12e"}))
+    (weights / "base").symlink_to(root / "pi05" / PI05_REVISION, target_is_directory=True)
+    for name in ("adapter", "ur12e.json", "GEMMA_TERMS.html", "Notice"):
+        (weights / name).symlink_to(pilot / name)
+    evaluations = pilot / "evaluations"
+    evaluations.mkdir(exist_ok=True)
+    logs = Path(tempfile.mkdtemp(prefix="run-", dir=evaluations))
+    result = run_harness(repo, weights, tasks, seeds, max_steps or None, logs)
+    result.update(training=json.loads((pilot / "training.json").read_text()),
+                  policy_image=POLICY_IMAGE, artifact_dir=str(logs.relative_to("/eval-data")))
+    (logs / "result.json").write_text(json.dumps(result, indent=2))
+    artifacts.commit()
+    return result
+
+
 @app.local_entrypoint()
 def main(mode: str = "smoke", tag: str = "v13-first", arch: str = "bc", train_seeds: str = "100-131",
          seeds: str = "9000-9003", tasks: str = "", max_steps: int = 0, steps: int = 1000,
          batch: int = 64, output: str = "", shard_size: int = 12, data_tag: str = "", collect_gpu: bool = False,
-         minimum: int = 300) -> None:
+         minimum: int = 300, square_frames: int = 0) -> None:
     for name in (tag, data_tag or tag):
         if Path(name).name != name or name in {"", ".", ".."}:
             raise ValueError("tag and data-tag must be directory names")
@@ -433,16 +527,28 @@ def main(mode: str = "smoke", tag: str = "v13-first", arch: str = "bc", train_se
         if mode == "pi05":
             stage_pi05.remote()
         result = probe_pi05.remote()
+    elif mode == "pi05-pilot":
+        if not data_tag or tag == data_tag or minimum < 2:
+            raise ValueError("pi05-pilot requires distinct --tag and --data-tag and --minimum of at least 2")
+        dataset = freeze_collection.remote(tag, data_tag, minimum)
+        stage_pi05.remote()
+        training = train_pi05_pilot.remote(tag, data_tag, steps, batch)
+        evaluation = evaluate_pi05_pilot.remote(tag, tasks, seeds, max_steps)
+        result = {"data": dataset, "training": training, "evaluation": evaluation}
+    elif mode == "pi05-pilot-eval":
+        result = evaluate_pi05_pilot.remote(tag, tasks, seeds, max_steps)
     elif mode == "demos":
         result = demos.remote(tag, train_seeds)
     elif mode == "collect":
-        result = collect(tag, train_seeds, shard_size, tasks, collect_gpu)
+        result = collect(tag, train_seeds, shard_size, tasks, collect_gpu, square_frames)
     elif mode == "pose-data":
         result = collect_poses(tag, "train", train_seeds, shard_size, tasks)
     elif mode == "pose-heldout":
         result = collect_poses(tag, "heldout", seeds, shard_size, tasks)
     elif mode == "pose-train":
         result = train_poses.remote(tag, data_tag, steps, batch)
+    elif mode == "camera-eval":
+        result = evaluate_camera.remote(tag, tasks, seeds, max_steps)
     elif mode == "interim":
         if not data_tag or tag == data_tag or minimum < 2:
             raise ValueError("interim requires distinct --tag and --data-tag and --minimum of at least 2")
@@ -458,8 +564,8 @@ def main(mode: str = "smoke", tag: str = "v13-first", arch: str = "bc", train_se
     elif mode in {"experiment", "eval"} and arch in {"bc", "goal-cnn", "goal-attention"}:
         result = experiment.remote(tag, arch, steps, batch, tasks, seeds, max_steps, mode == "experiment")
     else:
-        raise ValueError("use --mode smoke, demos, collect, pose-data, pose-heldout, pose-train, interim, train-h100, "
-                         "pi05, pi05-probe, experiment, or eval "
+        raise ValueError("use --mode smoke, demos, collect, pose-data, pose-heldout, pose-train, camera-eval, interim, "
+                         "train-h100, pi05, pi05-probe, pi05-pilot, pi05-pilot-eval, experiment, or eval "
                          "with --arch bc, goal-cnn, or goal-attention for experiments")
     if output:
         Path(output).write_text(json.dumps(result, indent=2))

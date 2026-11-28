@@ -117,6 +117,18 @@ with median and p90 position and axis errors plus detection recall and precision
 Nut and washer angles use unsigned normal error; bolt angles use the directed
 head axis. These are not full rotation errors (e.g. they do not measure nut yaw).
 
+Evaluate the experimental camera-only controller in the network-blocked judged
+image without changing the default submission manifest:
+
+```sh
+modal run infra/modal_eval.py --mode camera-eval --tag v13-poses-r1 --seeds 9000-9003
+```
+
+The controller uses goal poses as seat targets and instruction phrases for order.
+It refreshes all three current views at the grasp and insertion approaches. The
+first model does not estimate nut yaw or recover edge-on nuts, and its training
+frames do not contain held parts.
+
 ### SimReady Hardware rendering probe
 
 Download the complete `packages/bolt_iso4017_m30x3p5_l100_stainless_steel/simready_usd/`
@@ -142,6 +154,25 @@ into the private volume using a CPU worker. Use `--mode pi05-probe` to reuse the
 worker is network-blocked and runs the timing-only policy through the official HTTP loop.
 It runs native inference but sends 16 no-op actions, so its score is not a model result.
 
+The independent π0.5 LoRA pilot re-records success-only, transit-noised demonstrations
+with each camera rendered at width 224 and letterboxed to 224×224. A frozen manifest
+keeps that data separate from the 1,035-demo lightweight-model benchmark:
+
+```sh
+modal run infra/modal_eval.py --mode collect --tag v13-pi05-pilot-224 \
+  --train-seeds 24000-24039 --shard-size 4 --square-frames 224 \
+  --tasks bolt_to_tray,bolt_and_nut_to_fixture,mock_m24_hole_decoy,mock_m36_then_m24,mock_washer_over_hole,mock_washer_on_standing_bolt,mock_bolt_on_washer,mock_bolt_standing_tray
+modal run infra/modal_eval.py --mode pi05-pilot --tag v13-pi05-lora-r1 \
+  --data-tag v13-pi05-pilot-224 --minimum 180 --steps 300 --batch 8
+```
+
+Training uses H100, BF16, and rank-16 LoRA on action-expert attention and action
+projections. The offline scored harness uses RTX PRO 6000 and 16-action chunks.
+The private pilot artifact carries Gemma Terms and a Notice; redistribution is
+unconfirmed. For a future packaged model, include the actual pinned base files
+under `base/` alongside `adapter/`, `ur12e.json`, terms and Notice. Do not publish
+until redistribution is confirmed.
+
 ## CPU Docker
 
 ```sh
@@ -158,7 +189,7 @@ In a second shell with the same variables, run the unit tests and live HTTP smok
 ```sh
 docker run --rm --network host --tmpfs /scratch:rw,mode=1777 \
   -e RC_TEST_ENGINE=http://127.0.0.1:8090 -e OMP_NUM_THREADS=2 \
-  -e PYTHONPATH=/bundle/runner:/bundle/checks/rc_checks:/source \
+  -e PYTHONPATH=/bundle/runner:/bundle/checks/rc_checks:/bundle/engine:/source \
   -v "$BUNDLE:/bundle:ro" -v "$REPO:/source:ro" -w /source --entrypoint python "$IMAGE" \
   -m unittest -v infra.test_eval
 ```
