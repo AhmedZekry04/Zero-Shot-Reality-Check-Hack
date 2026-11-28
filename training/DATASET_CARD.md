@@ -18,7 +18,7 @@ stores a separate content digest of the engine safety and tabletop modules in
 | Allocation | Seeds (half-open) | Location |
 |---|---|---|
 | Historical LeRobot H100 baseline, verified partial merge | `[40000, 42000)` | `modal://zeroshot-lerobot-demos/zip-a4979fc-h100-shared-baseline/salvaged/merged-fast` |
-| New a4979fc or 60b22ac production | `[30000, 40000)` | Allocate per producer; not yet a released dataset |
+| Pack2 exact-command production | `[30000, 40000)` | `modal://zeroshot-lerobot-demos/pack2-exact-production-5k-a19708c/` (workspace `zeroshot`) |
 | Held-out, never collect for training | `[0, 4)`, `[9000, 9004)` | Evaluation only |
 
 The historical range is an attempt budget, not a list of accepted seeds. The
@@ -202,6 +202,77 @@ the H100 request; this is a mixed-GPU rate. The H100 worker ran 48 processes,
 reported 406.7 successes/GPU-hour, and averaged 73.1% sampled GPU utilization.
 The pilot is not a 5,000-episode production collection.
 
+## Verified pack2 production collection
+
+In the `zeroshot` workspace, open the `zeroshot-lerobot-demos` Volume at
+`pack2-exact-production-5k-a19708c/`:
+
+| Export or manifest | Relative path | Contents |
+|---|---|---|
+| LeRobot v3 | `merged/` | 5,000 episodes, 1,606,876 frames at 20 Hz, 112,816,287,344 bytes |
+| Recorder v2 | `recorder-v2/` | 5,000 NPZ archives, 1,494,376 retained frames, 300,177,746,987 bytes |
+| Merge and verification reports | `merge-report.json`, `verification-report.json` | Quotas, retained shard outcomes, workspace split, schema/timing check and replay result |
+| Episode and recorder manifests | `merged/dart_provenance.json`, `recorder-v2/dataset.json` | Per-episode seed/workspace and DART metadata; recorder schema, archive paths and task receipts |
+
+The generator and shared expert were pinned to
+`a19708c04bbb2b2a4d84534ecc5d8756eed3ded3` on `RL-ground-zero`
+(`policy/skills.py` blob `d1deff7a414fd940d888a41824c1d5a5b7ce0a0e`).
+The pack2 engine source revision was `60b22acaa2deda6b93b18d8af04e178f62a7c561`;
+the verified content digest was `79d453b23a6512c583264fb303a380aec146df7833302799e2138fbce1944152`.
+
+| Source workspace | Seed bands of selected shards (half-open) | Kept / attempts | Failures | Safety blocks | Protective stops |
+|---|---|---:|---:|---:|---:|
+| `zeroshot` | `[31400,32500)`, `[37800,39000)` | 2,174 / 3,426 | 1,134 | 118 | 0 |
+| `ahmedzekry04` | `[32700,33700)`, `[33900,34000)`, `[34000,35000)`, `[35200,36400)`, `[36500,37700)` | 2,826 / 3,615 | 747 | 42 | 0 |
+| Total | Retained seeds 31403–38955 | 5,000 / 7,041 (71.0%) | 1,881 | 160 | 0 |
+
+The second workspace collected at
+`modal://zeroshot-lerobot-demos/pack2-ws2-exact-production-5k-a19708c/`;
+selected shards were copied to `ws2-import/shards/` under the primary run.
+The merge checked that selected attempts use no pilot or evaluation seeds,
+that the two workspaces have disjoint seed sets, and that every
+`(variant, seed)` pair is unique. Counts cover the 988 selected complete
+shards, not canceled, superseded, or incomplete shards. GPU context faults
+and quota shortfalls were handled by replacing incomplete work or topping up
+with unused seeds, not by changing the expert. The recorder card's
+`quota` sums assigned stripe caps (5,004 across the selected shards);
+the `kept` counts below are the actual production quotas met.
+
+| Family | Kept / attempts | Variants with 218 episodes | Variants with 217 episodes |
+|---|---:|---|---|
+| Bolt to bore | 870 / 1,265 | `train_m16b_bore_m16`, `train_m24b_bore_m24` | `train_m24b_bore_m30`, `train_m30b_bore_m30` |
+| Nut to pocket | 1,304 / 2,161 | `train_m24n_hex_m24`, `train_m24n_hex_m30` | `train_m24n_hex_m36`, `train_m30n_hex_m30`, `train_m30n_hex_m36`, `train_m36n_hex_m36` |
+| Tray | 1,522 / 1,609 | `train_m16b_tray`, `train_m24b_tray`, `train_m24n_tray` | `train_m30b_tray`, `train_m30n_tray`, `train_m33w_tray`, `train_m36n_tray` |
+| Washer to bore | 652 / 684 | `train_m33w_bore_m16` | `train_m33w_bore_m24`, `train_m33w_bore_m30` |
+| Washer on bolt | 217 / 223 | — | `train_washer_on_bolt` |
+| Ordered sequences | 435 / 1,099 | `train_nut_bolt_then_tray` | `train_small_bolt_then_nut` |
+
+Bulk workers requested H100, 32 CPUs and 64 GiB per container and used
+48 EGL processes; Modal assigned both H100 and H200. Across the 22 completed
+48-process packs with logged metrics, successful throughput ranged from
+334.0 to 974.9 episodes per active GPU-hour (including completed work not
+selected for the merge), with 77.9–92.1% mean and 100% peak sampled GPU use
+per pack. Fully loaded containers sampled roughly 46–48 effective CPU
+cores and typically used 14–18 GiB VRAM. The container cap rose from 20 to
+50 for recovery. Smaller sequence repair packs traded GPU utilization for
+parallelism on the last few quota deficits; the provider concurrency
+ceiling was not established.
+
+Readback checked every terminal marker and frame timestamp, all 23 variant
+quotas, HOME goal capture provenance, the engine revision, the DART seed
+and noise settings, and all 5,000 recorder archive paths. All 12 base
+features match real v3.0 in key, shape, dtype and names. The only additional
+LeRobot features are the three command fields below. Open-loop replay of
+`train_m33w_bore_m16`, seed 34000, used all 317 submitted commands, including
+15 rows omitted by the recorder's idle filter. It succeeded with the same
+joint trajectory and final state hash. The replay also checked agreement of
+the measured and exact-command labels across formats at retained steps.
+
+No new dataset binaries were uploaded to GitHub: remaining Git LFS
+capacity could not be confirmed (the billing API returned HTTP 403).
+The historical LFS subset is unchanged and is not an exact-command
+training substitute.
+
 ## Real mix and recorder v2
 
 `tools/train_lerobot_bc.py` holds out whole episodes, mixes 10–20% real
@@ -225,12 +296,16 @@ absolute grip, the originating step, phase and contiguous-chunk markers,
 privileged world XYZ + MuJoCo wxyz part poses, and per-family quotas. It keeps
 at most five idle rows per run at the 0.001 rad unchanged-grip threshold.
 The step gaps must not be treated as new continuous 20 Hz steps. The
-generator now writes this contract as a parallel archive with task receipts
-and a family-quota collection card; the LeRobot feature set and labels stay
-unchanged. No new production v2 data from this branch is published yet.
+generator writes this contract as a parallel archive with task receipts and
+a family-quota collection card. All historical LeRobot features and the
+legacy `action` label remain available in the production export.
 
 The exact-replay generator adds `action.submitted_delta`,
-`action.commanded_target`, and `action.clean_delta` to both exports.
+`action.commanded_target`, and `action.clean_delta` to both exports. Each
+is a 7-vector paired with the pre-step observation, ending with absolute
+gripper opening (0 closed, 1 open). `action.submitted_delta` is the exact
+executed (DART-perturbed and safety-clamped) arm delta;
+`action.clean_delta` is the guarded nominal arm delta before DART.
 `action.commanded_target` is HOME plus cumulative submitted arm deltas, which
 may differ from the engine's target if the engine applies additional limits.
 Recorder-v2 also adds the existing measured label as `action.measured_next`
