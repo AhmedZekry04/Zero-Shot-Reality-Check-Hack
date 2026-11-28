@@ -34,6 +34,7 @@ ap.add_argument("--dr", type=float, default=1.0, help="domain-randomisation stre
 ap.add_argument("--dr-seed", type=int, default=0)
 ap.add_argument("--full-res", action="store_true", help="also write 640x360 JPEGs under OUT/full/")
 ap.add_argument("--max-episodes", type=int, default=0)
+ap.add_argument("--seeds", default="", help="only these seeds, e.g. 100-139")
 ap.add_argument("--max-steps", type=int, default=0, help="cap steps per episode (benchmarking)")
 ap.add_argument("--part-size", type=int, default=25, help="episodes per output npz")
 ap.add_argument("--shard", default="0/1", help="i/n: render every n-th episode starting at i")
@@ -94,7 +95,7 @@ class Scene:
         for prim in self.stage.GetPrimAtPath("/World/Looks").GetChildren():
             sh = UsdShade.Shader(self.stage.GetPrimAtPath(f"{prim.GetPath()}/Surface"))
             tx = self.stage.GetPrimAtPath(f"{prim.GetPath()}/Tex")
-            self.mats[prim.GetName()] = (sh, UsdShade.Shader(tx) if tx else None)
+            self.mats[prim.GetName()] = (sh, UsdShade.Shader(tx) if tx else None, sh.GetInput("roughness").Get())
         self.lights = sorted((p for p in self.stage.GetPrimAtPath("/World/Lights").GetChildren()
                               if p.IsA(UsdLux.DistantLight)), key=lambda p: p.GetName())
         self.dome = UsdLux.DomeLight(self.stage.GetPrimAtPath("/World/Lights/dome"))
@@ -123,7 +124,7 @@ def apply_episode(sc: Scene, ep, rng, dr: float):
     import mj2usd
 
     mat_rgba = ep["mat_rgba"]
-    for name, (sh, tx) in sc.mats.items():
+    for name, (sh, tx, rough0) in sc.mats.items():
         if not name.startswith("m"):
             continue
         mid = int(name[1:4])
@@ -135,9 +136,7 @@ def apply_episode(sc: Scene, ep, rng, dr: float):
             tx.GetInput("scale").Set(Gf.Vec4f(*rgba[:3].tolist(), 1.0))
         else:
             sh.GetInput("diffuseColor").Set(col)
-        r = sh.GetInput("roughness")
-        base = r.Get()
-        r.Set(float(np.clip(base + rng.uniform(-0.2, 0.2) * dr, 0.05, 1.0)))
+        sh.GetInput("roughness").Set(float(np.clip(rough0 + rng.uniform(-0.2, 0.2) * dr, 0.05, 1.0)))
     for i, prim in enumerate(sc.lights):
         lt = UsdLux.DistantLight(prim)
         d = ep["light_dir"][i].astype(float)
@@ -165,9 +164,9 @@ def apply_episode(sc: Scene, ep, rng, dr: float):
 
 
 def main():
-    files, si = list_episodes(a.traj, a.shard, a.max_episodes)
-    writer = PartWriter(a.out, si, a.part_size, a.full_res)
-    rng = np.random.default_rng([a.dr_seed, si])
+    files, _ = list_episodes(a.traj, a.shard, a.max_episodes, a.seeds)
+    writer = PartWriter(a.out, a.shard, a.part_size, a.full_res)
+    rng = np.random.default_rng([a.dr_seed, writer.shard])
     scene, key = None, None
     for k, path in enumerate(files):
         ep = dict(np.load(path))

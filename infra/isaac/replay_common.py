@@ -6,6 +6,7 @@ import glob
 import io
 import json
 import os
+import re
 import time
 
 import numpy as np
@@ -29,8 +30,19 @@ def tint_rgb(rng, strength: float, hue: float = 0.08, val: float = 0.25) -> np.n
     return np.clip(g * c, 0.2, 1.6)
 
 
-def list_episodes(traj: str, shard: str = "0/1", max_episodes: int = 0) -> tuple[list[str], int]:
+def parse_seeds(s: str) -> set[int]:
+    out = set()
+    for part in s.split(","):
+        lo, _, hi = part.partition("-")
+        out.update(range(int(lo), int(hi or lo) + 1))
+    return out
+
+
+def list_episodes(traj: str, shard: str = "0/1", max_episodes: int = 0, seeds: str = "") -> tuple[list[str], int]:
     files = sorted(glob.glob(os.path.join(traj, "*.npz")), key=lambda p: (len(p), p))
+    if seeds:
+        keep = parse_seeds(seeds)
+        files = [f for f in files if int(os.path.basename(f)[:-4]) in keep]
     si, sn = (int(x) for x in shard.split("/"))
     files = files[si::sn]
     return (files[:max_episodes] if max_episodes else files), si
@@ -40,9 +52,14 @@ class PartWriter:
     """Accumulates rendered episodes and writes OUT/<task>_s<shard>_partNN.npz in train_bc.py's format:
     imgs (N, 54, 96, 9) uint8, props, acts, eps, instr, plus goals (E, 54, 96, 9) / goal_eps (E,)."""
 
-    def __init__(self, out: str, shard: int, part_size: int = 25, full_res: bool = False):
-        self.out, self.shard, self.part_size, self.full_res = out, shard, part_size, full_res
+    def __init__(self, out: str, shard: str, part_size: int = 25, full_res: bool = False):
+        si, sn = (int(x) for x in shard.split("/"))
+        self.out, self.shard, self.part_size, self.full_res = out, si, part_size, full_res
         os.makedirs(out, exist_ok=True)
+        for f in glob.glob(os.path.join(out, "*_s*_part*.npz")):  # drop parts of an earlier run of this shard layout
+            j = int(re.search(r"_s(\d+)_part\d+\.npz$", f).group(1))
+            if j == si or (si == 0 and j >= sn):
+                os.remove(f)
         self.cols = {k: [] for k in ("imgs", "props", "acts", "eps", "instr", "goals", "goal_eps")}
         self.part, self.task = 0, None
         self.steps, self.episodes, self.t_render, self.t0 = 0, 0, 0.0, time.time()

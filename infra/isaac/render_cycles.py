@@ -35,6 +35,7 @@ ap.add_argument("--dr", type=float, default=1.0, help="domain-randomisation stre
 ap.add_argument("--dr-seed", type=int, default=0)
 ap.add_argument("--full-res", action="store_true")
 ap.add_argument("--max-episodes", type=int, default=0)
+ap.add_argument("--seeds", default="", help="only these seeds, e.g. 100-139")
 ap.add_argument("--max-steps", type=int, default=0)
 ap.add_argument("--part-size", type=int, default=25)
 ap.add_argument("--shard", default="0/1")
@@ -117,7 +118,8 @@ class Scene:
             base = bsdf.inputs["Base Color"]
             tint = None
             if base.is_linked:  # textured: texture * tint (MuJoCo multiplies texture by material rgba)
-                src = base.links[0].from_socket
+                img = next((n for n in nt.nodes if n.type == "TEX_IMAGE"), None)
+                src = img.outputs["Color"] if img else base.links[0].from_socket
                 mix = nt.nodes.new("ShaderNodeMix")
                 mix.data_type, mix.blend_type = "RGBA", "MULTIPLY"
                 mix.inputs["Factor"].default_value = 1.0
@@ -140,6 +142,7 @@ class Scene:
         nt.links.new(mapping.outputs["Vector"], env.inputs["Vector"])
         nt.links.new(env.outputs["Color"], self.bg.inputs["Color"])
         nt.links.new(self.bg.outputs["Background"], out.inputs["Surface"])
+        mapping.inputs["Scale"].default_value = (1.0, -1.0, 1.0)
         self.sky_rot = mapping.inputs["Rotation"]
 
     def set_bodies(self, xpos, xquat):
@@ -192,7 +195,7 @@ def apply_episode(sc: Scene, ep, rng, dr: float):
         sc.suns.append(o)
     sc.bg.inputs["Strength"].default_value = WORLD_K * float(np.mean(ep["ambient"])) * float(
         np.exp(rng.uniform(-0.8, 0.6) * dr))
-    sc.sky_rot.default_value[2] = math.radians(90.0 * int(ep["sky_turns"]) + rng.uniform(0, 360) * min(dr, 1.0))
+    sc.sky_rot.default_value[2] = -math.radians(90.0 * int(ep["sky_turns"]) + rng.uniform(0, 360) * min(dr, 1.0))
     room = str(ep["room"])
     if dr > 0 and sc.rooms and rng.random() < 0.3 * dr:
         room = str(rng.choice(sorted(sc.rooms)))
@@ -209,9 +212,9 @@ def apply_episode(sc: Scene, ep, rng, dr: float):
 
 
 def main():
-    files, si = list_episodes(a.traj, a.shard, a.max_episodes)
-    writer = PartWriter(a.out, si, a.part_size, a.full_res)
-    rng = np.random.default_rng([a.dr_seed, si])
+    files, _ = list_episodes(a.traj, a.shard, a.max_episodes, a.seeds)
+    writer = PartWriter(a.out, a.shard, a.part_size, a.full_res)
+    rng = np.random.default_rng([a.dr_seed, writer.shard])
     scene, key = None, None
     for k, path in enumerate(files):
         ep = dict(np.load(path))

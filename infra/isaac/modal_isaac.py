@@ -85,7 +85,7 @@ def _driver_fixups() -> str:
         os.makedirs(os.path.dirname(cached), exist_ok=True)
         run = f"/tmp/NVIDIA-{ver}.run"
         url = f"https://us.download.nvidia.com/XFree86/Linux-x86_64/{ver}/NVIDIA-Linux-x86_64-{ver}.run"
-        subprocess.run(["wget", "-q", "-O", run, url], check=True)
+        __import__("urllib.request").request.urlretrieve(url, run)
         subprocess.run(["sh", run, "-x", "--target", "/tmp/nvdrv"], check=True, capture_output=True)
         shutil.copy("/tmp/nvdrv/nvoptix.bin", cached)
         shutil.rmtree("/tmp/nvdrv", ignore_errors=True)
@@ -96,33 +96,48 @@ def _driver_fixups() -> str:
     return ver
 
 
-@app.function(image=isaac_image, gpu=GPU, volumes=CACHE_MOUNTS, timeout=3600)
-def probe(launch: bool = True, renderer: str = "PathTracing", extra: str = "") -> dict:
+def _probe_impl(launch: bool, renderer: str, extra: str, py: list[str], tag: str) -> dict:
     import glob
     import subprocess
 
     out = {}
     out["nvidia-smi"] = subprocess.run(["nvidia-smi", "--query-gpu=name,driver_version,memory.total",
                                         "--format=csv,noheader"], capture_output=True, text=True).stdout.strip()
-    out["nvidia libs"] = sorted({p.split("/")[-1] for pat in ("libGLX_nvidia*", "libEGL_nvidia*", "libnvidia-gl*",
-                                                              "libnvidia-rtcore*", "libnvoptix*")
-                                 for d in ("/usr/lib/x86_64-linux-gnu", "/usr/lib64", "/usr/local/nvidia/lib64")
-                                 for p in glob.glob(f"{d}/{pat}")})
     vk = subprocess.run(["vulkaninfo", "--summary"], capture_output=True, text=True)
-    out["vulkaninfo"] = (vk.stdout + vk.stderr)[-1500:]
+    out["vulkan devices"] = "\n".join(ln.strip() for ln in (vk.stdout + vk.stderr).splitlines() if "deviceName" in ln)
     if launch:
         _link_caches()
         out["driver fixups"] = _driver_fixups()
-        env = dict(__import__("os").environ, PROBE_RENDERER=renderer, PROBE_EXTRA=extra)
-        r = subprocess.run(["python", "-c", PROBE_SCRIPT], capture_output=True, text=True, timeout=3000, env=env)
+        env = dict(os.environ, PROBE_RENDERER=renderer, PROBE_EXTRA=extra, PROBE_PNG=f"/cache/probe_{tag}.png")
+        r = subprocess.run([*py, "-c", PROBE_SCRIPT], capture_output=True, text=True, timeout=3000, env=env)
         log = r.stdout + r.stderr
-        open("/cache/probe_isaac.log", "w").write(log)
-        keys = ("launched", "frame", "OK total", "Error]", "[Fatal]", "Traceback", "Exception")
-        out["isaac"] = "\n".join([ln[:300] for ln in log.splitlines() if any(k in ln for k in keys)][:40])
-        for f in glob.glob("/usr/local/lib/python3.1*/site-packages/isaacsim/kit/data/Kit/*/*/*.py.txt")[-1:]:
-            out["py-spy"] = open(f).read()[-3000:]
+        with open(f"/cache/probe_{tag}.log", "w") as f:
+            f.write(log)
+        keys = ("launched", "frame", "OK total", "Error]", "Crash detected", "Traceback", "Exception")
+        out["isaac"] = "\n".join([ln[:300] for ln in log.splitlines() if any(k in ln for k in keys)][:25])
+        for f in glob.glob("/**/Kit/*/*/*.py.txt", recursive=False)[-1:]:
+            out["py-spy"] = open(f).read()[-1500:]
         cache.commit()
     return out
+
+
+@app.function(image=isaac_image, gpu=GPU, volumes=CACHE_MOUNTS, timeout=3600)
+def probe(launch: bool = True, renderer: str = "PathTracing", extra: str = "", tag: str = "pip") -> dict:
+    return _probe_impl(launch, renderer, extra, ["python"], tag)
+
+
+# NVIDIA's official container (ships its own Vulkan ICD / EGL config and Kit python at /isaac-sim/python.sh)
+ngc_image = (
+    modal.Image.from_registry(f"nvcr.io/nvidia/isaac-sim:{ISAAC_VERSION}", add_python="3.11")
+    .entrypoint([])
+    .env({"OMNI_KIT_ACCEPT_EULA": "YES", "ACCEPT_EULA": "Y", "PRIVACY_CONSENT": "Y",
+          "NVIDIA_DRIVER_CAPABILITIES": "all", "NVIDIA_VISIBLE_DEVICES": "all"})
+)
+
+
+@app.function(image=ngc_image, gpu=GPU, volumes=CACHE_MOUNTS, timeout=3600)
+def probe_ngc(launch: bool = True, renderer: str = "PathTracing", extra: str = "", tag: str = "ngc") -> dict:
+    return _probe_impl(launch, renderer, extra, ["/isaac-sim/python.sh"], tag)
 
 
 PROBE_SCRIPT = r"""
@@ -153,7 +168,7 @@ for i in range(3):
     t = time.time(); rep.orchestrator.step(rt_subframes=4); a = ann.get_data()
     print("frame", i, a.shape, a.dtype, float(a[..., :3].mean()), round(time.time() - t, 2), flush=True)
 from PIL import Image
-Image.fromarray(a[..., :3]).save("/cache/probe.png")
+Image.fromarray(a[..., :3]).save(os.environ.get("PROBE_PNG", "/cache/probe.png"))
 print("OK total", round(time.time() - t0, 1))
 app.close()
 """
@@ -260,11 +275,17 @@ def pipeline(task: str = "bolt_to_tray", seeds: str = "100-139", traj: str = "tr
              render_args: str = "", skip_record: bool = False, renderer: str = "cycles", gpu: str = GPU):
     """Record expert states on CPU, then re-render them path-traced on `gpus` RTX GPUs (renderer: cycles|isaac)."""
     if not skip_record:
-        for line in record.starmap([(task, c, traj, noise, keep) for c in _chunks(seeds, record_workers)]):
+        rec = list(record.starmap([(task, c, traj, noise, keep) for c in _chunks(seeds, record_workers)]))
+        for line in rec:
             print("record:", line)
+        if any(line.startswith("FAILED") for line in rec):
+            raise SystemExit("recording failed")
     fn = (render_cycles if renderer == "cycles" else render).with_options(gpu=gpu)
-    for line in fn.starmap([(traj, task, out, f"{i}/{gpus}", render_args) for i in range(gpus)]):
+    res = list(fn.starmap([(traj, task, out, f"{i}/{gpus}", f"--seeds {seeds} {render_args}") for i in range(gpus)]))
+    for line in res:
         print("render:", line)
+    if any(line.startswith("FAILED") for line in res):
+        raise SystemExit("rendering failed: dataset incomplete")
     print(f"done: frames in volume zeroshot-isaac-data at /{out}/{task}_s*_part*.npz")
 
 
@@ -307,3 +328,20 @@ def matrix():
             print(f"===== {c[0]} {c[1]} extra={bool(c[2])}\n" + "\n".join(lines[:15]))
         except Exception as e:  # noqa: BLE001
             print(f"===== {c} EXC {e!r}")
+
+
+@app.local_entrypoint()
+def matrix2():
+    """Isaac on other Modal hardware / images."""
+    runs = [("pip", "RTX-PRO-6000"), ("ngc", "L40S"), ("ngc", "RTX-PRO-6000")]
+    calls = []
+    for img, gpu in runs:
+        fn = probe if img == "pip" else probe_ngc
+        tag = f"{img}_{gpu}"
+        calls.append((tag, fn.with_options(gpu=gpu).spawn(True, "PathTracing", "", tag)))
+    for tag, call in calls:
+        try:
+            res = call.get()
+            print(f"===== {tag}\n" + "\n".join(f"-- {k}: {v}" for k, v in res.items() if k != "py-spy"))
+        except Exception as e:  # noqa: BLE001
+            print(f"===== {tag} EXC {e!r}")

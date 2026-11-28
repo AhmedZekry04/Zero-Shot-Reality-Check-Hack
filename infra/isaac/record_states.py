@@ -82,6 +82,7 @@ def main():
         keep = result == "success" or (a.keep == "all" and isinstance(met, int) and met > 0)
         print(f"{a.task} seed {seed:4d} {result:7s} steps {ex.steps:4d} met {met} keep {keep}", flush=True)
         if not (keep and ex.s_act):
+            (out / a.task / f"{seed}.npz").unlink(missing_ok=True)
             continue
         key = scene_key(m)
         usd_dir = out / "usd" / key
