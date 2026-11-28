@@ -9,7 +9,7 @@ import pyarrow.parquet as pq
 from smolvla import revised_pilot
 from smolvla.data import GOAL_KEYS, LIVE_KEYS, SIZE
 from smolvla.final_data import MANIFEST, read_json, sha256
-from smolvla.independent_data import FIRST_SEED, export, merge_exports, tasks
+from smolvla.independent_data import FIRST_SEED, MAX_EPISODE_STEPS, export, merge_exports, tasks
 
 
 class IndependentDataTest(unittest.TestCase):
@@ -20,6 +20,8 @@ class IndependentDataTest(unittest.TestCase):
         self.assertEqual(revised_pilot.QUOTAS.keys(), revised_pilot.tasks().keys())
 
     def test_export_retains_independent_command_and_state_fields(self):
+        from lerobot.datasets import LeRobotDataset
+
         task = "pilot_m24_bolt_tray"
         submitted = np.array([[0.025, 0, 0, 0, 0, 0, 1.0],
                               [-0.01, 0, 0, 0, 0, 0, 0.0]], dtype=np.float32)
@@ -36,7 +38,9 @@ class IndependentDataTest(unittest.TestCase):
                                 measured_after=state[:, :6] + 0.01, images=np.stack([goal, goal]),
                                 goals=goal, instruction=tasks()[task]["instructions"][0], room="office", score=100.0)
             output = root / "dataset"
-            report = export([path], output, "pilot-volume:/test/lerobot", ())
+            with patch.object(LeRobotDataset, "create", wraps=LeRobotDataset.create) as create:
+                report = export([path], output, "pilot-volume:/test/lerobot", ())
+            self.assertGreaterEqual(create.call_args.kwargs["encoder_queue_maxsize"], MAX_EPISODE_STEPS)
             self.assertEqual((report["frames"], report["episodes"], report["task_counts"]), (2, 1, {task: 1}))
             rows = pq.read_table(output / "data").to_pydict()
             np.testing.assert_array_equal(rows["action"], rows["submitted_action"])

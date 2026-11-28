@@ -20,6 +20,7 @@ from smolvla.safety import box_margin, joint_origins
 
 FIRST_SEED = 61000
 LAST_SEED = 61999
+MAX_EPISODE_STEPS = 1200
 QUOTAS = {
     "pilot_m24_bolt_tray": 45,
     "pilot_m30_nut_tray": 35,
@@ -279,6 +280,7 @@ def export(episodes, output, uri, mock_suite, *, revised=False):
     dataset = LeRobotDataset.create(
         REPO_ID, FPS, features, root=output, robot_type="ur12e_robotiq_2f140",
         video_backend="pyav", streaming_encoding=True, encoder_threads=1,
+        encoder_queue_maxsize=MAX_EPISODE_STEPS,
         rgb_encoder=RGBEncoderConfig(vcodec="h264", preset="ultrafast", crf=18, g=2),
     )
     records = []
@@ -291,6 +293,8 @@ def export(episodes, output, uri, mock_suite, *, revised=False):
                 if task not in definitions or not bounds[0] <= seed <= bounds[1]:
                     raise ValueError(f"ineligible source: {path}")
                 action, state = archive["submitted"], archive["state"].astype(np.float32)
+                if not 1 <= len(action) <= MAX_EPISODE_STEPS:
+                    raise ValueError(f"invalid episode length: {path}")
                 clean = archive["clean_intended_action"] if revised else None
                 targets = [archive[key].astype(np.float32) for key in ("target_before", "target_after", "measured_after")]
                 images, goal = archive["images"], archive["goals"]
