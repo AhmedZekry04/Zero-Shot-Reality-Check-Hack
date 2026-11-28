@@ -11,6 +11,27 @@ from .suite import DEFAULT_SEEDS, MOCK, PACK, PUBLIC, suite_mean, summarize
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_safety_freeze_rejects_ordinary_and_mixed_receipts(self):
+        from infra.collection import committed_dataset
+
+        expected = {"engine_revision": "pinned", "policy_image": "v13", "safety_stop": "enforce",
+                    "safe_motion_version": 2}
+        with tempfile.TemporaryDirectory() as path:
+            demos = Path(path)
+            receipt = demos / "safe.json"
+            row = {"task": "bolt_to_tray", "episodes": 1, "frames": 5}
+            receipt.write_text(json.dumps({**row, **expected}))
+            (demos / "safe_part00.npz").touch()
+            self.assertEqual(committed_dataset(demos, expected)["episodes"], 1)
+            mixed = demos / "mixed.json"
+            (demos / "mixed_part00.npz").touch()
+            for settings in ({}, {**expected, "safety_stop": "measure"},
+                             {**expected, "engine_revision": "old"}, {**expected, "safe_motion_version": 1}):
+                mixed.write_text(json.dumps({**row, **settings}))
+                with self.assertRaisesRegex(ValueError, "different collection settings"):
+                    committed_dataset(demos, expected)
+                self.assertEqual(committed_dataset(demos)["episodes"], 2)
+
     def test_dagger_masks_actions_after_learner_divergence(self):
         import numpy as np
 

@@ -76,9 +76,10 @@ def collect_shard_l4(tag: str, task: str, first: int, last: int, square_frames: 
 
 
 def record_shard(tag: str, task: str, first: int, last: int, backend: str, square_frames: int = 0, *,
-                 safety_revision: str | None = None) -> dict:
+                 safety_settings: dict | None = None) -> dict:
     import numpy as np
 
+    from infra.collection import require_receipt_settings
     from infra.suite import MOCK, PACK
     from infra.training_pack import FIRST_SEED, LAST_SEED, write_pack
 
@@ -96,14 +97,16 @@ def record_shard(tag: str, task: str, first: int, last: int, backend: str, squar
             raise ValueError(f"{receipt} used {previous}, not {backend}; use a fresh tag or disjoint seeds")
         if result.get("square_frames", 0) != square_frames:
             raise ValueError(f"{receipt} used different frame dimensions; use a fresh tag or disjoint seeds")
-        if result.get("safety_revision") != safety_revision:
-            raise ValueError(f"{receipt} used different safety/engine settings; use a fresh tag")
+        if safety_settings is None:
+            require_receipt_settings(receipt, result, {"safety_revision": None, "safety_stop": None})
+        else:
+            require_receipt_settings(receipt, result, safety_settings)
         return result
     task_packs = PACK if task in MOCK else write_pack(Path("/scratch/training-pack"))
     env = {**os.environ, "MUJOCO_GL": backend, "PYOPENGL_PLATFORM": backend, "LP_NUM_THREADS": "2"}
     frame_args = ("--square-frames", str(square_frames)) if square_frames else ("--goal-views",)
     safety_args = ()
-    if safety_revision is not None:
+    if safety_settings is not None:
         env["RC_SAFETY_STOP"] = "enforce"
         safety_args = ("--safe-motion",)
     py("-m", "tools.expert", "--task", task, "--seeds", f"{first}-{last}",
@@ -117,8 +120,8 @@ def record_shard(tag: str, task: str, first: int, last: int, backend: str, squar
             frames += len(demo["eps"])
     result = {"task": task, "first": first, "last": last, "attempted": last - first + 1,
               "episodes": episodes, "frames": frames, "render_backend": backend, "square_frames": square_frames}
-    if safety_revision is not None:
-        result.update(safety_revision=safety_revision, policy_image=POLICY_IMAGE, safety_stop="enforce")
+    if safety_settings is not None:
+        result.update(safety_settings)
     receipt.write_text(json.dumps(result))
     artifacts.commit()
     return result
@@ -162,7 +165,7 @@ def save_collection(tag: str, receipt: str, result: dict) -> None:
 
 
 @app.function(cpu=1, memory=1024, timeout=7200, volumes={"/eval-data": artifacts})
-def freeze_collection(tag: str, data_tag: str, minimum: int) -> dict:
+def freeze_collection(tag: str, data_tag: str, minimum: int, expected_receipts: dict | None = None) -> dict:
     import time
 
     from infra.collection import committed_dataset
@@ -174,14 +177,16 @@ def freeze_collection(tag: str, data_tag: str, minimum: int) -> dict:
         artifacts.reload()
         if manifest.exists():
             raise FileExistsError(f"{manifest} already exists; use a fresh output tag")
-        data = committed_dataset(root / data_tag / "demos")
+        data = committed_dataset(root / data_tag / "demos", expected_receipts)
         counts = {k: v for k, v in data.items() if k != "files"}
         if counts != previous:
             print(f"Committed {json.dumps(counts, sort_keys=True)}", flush=True)
             previous = counts
         if data["episodes"] >= minimum:
             manifest.parent.mkdir(parents=True, exist_ok=True)
-            manifest.write_text(json.dumps({"data_tag": data_tag, **data}, indent=2))
+            manifest.write_text(json.dumps({"data_tag": data_tag, **data,
+                                            **({"collection_settings": expected_receipts} if expected_receipts else {})},
+                                           indent=2))
             artifacts.commit()
             return counts
         time.sleep(20)

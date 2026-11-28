@@ -17,6 +17,8 @@ from infra.training_pack import FIRST_SEED, LAST_SEED
 ROOT = Path("/eval-data")
 BASELINE = "v13-transit-dart-r3-full1000"
 ENGINE_REVISION = "8eda78fe605407ff01de3f8d2ab461b2601a3c72"
+COLLECTION_SETTINGS = dict(engine_revision=ENGINE_REVISION, policy_image=POLICY_IMAGE, safety_stop="enforce",
+                           safe_motion_version=2)
 ARCHES = ("bc", "goal-cnn", "goal-attention")
 
 
@@ -111,7 +113,7 @@ def practice_task(task: str, limited: bool) -> dict:
 
 @app.function(cpu=2, memory=4096, timeout=1800, max_containers=96, volumes={"/eval-data": artifacts})
 def recollect_shard(tag: str, task: str, first: int, last: int) -> dict:
-    return record_shard(tag, task, first, last, "osmesa", safety_revision=ENGINE_REVISION)
+    return record_shard(tag, task, first, last, "osmesa", safety_settings=COLLECTION_SETTINGS)
 
 
 @app.function(gpu=GPU, cpu=4, memory=16384, timeout=1800, block_network=True,
@@ -128,7 +130,7 @@ def benchmark_retrain(tag: str, arch: str, task: str) -> dict:
 
 
 @app.local_entrypoint()
-def safety(mode: str, output: str, tag: str = "v13-enforced-safe-motion", train_seeds: str = "25300-25555",
+def safety(mode: str, output: str, tag: str = "v13-enforced-safe-motion-r2", train_seeds: str = "25300-25555",
            minimum: int = 1035, steps: int = 15000, batch: int = 256):
     engine_revision = subprocess.check_output(["git", "-C", str(BUNDLE), "rev-parse", "HEAD"], text=True).strip()
     dirty = subprocess.check_output(["git", "-C", str(BUNDLE), "status", "--porcelain",
@@ -185,7 +187,7 @@ def safety(mode: str, output: str, tag: str = "v13-enforced-safe-motion", train_
         if Path(tag).name != tag or tag in {"", ".", ".."} or minimum < 2 or min(steps, batch) < 1:
             raise ValueError("Use a valid collection tag and training limits")
         trained = f"{tag}-full{minimum}"
-        data = freeze_collection.remote(trained, tag, minimum)
+        data = freeze_collection.remote(trained, tag, minimum, COLLECTION_SETTINGS)
         training = dict(zip(ARCHES, train_h100.starmap((trained, arch, steps, batch, tag) for arch in ARCHES),
                             strict=True))
         tasks = PUBLIC + MOCK
