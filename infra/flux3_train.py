@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import time
 from pathlib import Path
 
 import modal
@@ -48,9 +49,15 @@ def _run_torchrun(
     grad_accum: int,
     chunk_size: int,
     save_freq: int,
+    overwrite: bool = False,
 ) -> dict:
     cache_vol.reload()
+    run_name = run_name or f"flux3_{variant}_{int(time.time())}"
     out_dir = f"/flux3-cache/runs/{run_name}"
+    if not overwrite and (Path(out_dir) / "final").exists():
+        raise FileExistsError(
+            f"Checkpoint already exists at {out_dir}/final; pass a distinct --run-name or --overwrite"
+        )
     cmd = [
         "torchrun",
         "--standalone",
@@ -92,14 +99,15 @@ def _run_torchrun(
 def train_4xh100(
     dataset: str = "demos_360x640_v1",
     variant: str = "gd",
-    run_name: str = "flux3_gd_v1",
+    run_name: str = "",
     steps: int = 1200,
     batch_size: int = 2,
     grad_accum: int = 2,
     chunk_size: int = 17,
     save_freq: int = 400,
+    overwrite: bool = False,
 ) -> dict:
-    return _run_torchrun(4, dataset, variant, run_name, steps, batch_size, grad_accum, chunk_size, save_freq)
+    return _run_torchrun(4, dataset, variant, run_name, steps, batch_size, grad_accum, chunk_size, save_freq, overwrite)
 
 
 @app.function(
@@ -112,14 +120,15 @@ def train_4xh100(
 def train_2xh100(
     dataset: str = "demos_360x640_v1",
     variant: str = "gd",
-    run_name: str = "flux3_gd_v1",
+    run_name: str = "",
     steps: int = 1200,
     batch_size: int = 2,
     grad_accum: int = 4,
     chunk_size: int = 17,
     save_freq: int = 400,
+    overwrite: bool = False,
 ) -> dict:
-    return _run_torchrun(2, dataset, variant, run_name, steps, batch_size, grad_accum, chunk_size, save_freq)
+    return _run_torchrun(2, dataset, variant, run_name, steps, batch_size, grad_accum, chunk_size, save_freq, overwrite)
 
 
 @app.function(
@@ -132,14 +141,15 @@ def train_2xh100(
 def train_1xh100(
     dataset: str = "demos_360x640_v1",
     variant: str = "gd",
-    run_name: str = "flux3_gd_smoke",
+    run_name: str = "",
     steps: int = 5,
     batch_size: int = 2,
     grad_accum: int = 1,
     chunk_size: int = 17,
     save_freq: int = 5,
+    overwrite: bool = False,
 ) -> dict:
-    return _run_torchrun(1, dataset, variant, run_name, steps, batch_size, grad_accum, chunk_size, save_freq)
+    return _run_torchrun(1, dataset, variant, run_name, steps, batch_size, grad_accum, chunk_size, save_freq, overwrite)
 
 
 @app.local_entrypoint()
@@ -147,18 +157,20 @@ def main(
     ngpus: int = 4,
     dataset: str = "demos_360x640_v1",
     variant: str = "gd",
-    run_name: str = "flux3_gd_v1",
+    run_name: str = "",
     steps: int = 1200,
     batch_size: int = 2,
     grad_accum: int = 2,
     chunk_size: int = 17,
     save_freq: int = 400,
+    overwrite: bool = False,
 ):
+    run_name = run_name or f"flux3_{variant}_{int(time.time())}"
     if ngpus == 1:
-        res = train_1xh100.remote(dataset, variant, run_name, steps, batch_size, grad_accum, chunk_size, save_freq)
+        res = train_1xh100.remote(dataset, variant, run_name, steps, batch_size, grad_accum, chunk_size, save_freq, overwrite)
     elif ngpus == 2:
-        res = train_2xh100.remote(dataset, variant, run_name, steps, batch_size, grad_accum, chunk_size, save_freq)
+        res = train_2xh100.remote(dataset, variant, run_name, steps, batch_size, grad_accum, chunk_size, save_freq, overwrite)
     else:
-        res = train_4xh100.remote(dataset, variant, run_name, steps, batch_size, grad_accum, chunk_size, save_freq)
+        res = train_4xh100.remote(dataset, variant, run_name, steps, batch_size, grad_accum, chunk_size, save_freq, overwrite)
     Path(f"/tmp/{run_name}_summary.json").write_text(json.dumps(res, indent=2))
     print(json.dumps(res, indent=2))
