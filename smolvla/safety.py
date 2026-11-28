@@ -11,6 +11,10 @@ MARGIN = 0.025
 BOX_MARGIN = 0.012
 FLANGE_STEP = 0.014                 # 0.28 m/s commanded, below the 0.6 m/s physical stop
 FLANGE_TRACKING_ERROR = 0.055       # allow for servo lag with a 0.1 s lookahead
+FEEDBACK_FLANGE_STEP = 0.009
+FEEDBACK_FLANGE_GAP = 0.018
+FEEDBACK_JOINT_GAP = np.array([0.045, 0.045, 0.045, 0.08, 0.08, 0.08])
+DRIVE_FEEDFORWARD = np.array([237 / 2000, 232 / 2000, 105 / 2000, 13 / 500, 11 / 500, 10 / 500]) / 0.05
 OFFSET = ((0, 0, 0.1807), (0, 0, 0), (-0.6127, 0, 0),
           (-0.57155, 0, 0.17415), (0, -0.11985, 0), (0, 0.11655, 0))
 ROT_X = np.array([[1., 0., 0.], [0., 0., -1.], [0., 1., 0.]])
@@ -36,21 +40,33 @@ def box_margin(points):
     return min(low.min(), high.min())
 
 
-def safe_delta(target, delta, measured):
+def safe_delta(target, delta, measured, *, feedback=False):
     """Limit a requested command using the predicted robot, not simulator state."""
     start = np.asarray(target)
-    end = np.clip(start + np.clip(delta, -0.05, 0.05), JOINT_LOW + MARGIN, JOINT_HIGH - MARGIN)
-    vector = np.clip(end - start, -0.05, 0.05)
     start_points = joint_origins(start)
     measured_flange = joint_origins(measured)[-1]
+    flange_gap = np.linalg.norm(start_points[-1] - measured_flange)
+    joint_gap = np.abs(start - measured)
+    if feedback and (flange_gap > FEEDBACK_FLANGE_GAP or np.any(joint_gap > FEEDBACK_JOINT_GAP)):
+        delta = measured - start
+    end = np.clip(start + np.clip(delta, -0.05, 0.05), JOINT_LOW + MARGIN, JOINT_HIGH - MARGIN)
+    vector = np.clip(end - start, -0.05, 0.05)
     allowed_margin = min(BOX_MARGIN, box_margin(start_points))
-    allowed_lag = max(FLANGE_TRACKING_ERROR, np.linalg.norm(start_points[-1] - measured_flange))
+    allowed_lag = max(FEEDBACK_FLANGE_GAP if feedback else FLANGE_TRACKING_ERROR, flange_gap)
+    allowed_step = FEEDBACK_FLANGE_STEP if feedback else FLANGE_STEP
     for factor in (1., .5, .25, .125):
         proposed = vector * factor
         middle = joint_origins(start + .5 * proposed)
         finish = joint_origins(start + proposed)
-        if (min(box_margin(middle), box_margin(finish)) + 1e-8 >= allowed_margin
-                and np.linalg.norm(finish[-1] - start_points[-1]) <= FLANGE_STEP
-                and np.linalg.norm(finish[-1] - measured_flange) <= allowed_lag + 1e-8):
-            return proposed
+        if (min(box_margin(middle), box_margin(finish)) + 1e-8 < allowed_margin
+                or np.linalg.norm(finish[-1] - start_points[-1]) > allowed_step
+                or np.linalg.norm(finish[-1] - measured_flange) > allowed_lag + 1e-8):
+            continue
+        if feedback:
+            drive = start + (1 + DRIVE_FEEDFORWARD) * proposed
+            allowed_joint_gap = np.maximum(FEEDBACK_JOINT_GAP, joint_gap)
+            if (np.any(np.abs(drive - measured) > allowed_joint_gap + 1e-8)
+                    or np.linalg.norm(joint_origins(drive)[-1] - measured_flange) > allowed_lag + 1e-8):
+                continue
+        return proposed
     return np.zeros(6)

@@ -60,6 +60,23 @@ Overall latency was **262.1/252.7/316.9 ms** across 3,927 calls on A10/A10G. The
 
 The earlier synthetic collection provided 12 successful episodes / 5,544 frames for a smoke and a separate 43-episode / 19,358-frame set. Neither is used in the real baseline. Follow-up collection and broader synthetic conversion were stopped when the team switched strategy; no hyperparameter sweep was launched. The first GPU smoke failed on the vision connector because its 224-pixel input gave a 14×14 patch grid incompatible with a shuffle factor of four. Changing only the model input to 256 resolved that failure on the explicit A100 retry: 200 updates in 68.37 s end to end, 2,217.8 MiB peak PyTorch GPU allocation, estimated $0.0399 GPU-only. It reached the attached starter's `ALL PASS` and ran 120 steps on `bolt_to_tray` seed 9000 without a protective stop: 0.0 points, 252.9/255.4/268.9 ms mean/p50/p95, 1,977 MiB sandbox VRAM peak on A10. [Synthetic smoke](https://modal.com/apps/zeroshot/main/ap-F94X8JddhjnmADiGEfLvO7).
 
+### Flange-speed follow-up (no retraining)
+
+The baseline's 14 mm cap limits **one commanded target to the next**, not the live flange. The official `/step info.protective_stop.value` was 0.609–0.839 m/s across the 13 speed stops; for example, `mock_m36_then_m24` seed 9000 stopped at step 595 at 0.699 m/s. The attached engine advances an internal servo command toward its persistent target, adds joint-velocity feedforward, and checks live `tool0` speed every physics substep. The policy used a 40% catch-up assumption for unobserved steps within a chunk, which can understate tracking error.
+
+A [traced rerun with the original adapter](https://modal.com/apps/zeroshot/main/ap-qfO7CAKre6C49MvYnGHeY6) reproduced the failure mode on `bolt_to_tray` seed 9000. At step 709, target and measured flange positions were **81.6 mm apart**, while the realized speed peak was only **0.018 m/s**. At step 718, the pre-step gap had shrunk to **55.6 mm**, and the commanded target moved only **2.92 mm**. Yet measured J5 moved from **1.835 to 1.642 rad** in that step, toward its pre-step target (**1.638 rad**). The engine reported `speed:tcp` at **0.647 m/s**, and the observer recorded a **0.662 m/s** substep peak. This was action **6 of 8**, inferred from the 90 policy calls, fixed eight-action prefix and no runner holds, not a fresh chunk boundary. This confirms catch-up in the traced repetition, but does not identify what caused the initial lag or establish the same mechanism for the other stops. Fresh engine episode IDs affect policy sampling, so the rerun did not reproduce the original seed's exact trajectory. FK differed from engine `tool0` by at most `3.43e-11 m` throughout the traced rollout; an independent 51-configuration check found position/speed errors up to `3.43e-11 m` and `2.07e-10 m/s`.
+
+The feedback adapter no longer assumes catch-up inside a chunk. It uses the latest measured joints throughout, caps target-to-target flange displacement at 9 mm, and checks the estimated feedforward-adjusted target against an 18 mm flange gap and joint-gap limits. If already outside the gap envelope, it tries to retract toward the measurement while preserving the command-side joint and box checks. These are conservative command limits, not a proof that realized speed stays under 0.5 m/s. In a local 480-step scripted engine test (not a played checkpoint), peak speed was 0.2684 m/s before and 0.0917 m/s after, with no stops in either case.
+
+| Checkpoint / adapter | Public mean | Mock mean | Weighted estimate | Completions | Protective stops | /act mean/p50/p95 (ms) | Peak GPU (MiB) |
+|---|---:|---:|---:|---:|---|---|---:|
+| Synthetic / baseline | 0.000 | 0.207 | 0.155 | 0/32 | 13 speed, 1 right plane | 262.1/252.7/316.9 | 2228 |
+| Synthetic / feedback | — | — | — | — | — | — | — |
+| Real / baseline | 0.000 | 0.000 | 0.000 | 0/32 | 1 front plane | 250.3/249.6/269.5 | 2228 |
+| Real / feedback | — | — | — | — | — | — | — |
+
+Both unchanged checkpoints with the feedback adapter passed the attached self-test (`10 passed · 0 skipped · 0 notes`, `ALL PASS`). The full eight-task rescores are pending. The synthetic checkpoint remains the higher-scoring **baseline** and the first candidate for additional validation, not a release candidate. Neither an official feedback score nor a played-checkpoint speed margin is established yet.
+
 ### Attached-pack unadapted diagnostic
 
 `bolt_to_tray`, seed 9000, capped at 120 steps: **0.00 official points**, no completion, precision 0, `protective_stop` on step 1, no protocol failure. The only measured /act call took **311.4 ms** (not a stable latency estimate). NVIDIA A10G sandbox peak, including the engine, was **1,672 MiB**. [Modal run](https://modal.com/apps/zeroshot/main/ap-nzZxVa241ALL0wxpP1ybQZ). This is one diagnostic repetition, not a full public score.
@@ -71,7 +88,7 @@ The earlier synthetic collection provided 12 successful episodes / 5,544 frames 
 ### Attached-pack compliance
 
 - **Engine and scoring:** the attachment was extracted and verified. Local Docker image `rc-engine:a4979fc`; Modal loads the attached engine, runner, and checks into the pinned v13 runtime. Scoring uses the official implementation.
-- **Action/API:** schema 3; six commanded joint deltas plus absolute gripper, at most 16 actions. The adapter tracks applied commands from the new HOME, constrains J1/J3 and joint origins, and limits estimated flange travel to 14 mm per control step. This is a commanded-motion envelope, not a guarantee against physical stops.
+- **Action/API:** schema 3; six commanded joint deltas plus absolute gripper, at most 16 actions. Both adapter versions track applied commands from the new HOME and constrain J1/J3 and joint origins. The baseline commanded-motion envelope was 14 mm per step; the feedback version's tighter envelope is described above.
 - **Training/eval isolation:** real-world training uses no simulated benchmark definitions or seeds; the six mock tasks loaded and reset in the attached engine at all four held-out seeds, with no initial arm safety violations.
 - **Packaging and runtime:** offline checkpoint and local VLM/tokenizer paths; no privileged data at inference. Both passed the attached starter's `ALL PASS` self-test and ran the full shared benchmark. Neither is a release candidate given zero completions and observed protective stops; judged-hardware performance is unverified.
 
@@ -107,3 +124,18 @@ SMOLVLA_TRAIN_GPU=H100 modal run -d smolvla/modal_run.py::experiment \
 ```
 
 Use `SMOLVLA_TRAIN_GPU=A100-80GB` if H100 is unavailable and waiting would delay the comparison. Use fresh checkpoint tags to retrain rather than overwriting a baseline. Model weights and training metadata are kept on `smolvla-ur12e-models-1795877809`. The run logs estimated training compute (GPU, requested CPU and RAM) separately from GPU-only cost; neither includes startup/idle, storage, data conversion, or evaluation, and neither is an invoice total. Do not publish or submit without team approval.
+
+To score the feedback adapter without retraining, run `modal run -d smolvla/modal_run.py::rescore --output /path/to/synthetic-feedback.json` and repeat with `--tag a4979fc-real-baseline-r1 --output /path/to/real-feedback.json` for the real checkpoint.
+
+### Checkpoint inventory
+
+The private Modal volume `smolvla-ur12e-models-1795877809` contains `/a4979fc-real-baseline-r1/weights` and `/a4979fc-synthetic-baseline-r1/weights`; each checkpoint directory also has a sibling `training.json`. The evaluation container mounts the volume read-only. The safety adapter is policy code, not a new checkpoint. Neither snapshot was published.
+
+## Research references
+
+- [SmolVLA: A Vision-Language-Action Model for Affordable and Efficient Robotics](https://arxiv.org/abs/2506.01844) (2025): pretrained backbone and action expert used here; its reported performance does not transfer automatically to target-relative UR12e control.
+- [Learning Fine-Grained Bimanual Manipulation with Low-Cost Hardware (ACT)](https://arxiv.org/abs/2304.13705) (2023): action chunking reduces prediction frequency but open-loop execution trades feedback for throughput; temporal ensembling is a separate design not tested here.
+- [DART: Noise Injection for Robust Imitation Learning](https://arxiv.org/abs/1703.09327) (2017): targeted disturbances can expose recovery states when an expert can label corrective commands.
+- [MimicGen: A Data Generation System for Scalable Robot Learning using Human Demonstrations](https://arxiv.org/abs/2310.17596) (2023): using transformed demonstrations to expand object and pose coverage is attractive once label and safety validation are in place.
+- [VIMA: General Robot Manipulation with Multimodal Prompts](https://arxiv.org/abs/2210.03094) (2022): visual task prompts motivate a separate goal-image conditioning experiment.
+- [Learning to Reach Goals via Iterated Supervised Learning (GCSL)](https://arxiv.org/abs/1912.06088) (2019): goal-conditioned imitation and hindsight relabeling; an achieved observation is not automatically interchangeable with a fixed, reset-pose competition goal image.

@@ -118,9 +118,8 @@ class UR12eSmolVLA(Policy):
         measured = np.array(proprio["joint_pos"], dtype=np.float64)
         self.pending = []
         for element in action["actions"]:
-            delta = safe_delta(reference, element["values"], measured)
+            delta = safe_delta(reference, element["values"], measured, feedback=True)
             reference += delta
-            measured += 0.4 * (reference - measured)
             self.pending.append(delta)
             element["values"] = delta.tolist()
         self.memo = (episode, step, action)

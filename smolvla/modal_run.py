@@ -1,5 +1,7 @@
 """Modal entry points for the SmolVLA baseline."""
 
+import base64
+import gzip
 import json
 import os
 import re
@@ -10,6 +12,7 @@ import time
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import modal
 
@@ -286,13 +289,14 @@ def selftest(tag: str) -> None:
 
 @app.function(gpu=["L4", "A10G"], cpu=4, memory=16384, timeout=2700, max_containers=8,
               block_network=True, volumes={str(ARTIFACTS): model_volume.with_mount_options(read_only=True)})
-def eval_task(tag: str, task: str, seeds: str, max_steps: int, prefix: int, trace: bool = False) -> dict:
+def eval_task(tag: str, task: str, seeds: str, max_steps: int, prefix: int, trace: bool = False,
+              motion: str = "") -> dict:
     with TemporaryDirectory(prefix="smolvla-eval-", dir="/scratch") as work:
-        return eval_in_scratch(Path(work), tag, task, seeds, max_steps, prefix, trace)
+        return eval_in_scratch(Path(work), tag, task, seeds, max_steps, prefix, trace, motion)
 
 
 def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
-                    prefix: int, trace: bool) -> dict:
+                    prefix: int, trace: bool, motion: str) -> dict:
     import infra.eval as harness
     from infra.modal_eval import run_harness, setup
     from rc_runner.practice import act_timing
@@ -322,8 +326,18 @@ def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
     stops = {}
     frames = {}
     progress = {}
+    chunks = {}
     run_episode = harness.run_episode
     engine_client = harness.EngineClient
+    policy_client = harness.PolicyClient
+
+    class ChunkRecordingClient(policy_client):
+        chunk_starts = None
+
+        def act(self, body, *, step, **kwargs):
+            if self.chunk_starts is not None:
+                self.chunk_starts.append(step + 1)
+            return super().act(body, step=step, **kwargs)
 
     class StopRecordingClient(engine_client):
         def record_frame(self, response, step):
@@ -352,12 +366,21 @@ def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
 
     def capture(*args, **kwargs):
         client = kwargs["engine"]
+        policy = kwargs["policy"]
         client.last_stop = None
         client.peak_doneness = 0.0
         client.trace = {} if trace else None
-        result = run_episode(*args, **kwargs)
+        if motion == "raw":
+            policy.chunk_starts = []
+        try:
+            result = run_episode(*args, **kwargs)
+        finally:
+            if motion == "raw":
+                chunk_starts, policy.chunk_starts = policy.chunk_starts, None
         act_ms.extend(result.act_ms)
         progress[result.seed] = (result.doneness, client.peak_doneness if result.steps else None)
+        if motion == "raw":
+            chunks[result.seed] = chunk_starts
         if client.last_stop is not None:
             stops[result.seed] = client.last_stop
         if client.trace is not None:
@@ -367,11 +390,24 @@ def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
 
     harness.run_episode = capture
     harness.EngineClient = StopRecordingClient
+    if motion == "raw":
+        harness.PolicyClient = ChunkRecordingClient
+    motion_trace = work / "motion.jsonl"
+    popen = subprocess.Popen
+
+    def with_observer(command, *args, **kwargs):
+        if isinstance(command, list) and command[:3] == [sys.executable, "-m", "rc_engine"]:
+            command = [*command[:2], "smolvla.motion_trace", *command[3:]]
+            kwargs["env"] = {**os.environ, "SMOLVLA_MOTION_TRACE": str(motion_trace)}
+        return popen(command, *args, **kwargs)
+
     try:
-        result = run_harness(repo, weights, task, seeds, max_steps or None, work / "logs")
+        with patch.object(subprocess, "Popen", with_observer if motion else popen):
+            result = run_harness(repo, weights, task, seeds, max_steps or None, work / "logs")
     finally:
         harness.run_episode = run_episode
         harness.EngineClient = engine_client
+        harness.PolicyClient = policy_client
     for row in result["episodes"]:
         row["final_doneness"], row["peak_sampled_doneness"] = progress[row["seed"]]
         if row["end_reason"] == "protective_stop" and row["seed"] in stops:
@@ -381,10 +417,35 @@ def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
     result["act_samples_ms"] = act_ms
     if trace:
         result["frames"] = frames
+    if motion == "raw":
+        result["motion"] = base64.b64encode(gzip.compress(motion_trace.read_bytes())).decode("ascii")
+        result["chunk_starts"] = chunks
+    elif motion:
+        peaks = {}
+        with motion_trace.open() as stream:
+            for line in stream:
+                record = json.loads(line)
+                seed = record["seed"]
+                peaks[seed] = max(peaks.get(seed, 0.0), record["peak_speed_m_s"])
+        for row in result["episodes"]:
+            row["peak_flange_speed_m_s"] = peaks.get(row["seed"])
     return result
 
 
-def evaluate(tag: str, seeds: str, max_steps: int, tasks: str, prefix: int, output: str) -> dict:
+@app.local_entrypoint()
+def diagnose_motion(output: str, tag: str = "a4979fc-synthetic-baseline-r1") -> None:
+    destination = Path(output)
+    destination.mkdir(parents=True, exist_ok=True)
+    tasks = (("mock_m36_then_m24", "9000-9001"), ("bolt_to_tray", "9000"))
+    for result in eval_task.starmap([(tag, task, seeds, 0, 8, False, "raw") for task, seeds in tasks],
+                                  order_outputs=False):
+        task = next(iter(result["tasks"]))
+        (destination / f"{task}.jsonl").write_bytes(gzip.decompress(base64.b64decode(result.pop("motion"))))
+        (destination / f"{task}.json").write_text(json.dumps(result, indent=2) + "\n")
+
+
+def evaluate(tag: str, seeds: str, max_steps: int, tasks: str, prefix: int, output: str,
+             motion: str = "") -> dict:
     from statistics import mean
 
     sys.path.insert(0, str(REFERENCE))
@@ -396,7 +457,7 @@ def evaluate(tag: str, seeds: str, max_steps: int, tasks: str, prefix: int, outp
         raise ValueError("select distinct held-out tasks")
     by_task = {}
     for task_result in eval_task.starmap(
-        [(tag, task, seeds, max_steps, prefix) for task in chosen], order_outputs=False
+        [(tag, task, seeds, max_steps, prefix, False, motion) for task in chosen], order_outputs=False
     ):
         name, stats = next(iter(task_result["tasks"].items()))
         by_task[name] = task_result
@@ -473,6 +534,12 @@ def real_baseline(tag: str = "a4979fc-real-baseline-r1", data_tag: str = "a4979f
             Path(output).with_suffix(".training.json").write_text(json.dumps(training, indent=2) + "\n")
     selftest.remote(tag)
     evaluate(tag, "9000-9003", 0, "", 8, output)
+
+
+@app.local_entrypoint()
+def rescore(output: str, tag: str = "a4979fc-synthetic-baseline-r1") -> None:
+    selftest.remote(tag)
+    evaluate(tag, "9000-9003", 0, "", 8, output, motion="summary")
 
 
 @app.local_entrypoint()

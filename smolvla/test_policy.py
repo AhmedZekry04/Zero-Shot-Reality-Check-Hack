@@ -5,7 +5,8 @@ import numpy as np
 import torch
 
 from smolvla.policy import UR12eSmolVLA, format_chunk
-from smolvla.safety import FLANGE_STEP, HOME_Q, JOINT_HIGH, JOINT_LOW, MARGIN, box_margin, joint_origins, safe_delta
+from smolvla.safety import (DRIVE_FEEDFORWARD, FEEDBACK_FLANGE_GAP, FEEDBACK_FLANGE_STEP, FLANGE_STEP,
+                            HOME_Q, JOINT_HIGH, JOINT_LOW, MARGIN, box_margin, joint_origins, safe_delta)
 
 
 class ActionContractTest(unittest.TestCase):
@@ -54,6 +55,34 @@ class ActionContractTest(unittest.TestCase):
             np.testing.assert_allclose(policy.target, HOME_Q + [0.002, 0, 0, 0, 0, 0])
             policy.act({**obs, "episode_id": "two"})
             np.testing.assert_array_equal(policy.target, HOME_Q)
+
+    def test_feedback_cannot_spend_lag_budget_multiple_times_within_chunk(self):
+        policy = UR12eSmolVLA()
+        policy.policy = Mock()
+        policy.memo, policy.episode = None, None
+        policy.predict = Mock(return_value=format_chunk(
+            torch.tensor([[0.05, 0, 0, 0, 0, 0, 0.5]] * 8), 8))
+        obs = {"episode_id": "lag", "step": 0, "instruction": "test",
+               "proprio": {"joint_pos": HOME_Q.tolist(), "gripper": 0.5},
+               "images": dict.fromkeys(("wrist", "left", "right"), "unused")}
+        with patch("smolvla.policy.image_tensor"):
+            actions = policy.act(obs)["actions"]
+        target = HOME_Q.copy()
+        flange = joint_origins(target)[-1]
+        for action in actions:
+            delta = np.array(action["values"])
+            drive = target + (1 + DRIVE_FEEDFORWARD) * delta
+            self.assertLessEqual(np.linalg.norm(joint_origins(drive)[-1] - flange), FEEDBACK_FLANGE_GAP + 1e-8)
+            self.assertLessEqual(np.linalg.norm(joint_origins(target + delta)[-1] - joint_origins(target)[-1]),
+                                 FEEDBACK_FLANGE_STEP)
+            target += delta
+        self.assertGreater(actions[0]["values"][0], 0)
+
+    def test_feedback_reduces_an_existing_gap(self):
+        measured = HOME_Q.copy()
+        target = HOME_Q + [0.10, 0, 0, 0, 0, 0]
+        delta = safe_delta(target, [0.05, 0, 0, 0, 0, 0], measured, feedback=True)
+        self.assertLess(delta[0], 0)
 
 
 if __name__ == "__main__":
