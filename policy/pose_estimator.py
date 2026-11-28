@@ -30,12 +30,16 @@ class PoseEstimator:
         metadata = json.loads((weights / "pose.json").read_text())
         self.part_ids = metadata["parts"]
         self.keypoints = metadata.get("method") == "keypoints-v2"
+        self.supports_goal = (metadata.get("train_samples", {}).get("goal", 0) > 0
+                              if self.keypoints else metadata.get("supports_goal", True))
         self.model = (KeypointNet if self.keypoints else PoseNet)(len(self.part_ids))
         self.model.load_state_dict(load_file(str(weights / "pose.safetensors")))
         self.model.to(self.device).eval()
 
     @torch.inference_mode()
     def estimate(self, obs: dict, *, goal: bool = False) -> dict[str, PoseEstimate]:
+        if goal and not self.supports_goal:
+            raise ValueError("Pose checkpoint was not trained on goal views")
         field = obs["goal" if goal else "images"]
         images = []
         for cam in CAMERAS:

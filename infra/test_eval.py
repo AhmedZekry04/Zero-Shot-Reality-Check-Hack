@@ -329,6 +329,50 @@ class EvaluationTest(unittest.TestCase):
         self.assertLessEqual(np.linalg.norm(current_jacobian @ (current - last)), 2.0 * 0.05**2 + 1e-10)
         self.assertLessEqual(np.max(np.abs(current - last)), 0.020 + 1e-10)
 
+    def test_servo_guard_scales_each_flange_command_and_limits_tracking_error(self):
+        import numpy as np
+        from rc_engine.embodiment import HOME_Q
+
+        from policy.skills import MotionLimiter, TRACKING_ANGLE, flange_jacobian
+
+        joints = np.array(HOME_Q)
+        delta = np.full(6, 0.05)
+        jac = flange_jacobian(joints)
+        self.assertGreater(np.linalg.norm(jac @ delta) / 0.05, 0.5)
+        motion = MotionLimiter()
+        first = motion.guard_chunk(joints, np.zeros(6), 0, [delta] * 4, 0.5)
+        self.assertGreater(np.linalg.norm(jac @ first[0]) / 0.05, 0.22)
+        self.assertLessEqual(np.linalg.norm(jac @ first[0]) / 0.05, 0.5 + 1e-10)
+        np.testing.assert_allclose(motion.targets[2], joints + first[0] + first[1])
+        prefix_target = motion.targets[2].copy()
+        motion.guard_chunk(joints, np.zeros(6), 2, [delta], 0.5)
+        np.testing.assert_array_equal(motion.targets[0], prefix_target)
+        for step in range(3, 30):
+            [command] = motion.guard_chunk(joints, np.zeros(6), step, [delta], 0.5)
+            self.assertLessEqual(np.linalg.norm(jac @ command) / 0.05, 0.5 + 1e-10)
+        self.assertTrue(np.all(np.abs(motion.targets[-1] - joints) <= TRACKING_ANGLE + 1e-10))
+
+    def test_servo_guard_blocks_joint_and_box_plane_crossings(self):
+        import numpy as np
+        from rc_engine.embodiment import HOME_Q
+
+        from policy.skills import MotionLimiter, box_safe
+
+        def guarded_target(q, request):
+            [delta] = MotionLimiter().guard_chunk(q, np.zeros(6), 0, [request], 0.5)
+            return q + delta
+
+        elbow = np.array(HOME_Q)
+        elbow[2] = np.deg2rad(-31.6)
+        request = np.array([0, 0, 0.05, 0, 0, 0])
+        self.assertFalse(box_safe(elbow + request))
+        self.assertLess(guarded_target(elbow, request)[2], np.deg2rad(-30))
+        joints = np.array([-2.286, -2.897, -2.356, 1.727, 1.113, -0.548])
+        request = np.array([0.05, 0, 0, 0, 0, 0])
+        self.assertTrue(box_safe(joints))
+        self.assertFalse(box_safe(joints + request))
+        self.assertTrue(box_safe(guarded_target(joints, request)))
+
     def test_expert_ik_keeps_negative_elbow_branch(self):
         import numpy as np
 
@@ -812,6 +856,168 @@ class EvaluationTest(unittest.TestCase):
         np.testing.assert_array_equal(targets[0, 2:, :6], 0)
         np.testing.assert_array_equal(targets[0, 1:, 6], 1)
         np.testing.assert_array_equal(targets[2, 1:, 6], 0)
+
+    def test_recorder_v2_idle_gaps_bound_training_chunks_without_splitting_episode(self):
+        import numpy as np
+
+        from tools.recorder_v2 import IdleGate
+        from tools.train_bc import chunk_targets, contiguous_chunk_mask, load
+
+        gate = IdleGate()
+        rows = [gate.step([0.0] * 6, 0.0, "close") for _ in range(9)]
+        self.assertEqual(rows, [(False, True)] + [(True, True)] * 5 + [(True, False)] * 3)
+        self.assertEqual(json.dumps({"raw_idle": sum(idle for idle, _ in rows)}), '{"raw_idle": 8}')
+        self.assertEqual(gate.step([0.0] * 6, 1.0, "release"), (False, True))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "episode.npz"
+            np.savez(path, imgs=np.zeros((3, 144, 256, 9), np.uint8), props=np.zeros((3, 7)),
+                     acts=np.full((3, 7), 0.05), eps=np.full(3, 60000), instr=np.full(3, "Seat the nut."),
+                     step=[3, 4, 10], chunk_start=[True, False, True])
+            data = load([path])
+        self.assertEqual(data["imgs"].shape, (3, 54, 96, 9))
+        np.testing.assert_array_equal(data["eps"], [0, 0, 0])
+        segments = np.cumsum(data["chunk_start"])
+        np.testing.assert_array_equal(chunk_targets(data["acts"], segments)[:2, :3, 0], [[1, 1, 0], [1, 0, 0]])
+        np.testing.assert_array_equal(contiguous_chunk_mask(segments)[:, :3],
+                                      [[True, True, False], [True, False, False], [True, False, False]])
+
+    def test_recorder_v2_probe_renders_saved_physics_not_live_state(self):
+        from unittest.mock import patch
+
+        import mujoco
+        import numpy as np
+        from rc_engine.tasks import builtin_catalog
+
+        from tools.recorder_v2 import frames, render_state
+
+        env = builtin_catalog().make("bolt_to_tray")
+        try:
+            model, data = env.model, env.data
+            env._refresh_scene_kinematics()
+            spec = mujoco.mjtState.mjSTATE_INTEGRATION
+            saved = np.empty(mujoco.mj_stateSize(model, spec))
+            mujoco.mj_getState(model, data, saved, spec)
+            camera = model.camera("wrist").id
+
+            def sample_pose(render_data, _camera, size):
+                return np.broadcast_to(render_data.cam_xpos[camera], (*size[::-1], 3)).copy()
+
+            with patch.object(env, "_grab", side_effect=sample_pose):
+                expected = frames(env)
+                data.qpos[0] += 0.2
+                env._refresh_scene_kinematics()
+                self.assertFalse(np.array_equal(frames(env), expected))
+                np.testing.assert_array_equal(render_state(env, saved), expected)
+        finally:
+            env.close()
+
+    def test_recorder_v2_official_instruction_pool_contains_no_metric_skus(self):
+        from .training_pack import pack
+
+        tasks = pack(official_instructions=True)["tasks"]
+        self.assertEqual(len(tasks), 18)
+        for task in tasks:
+            for instruction in task["instructions"]:
+                self.assertNotRegex(instruction, r"\b[Mm]\d")
+                self.assertEqual("then" in instruction, task["ordered"])
+
+    def test_recorder_v2_only_reads_shards_listed_by_matching_receipts(self):
+        import numpy as np
+        from rc_engine.cell import BASE_Z
+
+        from .recording_schema import archive_paths
+        from tools.train_pose import parts_for, read_split
+
+        task = "train_stand_0"
+        path = f"shards/{task}/60000.npz"
+        provenance = dict(engine_commit="engine", expert_commit="expert", policy_image="image", render_backend="egl")
+        row = dict(task=task, kept=1, files=[path], seed_range=[60000, 60002], **provenance)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / path).parent.mkdir(parents=True)
+            (root / path).touch()
+            (root / path).with_name("60001.npz").touch()
+            receipt = root / "receipts" / f"{task}.json"
+            receipt.parent.mkdir()
+            receipt.write_text(json.dumps(row))
+            (root / "dataset.json").write_text(json.dumps(dict(schema_version=2, tasks=[row], **provenance)))
+            self.assertEqual(archive_paths(root), [root / path])
+            images = np.zeros((2, 144, 256, 9), dtype=np.uint8)
+            images[..., :3], images[..., 3:6], images[..., 6:] = 1, 2, 3
+            np.savez(root / path, imgs=images, props=np.zeros((2, 7), dtype=np.float32), step=[0, 8],
+                     part_id=[["nut_m24", "bolt_m24x80"]] * 2, part_clutter=[[False, True]] * 2,
+                     part_pose=np.broadcast_to([0.1, 0.2, BASE_Z + 0.3, 1, 0, 0, 0], (2, 2, 7)))
+            self.assertEqual(parts_for(root), ["nut_m24"])
+            data, _ = read_split(root, ["nut_m24", "bolt_m24x80"])
+            np.testing.assert_array_equal(data["images"][:, :, 0, 0, 0], [[2, 1, 3]] * 2)
+            np.testing.assert_allclose(data["xyz"][:, 0], [[0.1, 0.2, 0.3]] * 2)
+            np.testing.assert_array_equal(data["axis"][:, 0], [[0, 0, 1]] * 2)
+            np.testing.assert_array_equal(data["seen"], [[True, False]] * 2)
+            np.testing.assert_array_equal(data["ignore"], [[False, True]] * 2)
+            np.testing.assert_array_equal(data["mode"], [0, 1])
+            self.assertFalse(data["goal"].any())
+            receipt.write_text(json.dumps({**row, "engine_commit": "different"}))
+            with self.assertRaisesRegex(ValueError, "does not match the collection card"):
+                archive_paths(root)
+
+    def test_current_only_pose_checkpoint_cannot_drive_camera_policy(self):
+        from unittest.mock import patch
+
+        import torch
+
+        from policy.camera import CameraPolicy
+        from policy.pose_estimator import PoseEstimator
+        from tools import train_pose
+
+        data = dict(images=torch.zeros((1, 3, 32, 32, 3), dtype=torch.uint8), joints=torch.zeros(1, 6),
+                    goal=torch.tensor([False]), mode=torch.tensor([0]), xyz=torch.zeros(1, 1, 3),
+                    axis=torch.tensor([[[0., 0., 1.]]]), seen=torch.tensor([[True]]),
+                    ignore=torch.tensor([[False]]))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            out = root / "weights"
+            argv = ["train_pose", "--train", str(root / "train"), "--heldout", str(root / "heldout"),
+                    "--out", str(out), "--steps", "1", "--batch", "1"]
+            with (patch("sys.argv", argv), patch.object(train_pose, "parts_for", return_value=["nut_m24"]),
+                  patch.object(train_pose, "read_split", return_value=(data, {})),
+                  patch.object(train_pose, "metrics", return_value={})):
+                train_pose.main()
+            self.assertIs(json.loads((out / "pose.json").read_text())["supports_goal"], False)
+            estimator = PoseEstimator(out, device="cpu")
+            with self.assertRaisesRegex(ValueError, "not trained on goal views"):
+                estimator.estimate({}, goal=True)
+            with patch.dict(os.environ, {"RC_WEIGHTS_DIR": str(out)}):
+                with self.assertRaisesRegex(ValueError, "requires a pose checkpoint trained on goal views"):
+                    CameraPolicy().load()
+
+    def test_keypoint_checkpoint_goal_support_uses_training_counts(self):
+        from unittest.mock import patch
+
+        from safetensors.torch import save_file
+
+        from policy.camera import CameraPolicy
+        from policy.keypoints import KeypointNet
+        from policy.pose_estimator import PoseEstimator
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            save_file(KeypointNet(1).state_dict(), root / "pose.safetensors")
+            with patch.dict(os.environ, {"RC_WEIGHTS_DIR": directory}):
+                for count in (0, 2):
+                    with self.subTest(goal_samples=count):
+                        (root / "pose.json").write_text(json.dumps({
+                            "method": "keypoints-v2", "parts": ["nut_m24"], "train_samples": {"goal": count},
+                            "heldout_samples": {"goal": 2},
+                        }))
+                        estimator = PoseEstimator(root, device="cpu")
+                        self.assertIs(estimator.supports_goal, count > 0)
+                        if count:
+                            CameraPolicy().load()
+                        else:
+                            with self.assertRaisesRegex(ValueError, "not trained on goal views"):
+                                estimator.estimate({}, goal=True)
+                            with self.assertRaisesRegex(ValueError, "requires a pose checkpoint trained on goal views"):
+                                CameraPolicy().load()
 
     def test_one_cycle_accepts_short_training_runs(self):
         import math

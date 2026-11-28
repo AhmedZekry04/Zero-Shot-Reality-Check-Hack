@@ -29,6 +29,15 @@ SAFETY_PLANES = {
     "front": (0, 0.95, -1),
 }
 SAFETY_MARGIN = 0.03
+SAFETY_JOINTS = np.array([0, 2])
+SAFETY_JOINT_LO = np.deg2rad([-258.0, -160.0])
+SAFETY_JOINT_HI = np.deg2rad([-78.0, -30.0])
+SAFETY_BOX_LO = np.array([-0.50, -0.60, -0.20])
+SAFETY_BOX_HI = np.array([0.95, 0.45, np.inf])
+SERVO_DT = 0.05
+TRACKING_TIME = 0.10
+TRACKING_ANGLE = np.array([0.075, 0.085, 0.085, 0.050, 0.050, 0.055])
+JOINT_TRACKING_MARGIN = math.radians(4.0)
 TABLE_Z = -0.187
 OPEN_PAD_TIP = 0.114630188
 CLOSING_LOCAL = np.array([0.0, 1.0, 0.0])
@@ -39,8 +48,7 @@ def yaw(angle):
     return np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
 
 
-def palm_kinematics(joints):
-    """Position, orientation, and geometric Jacobian of gripperframe in base_link."""
+def arm_chain(joints):
     position = np.zeros(3)
     rotation = yaw(math.pi)
     origins, axes = [], []
@@ -50,7 +58,13 @@ def palm_kinematics(joints):
         origins.append(position)
         axes.append(rotation[:, 2])
         rotation = rotation @ yaw(float(joint))
-    position = position + rotation @ PALM_POSITION
+    return np.asarray(origins), np.asarray(axes), rotation
+
+
+def palm_kinematics(joints):
+    """Position, orientation, and geometric Jacobian of gripperframe in base_link."""
+    origins, axes, rotation = arm_chain(joints)
+    position = origins[-1] + rotation @ PALM_POSITION
     jacobian = np.vstack((np.cross(axes, position - origins).T, np.asarray(axes).T))
     return position, rotation @ yaw(-math.pi / 2 + TOOL_MOUNT_YAW), jacobian
 
@@ -87,14 +101,24 @@ def arm_box_path_margin(start, end):
 
 
 def flange_jacobian(joints):
-    _, rotation, jacobian = palm_kinematics(joints)
-    offset = -(rotation @ PALM_POSITION)
-    return jacobian[:3] + np.cross(jacobian[3:].T, offset).T
+    origins, axes, _ = arm_chain(joints)
+    return np.cross(axes, origins[-1] - origins).T
+
+
+def box_safe(joints, position_margin=0.0, joint_margin=0.0):
+    j = joints[SAFETY_JOINTS]
+    if np.any(j < SAFETY_JOINT_LO + joint_margin) or np.any(j > SAFETY_JOINT_HI - joint_margin):
+        return False
+    origins, _, _ = arm_chain(joints)
+    return bool(np.all(origins >= SAFETY_BOX_LO + position_margin)
+                and np.all(origins <= SAFETY_BOX_HI - position_margin))
 
 
 class MotionLimiter:
     def __init__(self):
         self.previous = np.zeros(6)
+        self.targets = []
+        self.target_step = 0
 
     def step(self, joints, delta, *, commit=True):
         dt = 0.05
@@ -113,6 +137,58 @@ class MotionLimiter:
         if commit:
             self.previous = limited
         return limited.copy()
+
+    @staticmethod
+    def _guard_action(joints, velocity, target, delta, speed_cap):
+        jacobian = flange_jacobian(joints)
+
+        def cap(vector, horizon):
+            speed = np.linalg.norm(jacobian @ vector) / horizon
+            return vector * min(1., speed_cap / max(speed, 1e-12))
+
+        delta = cap(np.clip(delta, -0.05, 0.05), SERVO_DT)
+        error = np.clip(target + delta - joints, -TRACKING_ANGLE, TRACKING_ANGLE)
+        error = cap(error, TRACKING_TIME)
+        if np.linalg.norm(jacobian @ velocity) > speed_cap:
+            error *= 0.5
+        desired = joints + error
+
+        def inside(candidate):
+            return all(box_safe(joints + fraction * (candidate - joints),
+                                position_margin=0.008, joint_margin=JOINT_TRACKING_MARGIN)
+                       for fraction in (0.5, 1.0))
+
+        if not inside(desired):
+            lo, hi = 0., 1.
+            for _ in range(9):
+                mid = (lo + hi) * 0.5
+                if inside(joints + mid * error):
+                    lo = mid
+                else:
+                    hi = mid
+            desired = joints + lo * error
+        delta = cap(np.clip(desired - target, -0.05, 0.05), SERVO_DT)
+        target = target + delta
+        velocity = 0.45 * velocity + 0.55 * (target - joints) / TRACKING_TIME
+        joints = joints + SERVO_DT * velocity
+        return delta, joints, velocity, target
+
+    def guard_chunk(self, joints, velocity, step, actions, speed_cap):
+        if not self.targets or step < self.target_step:
+            target = joints
+        else:
+            target = self.targets[min(step - self.target_step, len(self.targets) - 1)]
+        self.target_step = step
+        self.targets = [target]
+        guarded = []
+        for action in actions:
+            delta, joints, velocity, target = self._guard_action(joints, velocity, target, action, speed_cap)
+            guarded.append(delta)
+            self.targets.append(target)
+        return guarded
+
+    def guard_step(self, joints, velocity, target, delta, speed_cap=0.50):
+        return self._guard_action(joints, velocity, target, delta, speed_cap)[0]
 
 
 def branch_ik(joints, target, rotation, kinematics, jacobian, *, iters=8):

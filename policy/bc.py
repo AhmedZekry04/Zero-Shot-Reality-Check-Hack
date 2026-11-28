@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
 import os
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,11 @@ class BCPolicy(Policy):
         cfg_path = root / "config.json"
         self.cfg = json.loads(cfg_path.read_text()) if cfg_path.is_file() else {}
         self.exec_steps = int(self.cfg.get("exec_steps", 4))
+        self.safety_guard = self.cfg.get("safety_guard", not self.limit_motion)
+        self.flange_speed_cap = float(self.cfg.get("flange_speed_cap", 0.50))
+        if not isinstance(self.safety_guard, bool) or not math.isfinite(self.flange_speed_cap) or not (
+                0 < self.flange_speed_cap < 0.60):
+            raise ValueError("safety_guard must be boolean and flange_speed_cap must be between 0 and 0.60 m/s")
         self.torch = torch
         self.dev = "cuda" if torch.cuda.is_available() else "cpu"
         arch = self.cfg.get("arch", "bc")
@@ -64,17 +70,24 @@ class BCPolicy(Policy):
         proprio = obs.get("proprio") or {}
         actions = self.predict(images("images"), proprio.get("joint_pos", [0.0] * 6), proprio.get("gripper", 1.0),
                                obs.get("instruction", ""), images("goal") if self.uses_goal else None)
-        if self.limit_motion:
+        if self.safety_guard or self.limit_motion:
             from policy.skills import MotionLimiter
 
             episode = obs["episode_id"]
             if episode != self.motion_episode or obs["step"] == 0:
                 self.motion_episode, self.motion = episode, MotionLimiter()
             joints = np.asarray(proprio["joint_pos"], dtype=float)
-            for action in actions:
-                delta = self.motion.step(joints, action["values"])
-                action["values"] = delta.tolist()
-                joints = joints + delta
+            if self.safety_guard:
+                velocity = np.asarray(proprio["joint_vel"], dtype=float)
+                deltas = self.motion.guard_chunk(joints, velocity, obs["step"],
+                                                  (a["values"] for a in actions), self.flange_speed_cap)
+                for action, delta in zip(actions, deltas, strict=True):
+                    action["values"] = delta.tolist()
+            else:
+                for action in actions:
+                    delta = self.motion.step(joints, action["values"])
+                    action["values"] = delta.tolist()
+                    joints = joints + delta
         return {"type": "action_chunk", "actions": actions}
 
     def predict(self, frames, joints, gripper, instruction, goal_frames=None):
