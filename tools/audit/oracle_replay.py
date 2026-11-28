@@ -19,6 +19,8 @@ def action(row):
 
 
 class RecordedBCPolicy(BCPolicy):
+    safety_guard = False
+
     def load(self):
         with np.load(weights_dir() / "trace.npz") as trace:
             self.actions = trace["submitted_actions"]

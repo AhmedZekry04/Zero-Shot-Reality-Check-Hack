@@ -810,6 +810,24 @@ class EvaluationTest(unittest.TestCase):
         self.assertEqual(row["protective_stop"], stop)
         self.assertEqual(row["phase_steps"]["placement"], 1)
 
+    def test_action_representation_lag_stays_within_episodes(self):
+        import numpy as np
+
+        from tools.audit.action_representation import quantify
+
+        def trace(offset):
+            q = np.repeat((offset + np.arange(3.0))[:, None], 6, axis=1)
+            lagged = np.vstack([q[0], q[:-1]])
+            return dict(requested_clean=q, safe_clean=q, clean_next_q=lagged,
+                        pre_state=np.zeros_like(q), submitted_actions=q, applied_target_delta=q,
+                        measured_joint_delta=lagged, phase=np.array(["approach", "descent", "grasp"]))
+
+        result = quantify([trace(0.0), trace(20.0)])["clean_command_to_clean_measured"]
+        np.testing.assert_allclose(result["lag_pearson"][1], np.ones(6))
+        np.testing.assert_allclose(result["integrated_measured_minus_command"], -2 * np.ones((2, 6)))
+        self.assertEqual(result["phases"]["grasp"]["rows"], 2)
+        np.testing.assert_allclose(result["phases"]["grasp"]["mae"], np.ones(6))
+
     def test_visual_ablation_only_replaces_requested_view_triplet(self):
         import base64
         import io
