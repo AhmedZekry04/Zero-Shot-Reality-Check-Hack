@@ -781,6 +781,37 @@ class EvaluationTest(unittest.TestCase):
         expert.recorder.capture.assert_called_once()
         np.testing.assert_array_equal(expert.advance.call_args.args[0], executed)
 
+    def test_expert_labels_vertical_placement_descent(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.skills import Expert
+
+        expert = Expert.__new__(Expert)
+        expert.env = Mock()
+        expert.env.seated_pose.return_value = np.zeros(3), np.eye(3)
+        expert.env.part_pose.return_value = np.zeros(3), np.eye(3)
+        expert.env._tray_slots.return_value = {}
+        expert.env.task.part.return_value.part.length = 0.05
+        expert.palm = Mock(return_value=(np.zeros(3), np.eye(3)))
+        expert.go = Mock()
+        expert.align_bolt = expert.approach_washer_bore = expert.orient_for_descent = Mock()
+        expert.release = Mock()
+        goal = SimpleNamespace(on=None, pose="standing")
+
+        expert.place_washer("washer", goal)
+        self.assertEqual(expert.go.call_args_list[1].kwargs["label"].split()[0], "lower")
+        expert.go.reset_mock()
+        expert.place_vertical_bolt("bolt", goal)
+        self.assertEqual(expert.go.call_args.kwargs["label"].split()[0], "lower")
+        expert.go.reset_mock()
+        goal.on, goal.pose = "washer", None
+        expert.place_vertical_bolt("bolt", goal)
+        self.assertEqual([call.kwargs["label"].split()[0] for call in expert.go.call_args_list[-2:]],
+                         ["insert", "insert"])
+
     def test_expert_threads_bolt_through_washer(self):
         from rc_engine.packs import load_packs
         from rc_engine.tasks import builtin_catalog

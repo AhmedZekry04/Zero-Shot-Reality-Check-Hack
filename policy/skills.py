@@ -1034,7 +1034,7 @@ class Expert:
             clearance += max(0.0, env.bolt_points(goal.on)["tip"][2] - seat_pos[2])
         high = target[2] + clearance
         self.go(target[:2], high, r, 0.0, label="above washer seat", transit=True)
-        self.go(target[:2], target[2] + 0.001, r, 0.0, vmax=0.04, tol=0.002, label="seat washer")
+        self.go(target[:2], target[2] + 0.001, r, 0.0, vmax=0.04, tol=0.002, label="lower washer")
         self.go(target[:2], self.palm()[0][2], r, 1.0, hold=15, label="release")
         self.go(target[:2], high, r, 1.0, label="retreat")
 
@@ -1057,10 +1057,10 @@ class Expert:
             p = anchor + delta @ (palm - anchor)
             self.go(p[:2], p[2], delta @ r, 0.0, tol=0.005, max_steps=32, label=label)
 
-    def move_part(self, name, pos, *, speed=0.1, hold=0, transit=False):
+    def move_part(self, name, pos, *, speed=0.1, hold=0, transit=False, label="position part"):
         palm, r = self.palm()
         p = palm + pos - self.env.part_pose(name)[0]
-        self.go(p[:2], p[2], r, 0.0, vmax=speed, tol=0.0015, hold=hold, label="position part", transit=transit)
+        self.go(p[:2], p[2], r, 0.0, vmax=speed, tol=0.0015, hold=hold, label=label, transit=transit)
 
     def release(self):
         palm, r = self.palm()
@@ -1139,8 +1139,9 @@ class Expert:
         self.move_part(name, above, speed=0.15 if standing else 0.22, transit=not (standing or goal.on))
         self.move_part(name, above, speed=0.11, hold=8)
         if not standing:
-            self.move_part(name, target + (env.task.part(name).part.length - 0.014) * UP, speed=0.045)
-        self.move_part(name, target + 0.001 * UP, speed=0.04, hold=65)
+            self.move_part(name, target + (env.task.part(name).part.length - 0.014) * UP, speed=0.045,
+                           label="insert bolt")
+        self.move_part(name, target + 0.001 * UP, speed=0.04, hold=65, label="lower bolt" if standing else "insert bolt")
         self.release()
 
     def place(self, name, goal, kind):
