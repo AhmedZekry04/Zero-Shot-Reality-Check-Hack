@@ -20,7 +20,7 @@ from .skills import (
 MIN_CONFIDENCE = 0.50
 ACT_BUDGET = 90.0
 STOP_PLANNING = 85.0
-FLANGE_SPEED_CAP = 0.50
+FLANGE_SPEED_CAP = 0.45
 FLAT_HEIGHT = {"nut_m24": 0.01075, "nut_m30": 0.0128, "nut_m36": 0.0155, "washer_m33": 0.003}
 
 
