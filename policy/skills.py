@@ -13,8 +13,21 @@ JOINT_OFFSETS = np.array([
     [-0.57155, 0, 0.17415], [0, -0.11985, 0], [0, 0.11655, 0],
 ])
 JOINT_ROTATIONS = (np.eye(3), RX_90, np.eye(3), np.eye(3), RX_90, RX_90.T)
+ROBOT_HOME_Q = np.array([-2.932028, -1.278959, -2.076159, -1.365526, 1.570474, 0.615173307])
 PALM_POSITION = np.array([0.0, 0.0, 0.0244 + 0.007 + 0.100])
 JOINT_LIMITS = np.array([2 * math.pi, 2 * math.pi, math.radians(160), *([2 * math.pi] * 3)])
+JOINT_RANGE_MARGIN = math.radians(0.25)
+J1_RANGE = (ROBOT_HOME_Q[0] - math.pi / 2 + JOINT_RANGE_MARGIN,
+            ROBOT_HOME_Q[0] + math.pi / 2 - JOINT_RANGE_MARGIN)
+J3_RANGE = (math.radians(-160) + JOINT_RANGE_MARGIN, math.radians(-30) - JOINT_RANGE_MARGIN)
+SAFETY_PLANES = {
+    "bottom": (2, -0.20, 1),
+    "left": (1, 0.45, -1),
+    "right": (1, -0.60, 1),
+    "back": (0, -0.50, 1),
+    "front": (0, 0.95, -1),
+}
+SAFETY_MARGIN = 0.03
 TABLE_Z = -0.187
 OPEN_PAD_TIP = 0.114630188
 CLOSING_LOCAL = np.array([0.0, 1.0, 0.0])
@@ -39,6 +52,37 @@ def palm_kinematics(joints):
     position = position + rotation @ PALM_POSITION
     jacobian = np.vstack((np.cross(axes, position - origins).T, np.asarray(axes).T))
     return position, rotation @ yaw(-math.pi / 2), jacobian
+
+
+def arm_box_points(joints):
+    position = np.zeros(3)
+    rotation = yaw(math.pi)
+    points = []
+    for offset, mount, joint in zip(JOINT_OFFSETS, JOINT_ROTATIONS, joints, strict=True):
+        position = position + rotation @ offset
+        rotation = rotation @ mount
+        points.append(position.copy())
+        rotation = rotation @ yaw(float(joint))
+    points.append(position.copy())
+    return np.asarray(points)
+
+
+def arm_box_margin(joints):
+    points = arm_box_points(joints)
+    return min(float((sign * (points[:, axis] - bound)).min())
+               for axis, bound, sign in SAFETY_PLANES.values())
+
+
+def arm_box_path_margin(start, end):
+    start, end = np.asarray(start), np.asarray(end)
+    count = max(1, math.ceil(np.max(np.abs(end - start)) / 0.02))
+    margin = math.inf
+    for fraction in np.linspace(0.0, 1.0, count + 1):
+        joints = start + fraction * (end - start)
+        if not (J1_RANGE[0] <= joints[0] <= J1_RANGE[1] and J3_RANGE[0] <= joints[2] <= J3_RANGE[1]):
+            return -math.inf
+        margin = min(margin, arm_box_margin(joints))
+    return margin
 
 
 def flange_jacobian(joints):
@@ -88,6 +132,36 @@ def branch_ik(joints, target, rotation, kinematics, jacobian, *, iters=8, orient
                 break
             q = candidate
     return q
+
+
+def safe_branch_ik(joints, target, rotation, kinematics, jacobian, *, path_start=None, iters=8,
+                   margin=SAFETY_MARGIN, step_limit=0.045):
+    if path_start is None:
+        return branch_ik(joints, target, rotation, kinematics, jacobian, iters=iters)
+    path_start = np.asarray(path_start)
+    required_margin = min(margin, arm_box_margin(path_start))
+    primary = branch_ik(joints, target, rotation, kinematics, jacobian, iters=iters)
+    primary_margin = arm_box_path_margin(path_start, primary)
+    if primary_margin >= required_margin - 1e-9:
+        return primary
+    candidates = [(primary, primary_margin)]
+    for k in (1, -1, 2, -2, 3):
+        candidate = branch_ik(joints, target, yaw(k * math.pi / 3) @ rotation, kinematics, jacobian, iters=iters)
+        candidates.append((candidate, arm_box_path_margin(path_start, candidate)))
+    safe = [(candidate, path_margin) for candidate, path_margin in candidates
+            if path_margin >= required_margin - 1e-9]
+    if safe:
+        return min(safe, key=lambda item: np.linalg.norm(item[0] - joints))[0]
+    if arm_box_margin(path_start) < margin:
+        safe_steps = []
+        for candidate, _ in candidates:
+            next_target = joints + np.clip(candidate - joints, -step_limit, step_limit)
+            path_margin = arm_box_path_margin(path_start, next_target)
+            if path_margin >= required_margin - 1e-9:
+                safe_steps.append((candidate, path_margin))
+        if safe_steps:
+            return min(safe_steps, key=lambda item: np.linalg.norm(item[0] - joints))[0]
+    return np.asarray(joints).copy()
 
 
 def palm_down_rotation(closing_world, reference, closing_local):
@@ -223,7 +297,7 @@ class Expert:
     def __init__(self, task: str, noise: float, record=False, debug=False, *,
                  catalog=None, max_steps: int = 900, headless: bool = False,
                  render_width: int | None = None, square_frames: int = 0, safe_motion: bool = False,
-                 env=None, profile="public", noise_all_moves=False, goal_attempts=2):
+                 env=None, profile="public", noise_all_moves=False, goal_attempts=2, safe_path_ik=False):
         if env is None:
             from rc_engine.tasks import builtin_catalog
 
@@ -235,6 +309,7 @@ class Expert:
         self.max_steps, self.safe_motion = max_steps, safe_motion
         self.noise, self.record, self.debug = noise, record, debug
         self.profile, self.noise_all_moves, self.goal_attempts = profile, noise_all_moves, goal_attempts
+        self.safe_path_ik = safe_path_ik
 
     def bind_model(self):
         import mujoco
@@ -261,6 +336,9 @@ class Expert:
 
         if not self.box_preview:
             return branch_ik(q, p_des, r_des, self.fk, jacobian, iters=iters)
+        if self.safe_path_ik:
+            return safe_branch_ik(q, p_des, r_des, self.fk, jacobian, path_start=self.raw.joint_pos,
+                                  iters=iters, step_limit=0.9 * MAXD)
 
         from rc_engine.arm_limits import box_margin
 

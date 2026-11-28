@@ -115,7 +115,7 @@ def generate(variant, start, stop, limit, out, noise=0.05, profile=PROFILE, *,
     out.mkdir(parents=True, exist_ok=False)
     tasks = load_tasks(TASKS, distractors)
     env = TrainingEnv(tasks[variant], load_profile(profile))
-    expert = Expert(variant, noise, env=env, max_steps=1200, noise_all_moves=True, goal_attempts=1)
+    expert = Expert(variant, noise, env=env, max_steps=1200, noise_all_moves=True, goal_attempts=1, safe_path_ik=True)
     ds = None
     episodes = []
     try:

@@ -7,7 +7,7 @@ from rc_engine.embodiment import HOME_Q
 from rc_engine.schema import JointDelta
 from rc_engine.tasks.tabletop import GOAL_ARM_Q
 
-from policy.skills import Expert
+from policy.skills import Expert, arm_box_path_margin, arm_box_points
 from tools.generate_demos import DISTRACTORS, FEATURES, PROFILE, TASKS, packed_shards, pick_variants, shard_arguments
 from tools.train_augment import augment_rgb, measured_delta
 from tools.training_sim import TrainingEnv, load_profile, load_tasks
@@ -120,6 +120,19 @@ class TrainingGenerationTest(unittest.TestCase):
         finally:
             env.close()
 
+    def test_pinned_ik_box_geometry_and_joint_range(self):
+        env = TrainingEnv(load_tasks(TASKS)["train_m33w_bore_m16"], None)
+        env.render = False
+        try:
+            env.reset(100)
+            np.testing.assert_allclose(arm_box_points(env.data.qpos[:6]), env._box.points(env.data), atol=1e-8, rtol=0)
+            self.assertGreater(arm_box_path_margin(HOME_Q, HOME_Q), 0)
+            invalid = np.asarray(HOME_Q).copy()
+            invalid[2] = 0
+            self.assertEqual(arm_box_path_margin(HOME_Q, invalid), -np.inf)
+        finally:
+            env.close()
+
     def test_training_keeps_force_in_measure_mode_and_box_always_on(self):
         task = load_tasks(TASKS)["train_m33w_bore_m16"]
         with patch("rc_engine.tasks.tabletop.safety_stop_mode", return_value="enforce"):
@@ -154,7 +167,8 @@ class TrainingGenerationTest(unittest.TestCase):
                 env = TrainingEnv(tasks[name], load_profile(PROFILE))
                 env.render = False
                 try:
-                    expert = Expert(name, 0.05, env=env, max_steps=1200, noise_all_moves=True, goal_attempts=1)
+                    expert = Expert(name, 0.05, env=env, max_steps=1200, noise_all_moves=True, goal_attempts=1,
+                                    safe_path_ik=True)
                     self.assertEqual(expert.run(seed), "success")
                     self.assertEqual(env._first_met, sorted(env._first_met))
                     self.assertTrue(all(step >= 0 for step in env._first_met))
