@@ -46,6 +46,12 @@ def wrap(a: float, period: float) -> float:
     return (a + period / 2) % period - period / 2
 
 
+def axis_rotation(axis, angle):
+    x, y, z = axis / np.linalg.norm(axis)
+    k = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+    return np.eye(3) + math.sin(angle) * k + (1 - math.cos(angle)) * (k @ k)
+
+
 class Expert:
     def __init__(self, task: str, noise: float, record: bool, debug: bool):
         self.env = builtin_catalog().make(task)
@@ -213,7 +219,91 @@ class Expert:
                   f"grip {self.raw.gripper:.2f}", flush=True)
 
     # ------------------------------------------------------------------ skills
-    def pick(self, name):
+    def flatten_nut(self, name):
+        env = self.env
+        part = env._parts[name].part
+        pos, rot = env.part_pose(name)
+        r = self.r_closing(np.cross(UP, rot[:, 2]), self.palm()[1])
+        z = pos[2] + self.pad_tip - 0.004
+        self.go(pos[:2], z + 0.10, r, 1.0, label="hover edge nut")
+        self.go(pos[:2], z, r, 1.0, vmax=0.12, label="approach edge nut")
+        self.go(pos[:2], z, r, 0.0, hold=15, label="grasp edge nut")
+        self.go(pos[:2], z + 0.18, r, 0.0, label="lift edge nut")
+        if env.part_pose(name)[0][2] < 0.10:
+            return False
+        self.lay_down(name, 2, part.lying_radius)
+        return env._lying(name)
+
+    def lay_bolt_down(self, name):
+        """Lift a non-horizontal bolt off the fixture and lay it down for a shank regrasp."""
+        env = self.env
+        part = env._parts[name].part
+        points = env.bolt_points(name)
+        u = points["tip"] - points["head"]
+        u /= np.linalg.norm(u)
+        if u[2] <= 0:
+            return False
+        if part.length < 0.075:
+            horiz = u.copy()
+            horiz[2] = 0
+            if np.linalg.norm(horiz) < 0.05:
+                return False
+            closing = np.cross(UP, horiz)
+            r = self.r_closing(closing, self.palm()[1])
+            r = axis_rotation(closing, -0.55) @ r
+            g = points["under_head"] + 0.65 * (points["tip"] - points["under_head"])
+            p = g - r[:, 2] * (self.pad_tip - 0.022)
+            h = p - 0.10 * r[:, 2]
+            self.go(h[:2], h[2], r, 1.0, label="hover leaning bolt")
+            self.go(p[:2], p[2], r, 1.0, vmax=0.08, tol=0.004, label="approach leaning bolt")
+            self.go(p[:2], p[2], r, 0.0, hold=15, label="grasp leaning bolt")
+            self.go(p[:2], p[2] + 0.18, r, 0.0, label="lift leaning bolt")
+        elif not self.pick(name):
+            return False
+        pos, _ = env.part_pose(name)
+        if pos[2] < 0.12:
+            return False
+        self.lay_down(name, 0, part.lying_radius, clearance=0.11, align=part.length < 0.075)
+        return env._lying(name)
+
+    def lay_down(self, name, axis, resting_height, clearance=0.0, align=False):
+        env = self.env
+        pos, rotation = env.part_pose(name)
+        palm, r = self.palm()
+        u = rotation[:, axis]
+        c = self.closing_world(r)
+        angle = math.atan2(np.cross(c, u)[2], u[2])
+        away = pos[:2] - env.episode.fixture.to_world((0.0, 0.0))
+        away /= np.linalg.norm(away)
+        stage = np.append(pos[:2] + clearance * away, max(pos[2], 0.20))
+        local = r.T @ (pos - palm)
+        if axis == 0:
+            angle = wrap(angle - math.pi / 2, math.pi)
+        else:
+            stage[0] -= 0.035
+            options = (wrap(angle, 2 * math.pi), wrap(angle + math.pi, 2 * math.pi))
+            angle = min(options, key=lambda a: np.linalg.norm((stage - axis_rotation(c, a) @ r @ local)[:2]))
+        p = stage - r @ local
+        self.go(p[:2], p[2], r, 0.0, label="clear fixture")
+        for fraction in np.linspace(0.125, 1.0, 8):
+            r_flat = axis_rotation(c, angle * fraction) @ r
+            p = stage - r_flat @ local
+            self.go(p[:2], p[2], r_flat, 0.0, tol=0.006, max_steps=40, label="rotate part")
+        if align:
+            u_flat = axis_rotation(c, angle) @ u
+            yaw = wrap(env.episode.fixture.yaw - math.atan2(u_flat[1], u_flat[0]), math.pi)
+            for fraction in (1 / 3, 2 / 3, 1.0):
+                r_place = rz(yaw * fraction) @ r_flat
+                p = stage - r_place @ local
+                self.go(p[:2], p[2], r_place, 0.0, tol=0.006, label="align part over table")
+            r_flat = r_place
+        stage[2] = TABLE_Z + resting_height + 0.012
+        p = stage - r_flat @ local
+        self.go(p[:2], p[2], r_flat, 0.0, vmax=0.16, tol=0.004, max_steps=90, label="lower part to table")
+        self.go(p[:2], p[2], r_flat, 1.0, hold=15, label="release part on table")
+        self.go(p[:2], p[2] + 0.08, r_flat, 1.0, label="clear laid part")
+
+    def pick(self, name, precise=False):
         """Top-down grasp of `name` from its current pose, then lift. Returns False if the pose is unsupported."""
         env = self.env
         part = env._parts[name].part
@@ -230,7 +320,7 @@ class Expert:
                 z = TABLE_Z + pad + 0.004
                 kind = "lying"
             elif u[2] > 0:                            # standing on its head / leaning: grasp near the tip
-                g = bp["tip"] - u * 0.03
+                g = bp["tip"] - u * min(0.03, 0.4 * part.length)
                 horiz = u.copy()
                 horiz[2] = 0.0
                 closing = np.cross(UP, horiz) if np.linalg.norm(horiz) > 0.05 else self.closing_world()
@@ -258,10 +348,12 @@ class Expert:
             top = pos[2] + 0.5 * part.thickness
             z = top - 0.010 + pad
         self.go(g[:2], z + 0.10, r_g, 1.0, label=f"hover {kind}")
-        self.go(g[:2], z, r_g, 1.0, vmax=0.15, label="descend")
+        self.go(g[:2], z, r_g, 1.0, vmax=0.15, tol=0.003 if precise else 0.010, label="descend")
+        if precise:
+            self.go(g[:2], z, r_g, 1.0, hold=8, label="settle over shank")
         self.go(g[:2], z, r_g, 0.0, hold=15, label="close")
         self.go(g[:2], max(z, TABLE_Z) + 0.18, r_g, 0.0, label="lift")
-        return True
+        return not precise or env.part_pose(name)[0][2] > 0.10
 
     def nut_flat_normal_body(self, name) -> np.ndarray:
         """A flat's outward normal in the nut's body frame, from its collision hull's corner vertices."""
@@ -336,17 +428,12 @@ class Expert:
         g_local = r0.T @ (gp0 - palm0)                        # grasp point in the palm frame
         theta = math.pi / 2 if float(np.cross(c, u) @ UP) < 0 else -math.pi / 2
 
-        def rot(axis, ang):
-            axis = axis / np.linalg.norm(axis)
-            k = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
-            return np.eye(3) + math.sin(ang) * k + (1 - math.cos(ang)) * (k @ k)
-
         # 1. rotate about the grasp point (held fixed in space) in small increments
         for i in range(1, 9):
-            r_i = rot(c, theta * i / 8) @ r0
+            r_i = axis_rotation(c, theta * i / 8) @ r0
             p_i = gp0 - r_i @ g_local
             self.go(p_i[:2], p_i[2], r_i, 0.0, vmax=0.25, tol=0.012, max_steps=40, label=f"tilt {i}/8")
-        r_v = rot(c, theta) @ r0
+        r_v = axis_rotation(c, theta) @ r0
         # where the tip hangs below the grasp point now
         tip_below = float(np.linalg.norm(bp["tip"] - gp0))   # tip hangs this far below the grasp point
         hole = np.array([seat.xy[0], seat.xy[1]])
@@ -386,12 +473,27 @@ class Expert:
         try:
             for goal in goals:
                 kind = env.seats[goal.seat].kind if goal.seat in env.seats else ""
+                part = env._parts[goal.part].part
+                _, rot = env.part_pose(goal.part)
+                regrasp = False
+                if kind == "hex_pocket" and part.shape == "nut" and abs(rot[2, 2]) < 0.9:
+                    self.flatten_nut(goal.part)
+                if part.shape == "bolt" and not self.lying(goal.part):
+                    leaning = 0.25 < abs(rot[2, 0]) < 0.995
+                    if kind == "hole_vertical" or (kind == "tray" and leaning):
+                        if not self.lay_bolt_down(goal.part):
+                            self.skipped_goals.append(goal.part)
+                            continue
+                        regrasp = kind == "hole_vertical"
                 if goal.seat == "tray" and self.pick(goal.part):
                     self.place_tray(goal.part, goal)
                 elif kind == "hex_pocket" and self.pick(goal.part):
                     self.place_hex(goal.part, goal)
-                elif kind == "hole_vertical" and self.lying(goal.part) and self.pick(goal.part):
-                    self.insert_hole(goal.part, goal)
+                elif kind == "hole_vertical" and self.lying(goal.part):
+                    if self.pick(goal.part, precise=regrasp):
+                        self.insert_hole(goal.part, goal)
+                    else:
+                        self.skipped_goals.append(goal.part)
                 else:
                     self.skipped_goals.append(goal.part)
                     continue
