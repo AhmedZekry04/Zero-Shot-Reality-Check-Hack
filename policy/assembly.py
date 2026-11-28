@@ -178,7 +178,7 @@ class AssemblyPlanner(CameraPlanner):
                 palm, _, _ = palm_kinematics(joints)
                 carried_center = palm - offset
                 carried = replace(part, part=replace(part.part, position=tuple(carried_center)))
-                observed = self.perception.refine_part(frames, joints, carried)
+                observed = self.perception.refine_part(frames, joints, carried, expected_z=carried_center[2])
                 if (observed.probability >= MIN_CONFIDENCE
                         and np.linalg.norm(np.asarray(observed.part.position) - carried_center) <= 0.020):
                     offset = palm - observed.part.position

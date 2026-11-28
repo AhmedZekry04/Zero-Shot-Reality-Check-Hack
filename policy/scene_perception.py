@@ -17,6 +17,8 @@ from .skills import ROBOT_HOME_Q, TABLE_Z
 
 _NUT_DIMENSIONS = {"nut_m24": (0.036, 0.0215), "nut_m30": (0.046, 0.0256), "nut_m36": (0.055, 0.031)}
 _HEX_ANGLES = np.arange(6) * np.pi / 3 + np.pi / 6
+_ON_BENCH_Z = (TABLE_Z - 0.009, TABLE_Z + 0.22)
+_REFINE_RADIUS = 0.012
 
 
 @dataclass(frozen=True)
@@ -82,7 +84,7 @@ def _error(point, pixels, cameras):
                      for cam, pixel in zip(cameras, pixels, strict=True)])
 
 
-def _center(pixels, confidence, cameras, *, wrist_required=False, prior=None):
+def _center(pixels, confidence, cameras, *, wrist_required=False, prior=None, z_window=_ON_BENCH_Z):
     """Select a geometrically consistent pair, then use any agreeing third view."""
     best = None
     weight = confidence * ([1., 4., 1.] if wrist_required else [1., 1.5, 1.])
@@ -94,7 +96,7 @@ def _center(pixels, confidence, cameras, *, wrist_required=False, prior=None):
         if point is None or not np.isfinite(point).all():
             continue
         if not (0.35 < point[0] < 1.02 and -0.53 < point[1] < 0.43 and
-                TABLE_Z - 0.009 < point[2] < TABLE_Z + 0.22):
+                z_window[0] < point[2] < z_window[1]):
             continue
         errors = _error(point, pixels, cameras)
         if max(errors[pair]) > 3.25:
@@ -108,9 +110,10 @@ def _center(pixels, confidence, cameras, *, wrist_required=False, prior=None):
     _, point, agree = best
     if agree.sum() == 3:
         updated = triangulate(pixels[agree], cameras[agree], weight[agree])
-        if updated is not None and np.linalg.norm(updated - point) <= 0.009:
+        if (updated is not None and z_window[0] < updated[2] < z_window[1]
+                and np.linalg.norm(updated - point) <= 0.009):
             point = updated
-    if prior is not None and np.linalg.norm(point - prior) > 0.012:
+    if prior is not None and np.linalg.norm(point - prior) > _REFINE_RADIUS:
         return None
     return point, agree
 
@@ -182,14 +185,15 @@ class ScenePerception:
         goal = self.coarse(frame_triplet(obs["goal"]), ROBOT_HOME_Q)
         return list(current.values()), seats, list(goal.values())
 
-    def refine_part(self, frames, joints, coarse: PartPose) -> PartPose:
+    def refine_part(self, frames, joints, coarse: PartPose, *, expected_z: float | None = None) -> PartPose:
         """Use measured hover joints and exact wrist rays; keep coarse on inconsistent views."""
         sku = coarse.part.part_id
         part = self.detector.part_ids.index(sku)
         cameras = self.rig(joints)
         xy, confidences, _ = self.detector.landmarks(frames)
+        z_window = _ON_BENCH_Z if expected_z is None else (expected_z - _REFINE_RADIUS, expected_z + _REFINE_RADIUS)
         fit = _center(xy[:, part, 0], confidences[:, part, 0], cameras,
-                      wrist_required=True, prior=coarse.part.position)
+                      wrist_required=True, prior=coarse.part.position, z_window=z_window)
         if fit is None:
             return coarse
         point, support = fit

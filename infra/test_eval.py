@@ -77,6 +77,9 @@ class EvaluationTest(unittest.TestCase):
             place = plan.send(obs)
             perception.refine_fixture.assert_called_once()
             self.assertAlmostEqual(place.position[1] - place_hover.position[1], 0.003)
+            pick_call, carry_call = perception.refine_part.call_args_list
+            self.assertEqual(pick_call.kwargs, {})
+            self.assertEqual(carry_call.kwargs, {"expected_z": carry_call.args[2].part.position[2]})
 
     def test_assembly_converges_to_a_guarded_hover_from_home(self):
         import numpy as np
@@ -203,6 +206,36 @@ class EvaluationTest(unittest.TestCase):
         scene.detector.landmarks.return_value = (xy, confidence, None)
         confidence[1] = 0.
         self.assertIs(scene.refine_part(frames, ROBOT_HOME_Q, coarse), coarse)
+
+    def test_refine_carried_bolt_at_expected_height_without_widening_bench_gate(self):
+        from dataclasses import replace
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.camera_geometry import camera_rig, project
+        from policy.instruction_parser import PartObservation
+        from policy.scene_perception import PartPose, ScenePerception
+        from policy.skills import ROBOT_HOME_Q, TABLE_Z
+
+        scene = ScenePerception.__new__(ScenePerception)
+        scene.correction = np.zeros((3, 6))
+        scene.detector = Mock(part_ids=["bolt_m16x50"])
+        center = np.array([0.73, -0.15, TABLE_Z + 0.33])
+        points = center + np.array([[0., 0., 0.], [0., 0., -0.025], [0., 0., 0.025]])
+        rig = camera_rig(ROBOT_HOME_Q)
+        xy = np.stack([project(points, cam)[0] for cam in rig])[:, None]
+        scene.detector.landmarks.return_value = (xy, np.ones((3, 1, 3)), None)
+        estimated = center + [0.002, 0., -0.004]
+        coarse = PartPose(PartObservation("bolt_m16x50", "bolt", 16, tuple(estimated), 50),
+                          np.array([0., 0., 1.]), None, 1.)
+        frames = np.zeros((3, 144, 256, 3), dtype=np.uint8)
+        self.assertIs(scene.refine_part(frames, ROBOT_HOME_Q, coarse), coarse)
+        fit = scene.refine_part(frames, ROBOT_HOME_Q, coarse, expected_z=estimated[2])
+        np.testing.assert_allclose(fit.part.position, center, atol=1e-7)
+        self.assertIs(scene.refine_part(frames, ROBOT_HOME_Q, coarse, expected_z=estimated[2] + 0.02), coarse)
+        distant = replace(coarse, part=replace(coarse.part, position=tuple(estimated + [0.02, 0., 0.])))
+        self.assertIs(scene.refine_part(frames, ROBOT_HOME_Q, distant, expected_z=estimated[2]), distant)
 
     def test_wrist_position_refinement_preserves_available_coarse_yaw(self):
         from unittest.mock import Mock, patch
