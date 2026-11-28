@@ -112,11 +112,15 @@ def main():
         if it % 1000 == 0 or it == a.steps:
             net.eval()
             with torch.no_grad():
-                vi = torch.from_numpy(va_idx[:: max(1, len(va_idx) // 2048)])
-                vim, vpr, vtg = batch(vi, False)
-                vo = net(vim, vpr)
-                vmae = (vo[..., :6] - vtg[..., :6]).abs().mean().item() * MAX_STEP
-                vgrip = ((vo[..., 6] >= 0.5).float() == (vtg[..., 6] >= 0.5).float()).float().mean().item()
+                vi_all = va_idx[:: max(1, len(va_idx) // 2048)]
+                abs_err, grip_ok, count = 0.0, 0.0, 0
+                for s0 in range(0, len(vi_all), 128):     # mini-batches: fits a 6 GB laptop GPU
+                    vim, vpr, vtg = batch(torch.from_numpy(vi_all[s0:s0 + 128]), False)
+                    vo = net(vim, vpr)
+                    abs_err += (vo[..., :6] - vtg[..., :6]).abs().mean().item() * len(vim)
+                    grip_ok += ((vo[..., 6] >= 0.5) == (vtg[..., 6] >= 0.5)).float().mean().item() * len(vim)
+                    count += len(vim)
+                vmae, vgrip = abs_err / count * MAX_STEP, grip_ok / count
             net.train()
             print(f"step {it:6d} loss {loss.item():.4f} | val joint MAE {vmae * 1000:.2f} mrad/step, "
                   f"gripper acc {vgrip:.3f} | {time.time() - t0:.0f}s", flush=True)
