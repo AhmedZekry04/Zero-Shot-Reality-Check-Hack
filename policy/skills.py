@@ -977,8 +977,7 @@ class Expert:
         protected = {g.part for g in env.task.goals if g.part != name and env._goal_ok(g)}
         protected_geoms = [g for g, part in env._geom_part.items() if part in protected]
         robot_geoms = [g for g in np.flatnonzero(env._robot_geom) if self.m.geom_contype[g] or self.m.geom_conaffinity[g]]
-        forearm, wrist = (mujoco.mj_name2id(self.m, mujoco.mjtObj.mjOBJ_GEOM, geom)
-                          for geom in ("forearm_collision", "wrist_3_collision"))
+        forearm, wrist = self.forearm_wrist_geoms()
         wrist_clearance = 0.006
         check_data = mujoco.MjData(self.m) if protected_geoms else None
         if check_data is not None:
@@ -1073,6 +1072,12 @@ class Expert:
             p = anchor + delta @ (palm - anchor)
             self.go(p[:2], p[2], delta @ r, 0.0, tol=0.005, max_steps=32, label=label)
 
+    def forearm_wrist_geoms(self):
+        import mujoco
+
+        return tuple(mujoco.mj_name2id(self.m, mujoco.mjtObj.mjOBJ_GEOM, geom)
+                     for geom in ("forearm_collision", "wrist_3_collision"))
+
     def move_part(self, name, pos, *, speed=0.1, hold=0, transit=False, label="position part"):
         palm, r = self.palm()
         p = palm + pos - self.env.part_pose(name)[0]
@@ -1111,11 +1116,15 @@ class Expert:
             self.go(p[:2], p[2], turn @ r, 0.0, vmax=0.20, tol=0.006, max_steps=25, label="turn grasp")
 
     def approach_washer_bore(self, name, target, above):
+        import mujoco
+
         anchor = self.env.part_pose(name)[0]
         palm, r = self.palm()
         lo, hi = self.m.jnt_range[:6].T
         start = anchor.copy()
         start[2] = max(anchor[2], above[2])
+        forearm, wrist = self.forearm_wrist_geoms()
+        wrist_clearance = 0.006
         ranked = []
         for angle in np.linspace(-math.pi, math.pi, 24, endpoint=False):
             q = self.q_tgt
@@ -1125,8 +1134,13 @@ class Expert:
             waypoints = [(start + f * (above - start) + yaw(angle * f) @ offset, yaw(angle * f) @ r)
                          for f in np.linspace(0, 1, count + 1)]
             for p, orient in (*waypoints, (target + yaw(angle) @ offset, yaw(angle) @ r)):
-                q = self.ik(q, p, orient, iters=20)
-                actual, frame = self.fk(q)
+                next_q = self.ik(q, p, orient, iters=20)
+                actual, frame = self.fk(next_q)
+                if min(forearm, wrist) >= 0 and mujoco.mj_geomDistance(
+                        self.m, self.ikd, forearm, wrist, wrist_clearance, None) < wrist_clearance:
+                    actual, frame = self.fk(q)
+                else:
+                    q = next_q
                 score += (20 * np.linalg.norm(actual - p) + np.linalg.norm(frame - orient)
                           + 4 * np.linalg.norm(q - np.clip(q, lo, hi)))
             ranked.append((score, waypoints))
