@@ -116,9 +116,19 @@ not submission scores.
 |---|---|---|---:|---:|---:|---:|---:|---:|
 | Public leaderboard baseline (team-reported) | — | — | 55 | — | — | — | — | — |
 | Local v1 BC (seeds 0–3, team-reported) | 132 demos | — | 12.7 | — | — | — | — | — |
+| Interim BC | 311 demos / 71,371 frames | 97.11 s / H100 | 0.16 | pending | 0% public (0/8) | pending | pending | pending |
+| Interim Goal-CNN | same | 112.65 s / H100 | 13.03 | pending | 12.5% public (1/8) | pending | pending | pending |
 
 The leaderboard baseline is a submission reference only: the participant bundle does not
 identify its policy or weights. No learned checkpoint here has demonstrated that it clears 55.
+
+The interim policies used the same frozen receipt-backed manifest and 3,000 optimizer
+updates at batch 128. Collection used training-only seeds but reused the selected
+public and mock task definitions; this tests held-out seeds, not held-out compositions.
+The public-only snapshot above is
+from completed public repetitions in the pinned v13 harness (seeds 9000–9003);
+the six mock tasks are still running. Goal-CNN completed `bolt_to_tray` at
+seed 9001; both policies scored near zero on `bolt_and_nut_to_fixture`.
 
 ### Matched-data Modal pilot
 
