@@ -38,6 +38,9 @@ LAY_DOWN = __import__("os").environ.get("ZS_LAY_DOWN", "1") != "0"  # lay leanin
 LAY_BACKOFF = float(__import__("os").environ.get("ZS_LAY_BACKOFF", "0.16"))  # clear of the face and its base when it topples
 STANDING_SUPPORT = __import__("os").environ.get("ZS_STANDING_SUPPORT", "1") != "0"  # washer-on-bolt: the support stands
 WASHER_BIAS = np.array([0.0007, 0.0025]) * float(__import__("os").environ.get("ZS_WASHER_BIAS", "1"))
+HEAD_GRIP = __import__("os").environ.get("ZS_HEAD_GRIP", "1") != "0"  # hole insertions: clamp the hex head
+HEAD_GRIP_MIN = int(__import__("os").environ.get("ZS_HEAD_GRIP_MIN", "30"))
+NUT_BIAS = np.array([0.0042, 0.0012]) * float(__import__("os").environ.get("ZS_NUT_BIAS", "0"))  # off: no precision gain in A/B
 CLOSED_PAD_TIP = 0.1381  # palm to closed fingertips (engine, 2F-140 closed); open: OPEN_PAD_TIP 0.1146
 ACT_BUDGET = 90.0
 STOP_PLANNING = 85.0
@@ -561,10 +564,12 @@ class AssemblyPlanner(CameraPlanner):
         joints = obs["proprio"]["joint_pos"]
         _, reference, _ = palm_kinematics(joints)
         axis = _axis(part)
+        head_grip = (HEAD_GRIP and part.part.kind == "bolt" and step.target_seat_id.startswith("bore")
+                     and part.part.size_mm >= HEAD_GRIP_MIN)
         stack = part.part.kind == "bolt" and (bool(step.on_part_id) or (
             NEAR_HEAD and step.target_seat_id.startswith("bore") and part.part.size_mm <= 24))
         grasp = grasp_target(step.part_id, np.asarray(part.part.position), axis, _flats_reference(reference, part),
-                             near_head=stack) if axis is not None else None
+                             near_head=stack, head=head_grip) if axis is not None else None
         if grasp is None:
             hover = np.asarray(part.part.position) + 0.20 * UP
             obs = yield _Move(hover, reference, 1.0)
@@ -580,7 +585,7 @@ class AssemblyPlanner(CameraPlanner):
         axis = _axis(refined)
         _, reference, _ = palm_kinematics(joints)
         grasp = grasp_target(step.part_id, np.asarray(refined.part.position), axis, _flats_reference(reference, refined),
-                             near_head=stack) if axis is not None else None
+                             near_head=stack, head=head_grip) if axis is not None else None
         if grasp is None:
             self._note("unreliable_grasp_orientation")
             return obs, None, None, None
@@ -680,6 +685,8 @@ class AssemblyPlanner(CameraPlanner):
         lower = center + offset + release_clearance * UP
         if part.part.kind == "washer" and step.target_seat_id.startswith("bore"):
             lower[:2] += WASHER_BIAS  # measured: washers settle ~(-0.7, -2.5) mm off the commanded centre
+        if part.part.kind == "nut" and step.target_seat_id.startswith("hex"):
+            lower[:2] += NUT_BIAS  # measured on 59 releases: nuts arrive ~(-4.2, -1.2) mm off (perspective on their walls)
         obs = yield _Move(lower, rotation, 0.0, tolerance=0.005)
         if DIAG:
             p_now = palm_kinematics(obs["proprio"]["joint_pos"])[0]

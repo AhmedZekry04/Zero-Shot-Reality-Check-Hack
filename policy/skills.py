@@ -267,8 +267,9 @@ def palm_delta(joints, target, rotation):
     return np.clip(joints + delta, -JOINT_LIMITS, JOINT_LIMITS) - joints
 
 
-def grasp_target(name, position, axis, reference, *, near_head=False):
-    """Palm pose for a top-down grasp of a visually localized part."""
+def grasp_target(name, position, axis, reference, *, near_head=False, head=False):
+    """Palm pose for a top-down grasp of a visually localized part. `head`: clamp a bolt's hex head across two
+    flats (flat pads hold it without the pivot a round shank allows), `near_head`: the shank just under it."""
     kind, size = name.split("_", 1)
     target = position.copy()
     closing = reference @ CLOSING_LOCAL
@@ -276,6 +277,8 @@ def grasp_target(name, position, axis, reference, *, near_head=False):
         diameter, length = (float(mm) / 1000 for mm in size[1:].split("x"))
         shank_fraction = 0.2 if near_head else 0.5
         target += axis * ((0.5 - shank_fraction) * length - 0.32 * diameter)
+        if head:
+            target = position.copy() + axis * (0.5 * length)
         if np.linalg.norm(axis[:2]) > 0.05:
             closing = np.cross(UP, axis)
         if axis[2] > 0.25:
