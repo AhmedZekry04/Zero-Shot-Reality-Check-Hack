@@ -12,7 +12,8 @@ from smolvla.tray_vision import TABLE_Z
 class VerifiedTransport(TrayTransport):
     def __init__(self, tray, obs, joints, guided):
         super().__init__(tray)
-        self.parts = part_candidates(obs["images"], obs.get("goal", {}), self.tray)
+        self.goal_images = obs.get("goal", {})
+        self.parts = part_candidates(obs["images"], self.goal_images, self.tray)
         self.attempts = 0
         if guided and len(self.parts) == 1:
             palm, rotation, _ = palm_kinematics(joints)
@@ -44,6 +45,7 @@ class VerifiedTransport(TrayTransport):
         if self.phase == "reopen" and step - self.attempt_started >= 16:
             self.phase = "approach"
             self.close_z, self.previous_grip, self.stable = None, None, 0
+            self.parts = part_candidates(obs["images"], self.goal_images, self.tray)
         if self.phase == "approach" and self.attempts < 3:
             if self.close_z is None or palm[2] <= self.close_z:
                 self.close_palm = palm.copy()

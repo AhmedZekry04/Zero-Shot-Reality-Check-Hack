@@ -62,6 +62,17 @@ class VerifiedPickupTest(unittest.TestCase):
         np.testing.assert_allclose(guided.guide_hover[:2], point[:2], atol=.012)
         self.assertEqual(VerifiedTransport(tray, obs, HOME_Q, guided=False).phase, "approach")
 
+    def test_reopening_refreshes_candidate_from_current_views(self):
+        point = np.array([.72, -.16, -.174])
+        moved = point + [-.045, .036, 0.]
+        tray = np.array([.62, .09, -.183])
+        planner = VerifiedTransport(tray, {"images": scene(point), "goal": scene(tray)}, HOME_Q, guided=False)
+        planner.phase, planner.attempt_started = "reopen", 32
+        planner.observe({"images": scene(moved), "step": 48, "proprio": {"gripper": .9}}, HOME_Q, 1.)
+        self.assertEqual(planner.phase, "approach")
+        self.assertEqual(len(planner.parts), 1)
+        np.testing.assert_allclose(planner.parts[0].point, moved, atol=.012)
+
     def test_verification_search_accounts_for_rotation_about_closed_palm(self):
         point = np.array([.72, -.16, -.174])
         tray = np.array([.62, .09, -.183])
