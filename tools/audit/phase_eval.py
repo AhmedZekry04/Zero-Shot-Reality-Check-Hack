@@ -132,19 +132,53 @@ class PhaseTrace:
         }
 
 
-def evaluate_phases(engine_url, weights, tasks, seeds, out, max_steps, sdk=False, ablation=None, policy_port=8080):
+class ExpertDeviation:
+    def __init__(self, trace):
+        self.trace = trace
+        self.run = 0
+        self.first = None
+        self.first_action_mae = None
+
+    def observe(self, step, action, joints, phase):
+        if step >= len(self.trace["post_state"]):
+            return
+        if step == 0:
+            self.first_action_mae = float(np.mean(np.abs(action - self.trace["submitted_actions"][0, :6])))
+        deviation = float(np.max(np.abs(joints - self.trace["post_state"][step, :6])))
+        if deviation < 0.05:
+            self.run = 0
+            return
+        if not self.run:
+            self.candidate = {"step": step, "expert_phase": str(self.trace["phase"][step]),
+                              "policy_phase": phase, "max_joint_error_rad": deviation}
+        self.run += 1
+        if self.run == 5 and self.first is None:
+            self.first = self.candidate
+
+    def report(self):
+        return {"first_action_mae_rad": self.first_action_mae, "first_sustained": self.first}
+
+
+def evaluate_phases(engine_url, weights, tasks, seeds, out, max_steps, sdk=False, ablation=None, policy_port=8080,
+                    *, references=None, timing_samples=False):
     from rc_runner.engine_client import EngineClient
 
     from infra.eval import evaluate
     from tools.audit.oracle_replay import sdk_command
 
-    traces = {}
+    traces, deviations = {}, {}
 
     class PhaseClient(EngineClient):
         def reset(self, task_id, seed, **options):
             payload = super().reset(task_id, seed, **options)
             self.trace = PhaseTrace(payload["simulator_state"]["audit_phases"])
             traces[task_id, seed] = self.trace
+            self.deviation = None
+            if references is not None:
+                reference = references[task_id, seed]
+                np.testing.assert_allclose(payload["observation"]["proprio"]["joint_pos"],
+                                           reference["pre_state"][0, :6], atol=1e-12, rtol=0)
+                self.deviation = deviations[task_id, seed] = ExpertDeviation(reference)
             if ablation is not None:
                 ablation.episodes[payload["episode_id"]] = task_id, seed
             return payload
@@ -152,15 +186,21 @@ def evaluate_phases(engine_url, weights, tasks, seeds, out, max_steps, sdk=False
         def step(self, episode_id, step, action, **options):
             payload = super().step(episode_id, step, action, **options)
             self.trace.observe(payload["simulator_state"]["audit_phases"], payload["info"])
+            if self.deviation is not None:
+                self.deviation.observe(step, np.asarray(action["values"]),
+                                       np.asarray(payload["observation"]["proprio"]["joint_pos"]),
+                                       self.trace.phase)
             return payload
 
     command = sdk_command(ROOT, "policy.bc:BCPolicy") if sdk else None
     result = evaluate(engine_url, ROOT, weights, tasks, seeds, out, max_steps, engine_factory=PhaseClient,
                       policy_command=command, policy_factory=None if ablation is None else ablation.client,
-                      policy_port=policy_port)
+                      policy_port=policy_port, timing_samples=timing_samples)
     for row in result["episodes"]:
         trace = traces.get((row["task"], row["seed"]))
         row.update(trace.report() if trace else {})
+        if deviation := deviations.get((row["task"], row["seed"])):
+            row["expert_deviation"] = deviation.report()
         if ablation is not None:
             row["action_divergence"] = ablation.divergence(row["task"], row["seed"])
     result["phase_summary"] = {}

@@ -828,6 +828,47 @@ class EvaluationTest(unittest.TestCase):
         self.assertEqual(result["phases"]["grasp"]["rows"], 2)
         np.testing.assert_allclose(result["phases"]["grasp"]["mae"], np.ones(6))
 
+    def test_expert_deviation_requires_five_consecutive_steps(self):
+        import numpy as np
+
+        from tools.audit.phase_eval import ExpertDeviation
+
+        trace = ExpertDeviation(dict(post_state=np.zeros((11, 7)), submitted_actions=np.zeros((11, 7)),
+                                     phase=["approach"] * 11))
+        for step in range(11):
+            joints = np.full(6, 0.051 if step != 4 else 0.049)
+            trace.observe(step, np.full(6, 0.002), joints, "descent")
+        self.assertAlmostEqual(trace.report()["first_action_mae_rad"], 0.002)
+        self.assertEqual(trace.report()["first_sustained"]["step"], 5)
+        self.assertEqual(trace.report()["first_sustained"]["expert_phase"], "approach")
+
+    def test_paired_training_export_changes_only_arm_labels(self):
+        import numpy as np
+
+        from tools.audit.action_representation import ENGINE_REV, EXPERT_REV, paired_training_data
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            commanded = np.array([[0.02] * 6 + [1.0], [0.03] * 6 + [0.0]], dtype=np.float32)
+            current = np.full((2, 7), 0.75, dtype=np.float32)
+            clean_next = current[:, :6].astype(np.float64) + 0.01
+            submitted = commanded.copy()
+            submitted[:, :6] += 0.005
+            np.savez(root / "50000.npz", engine_revision=ENGINE_REV, expert_revision=EXPERT_REV,
+                     outcome=["success"] * 2, seed=[50000] * 2, task=["bolt_to_tray"] * 2,
+                     acts=commanded, submitted_actions=submitted, safe_clean=commanded[:, :6],
+                     clean_next_q=clean_next, imgs=np.ones((2, 3, 3, 9), np.uint8), props=current,
+                     eps=[50000] * 2, instr=["Place the bolt in the tray"] * 2)
+            measured = paired_training_data(root, root / "A", [50000], "measured")
+            clean = paired_training_data(root, root / "B", [50000], "commanded")
+            self.assertEqual(measured["shared_columns_sha256"], clean["shared_columns_sha256"])
+            with np.load(root / "A/50000.npz") as a, np.load(root / "B/50000.npz") as b:
+                for key in ("imgs", "props", "eps", "instr"):
+                    np.testing.assert_array_equal(a[key], b[key])
+                np.testing.assert_array_equal(a["acts"][:, 6], b["acts"][:, 6])
+                np.testing.assert_array_equal(a["acts"][:, :6], clean_next.astype(np.float32) - current[:, :6])
+                np.testing.assert_array_equal(b["acts"], commanded)
+
     def test_visual_ablation_only_replaces_requested_view_triplet(self):
         import base64
         import io

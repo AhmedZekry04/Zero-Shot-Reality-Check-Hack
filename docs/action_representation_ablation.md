@@ -62,3 +62,65 @@ python -m tools.audit.action_representation replay "$AUDIT/rendered/50000.npz" \
 ```
 
 The replay disables only the BC-side command-rewriting guard for both oracle streams: it is a test of what different commands do, not a model or adapter comparison. The HTTP adapter and all official runner/engine constraints still apply. The measured replay uses the recorded **actual** measured differences, not a counterfactual scratch output, with the identical gripper command and no extra recovery actions.
+
+## Phases 4–5: paired tray pilot
+
+The learner inputs are the same three current contract-decoded camera views, measured proprioception and instruction for both groups. The existing `bc` architecture does not consume goal images; no privileged state or real data enters either learner. Use rendered DART rollouts (noise parameter 0.03), successful supported-pose episodes only, and augment both groups identically with the shared trainer. A's arm label is the float32 clean scratch next measured configuration minus the float32 pre-action measured configuration, as in RL-ground-zero's conversion. B's arm label is the clean valid safety-limited command from that same state. Both use the same absolute gripper target and shared ±0.05-rad normalization; the raw measured labels are not re-clipped for training.
+
+Predeclare the first 20 supported-pose seeds in `51000–51099` for every checkpoint: `51000–51007, 51009, 51011–51019, 51021, 51023`. Eligibility comes from the pack's initial pose before any rollout, not from model or expert score. Training samples come from a separate `50000–50999` allocation. The team's final seeds are not used. Shared `infra/eval.py` and `infra/suite.py` score the BC HTTP `/act` outputs with the standard guard, 1,200-step cap, public profile and default measure safety mode. Privileged simulator state is used by the evaluation probe only. A sustained divergence starts at the first of five consecutive post-action steps with any joint ≥50 mrad from the same-seed clean expert; step numbers are zero-based. Initial action MAE uses the actual first runner-submitted command, before state trajectories separate.
+
+The a4979fc Modal CPU collection attempted seeds **50004–50075**: **63 successes**, **9 excluded poses**, no failed eligible episodes. We selected the first **56** successes in seed order (**24 bolt, 32 washer**, **10,265 rows**); the last selected seed is **50068**. Both groups use the same rendered observations and DART trajectories. The clean expert succeeded and picked up on **20/20** selected held-out resets, with mean score **101.994**, mean length **185.1** steps, median/max lift **186.8/193.8 mm**, and no protective stops. Expert phase counts (approach/descent/grasp/lift/transport/alignment/placement): **1609/0/77/399/1054/118/445**. In particular the phase heuristic misses expert descent in this task; a zero descent count is not evidence that the arm never moved down.
+
+All four BC models trained on Modal **NVIDIA A10** (A10G allocation; L4 was queued with no capacity). Each used 2,000 AdamW updates, batch size 64, a 16-action prediction chunk and 4 executed actions. The split held out demonstration seeds **50044 and 50057**, leaving **9,910 training and 355 validation rows**. Byte hashes matched for the ordered images, proprioception, episode IDs, instructions and gripper labels across all four runs; initialization hashes matched within each pair and differed across training seeds. Neither representation had an arm label outside the ±0.05-rad bound (max absolute label **46.226 mrad A / 46.221 mrad B**). The table reports sampled training batch loss, not a mean over each interval.
+
+| Group / training seed | Loss at 1k → 2k updates | Final val joint MAE (mrad/step) | Final val gripper accuracy | Checkpoint SHA-256 prefix |
+|---|---:|---:|---:|---|
+| A / 0 | 0.0711 → 0.0634 | 3.10 | 98.2% | `84acf918ff3b` |
+| B / 0 | 0.0791 → 0.0699 | 3.36 | 98.1% | `a49e69c8cdb8` |
+| A / 1 | 0.0666 → 0.0449 | 3.08 | 98.1% | `f253ca57770b` |
+| B / 1 | 0.0730 → 0.0507 | 3.37 | 98.0% | `60b1bd0dc408` |
+
+These validation errors are measured against each group's own target representation, so they do not establish which group tracks the intended expert better in closed loop. Full hashes, logs and checkpoints are in the private Modal artifact directory `tray-a4979-pilot-v1-cpu/models` (the suffix refers to collection, not training).
+
+### Closed-loop results
+
+All 80 held-out BC episodes completed without policy or infrastructure errors. Each row uses the same 20 scene seeds. For this single-goal task, “partial” counts unsuccessful episodes that ever registered a counted goal; a small nonzero score alone is not a partial success. A grasp requires both finger pads contacting the object with the gripper closed; pickup also requires a rise of at least 30 mm at that step. Lift reports peak object-height change whether or not it was held, so a high maximum in one episode is not evidence of reliable pickup.
+
+| Group / training seed | Success / partial (of 20) | Mean official score | Grasp | Pickup | Placement given pickup | Lift median / max (mm) |
+|---|---:|---:|---:|---:|---:|---:|
+| A / 0 | 0 / 0 | 0.371 | 2/20 | 2/20 | 0/2 | 0.01 / 337.4 |
+| B / 0 | 1 / 0 | 4.887 | 2/20 | 1/20 | 1/1 | 1.40 / 249.8 |
+| A / 1 | 1 / 0 | 5.256 | 2/20 | 2/20 | 1/2 | 9.01 / 260.0 |
+| B / 1 | 1 / 0 | 5.203 | 1/20 | 1/20 | 1/1 | 1.19 / 203.1 |
+
+| Group / training seed | Protective stops (of 20) | Step limits (of 20) | Episodes with clips | Clip hits per 100 steps | Length mean (range) | /act p50 / p95 (ms) |
+|---|---|---:|---:|---:|---|---:|
+| A / 0 | 2 (1 right, 1 front) | 18 | 0/20 | 0 | 1113.6 (137–1200) | 16.9 / 22.1 |
+| B / 0 | 5 (4 right, 1 front) | 14 | 0/20 | 0 | 943.6 (110–1200) | 17.0 / 23.2 |
+| A / 1 | 4 (2 right, 1 front, 1 TCP speed) | 15 | 4/20 | 0.444 | 1037.0 (158–1200) | 17.7 / 22.8 |
+| B / 1 | 1 (TCP speed) | 18 | 6/20 | 0.252 | 1111.9 (162–1200) | 16.2 / 23.2 |
+
+Clips are runner-reported per-joint limit hits (not policy guard adjustments); all were wrist_3 absolute joint-range hits (**92** for A/1 and **56** for B/1). There was no engine TCP/elbow speed scaling; the hard TCP protective stop is a distinct check. Latency is the shared harness's end-to-end HTTP `/act` timing over calls, pooled across Modal A10 and A10G workers and excluding engine response time. It is not an isolated forward-pass benchmark.
+
+| Group / training seed | Approach | Descent | Grasp | Lift | Transport | Alignment | Placement | First action MAE, median (mrad) | Sustained divergence min / median / max step |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A / 0 | 22003 | 15 | 37 | 87 | 129 | 0 | 0 | 3.81 | 2 / 24 / 43 |
+| B / 0 | 18102 | 71 | 538 | 31 | 59 | 64 | 7 | 5.01 | 2 / 18.5 / 43 |
+| A / 1 | 20136 | 256 | 165 | 69 | 87 | 12 | 14 | 3.74 | 2 / 19 / 53 |
+| B / 1 | 21707 | 247 | 197 | 31 | 39 | 5 | 11 | 4.87 | 2 / 17 / 51 |
+
+Every policy departed from its clean same-seed expert during **approach** on every episode, and all **77 failed episodes** ended in the approach phase (the classifier can return to approach after losing a grasp). The very first submitted actions already differed, and the earliest sustained joint deviation began at **step 2** for all four policies, including on matched seed **51000**. Only **6/80** episodes picked up under the two-pad metric; **3/6** of those completed placement. The absence of runner clipping on two entire checkpoints, despite persistent early divergence and rare pickup, rules out runner clipping as a necessary explanation for the dominant failure.
+
+**Interpretation:** B had **2/40** successes versus A's **1/40**, a single additional successful matched rollout; the mean score was **5.045 vs 2.814**. The differences did not consistently favor B across training seeds or earlier milestones: A picked up **4/40** and B **2/40**, and both stopped **6/40**. There is not enough evidence to choose a representation for the shared pipeline or to declare the representations equivalent. The next useful experiment would target approach-to-pickup feedback: compare experts and learners on matched early observations and verify safe expert recovery from the learner's actual off-trajectory states before any targeted correction collection or expansion.
+
+Run these from the experiment worktree with Modal credentials configured, the pinned expert commit fetched, and `RC_BUNDLE` pointing to the extracted a4979fc pack. The dedicated private Modal volume is `zeroshot-action-representation`; no historical volume or checkpoint is used.
+
+```sh
+python -m modal run -m infra.modal_action_ablation::record --tag "$TAG" --output "$AUDIT/pilot-collection.json"
+python -m modal run -m infra.modal_action_ablation::train --tag "$TAG" \
+  --collection "$AUDIT/pilot-collection.json" --output "$AUDIT/pilot-training.json"
+python -m modal run -m infra.modal_action_ablation::evaluate --tag "$TAG" \
+  --collection "$AUDIT/pilot-collection.json" --output "$AUDIT/pilot-evaluation.jsonl"
+python -m tools.audit.action_representation summarize-pilot \
+  "$AUDIT/pilot-evaluation.jsonl" "$AUDIT/pilot-collection.json" > "$AUDIT/pilot-summary.json"
+```

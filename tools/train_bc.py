@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import json
 import re
 import time
@@ -96,6 +97,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--steps", type=int, default=15000)
     ap.add_argument("--batch", type=int, default=256)
+    ap.add_argument("--seed", type=int, default=0, help="initialization, sampling and augmentation seed")
     ap.add_argument("--exec-steps", type=int, default=4)
     ap.add_argument("--arch", default="bc", choices=("bc", *GOAL_ARCHES))
     ap.add_argument("--device-data", action="store_true", help="keep decoded uint8 data on CUDA")
@@ -104,8 +106,8 @@ def main():
     a = ap.parse_args()
     if a.steps < 1:
         ap.error("--steps must be positive")
-    np.random.seed(0)
-    torch.manual_seed(0)
+    np.random.seed(a.seed)
+    torch.manual_seed(a.seed)
     if a.shards:
         names = json.loads(Path(a.shards).read_text())["files"]
         if len(names) != len(set(names)) or any(Path(n).name != n or not n.endswith(".npz") for n in names):
@@ -166,7 +168,11 @@ def main():
         valid = x_mask[idx].to(dev) if x_mask is not None else None
         return im, x_prop[idx].to(dev), y[idx].to(dev), goals, valid
 
-    net = make_network(a.arch).to(dev)
+    net = make_network(a.arch)
+    initial = hashlib.sha256()
+    for tensor in net.state_dict().values():
+        initial.update(tensor.numpy().tobytes())
+    net = net.to(dev)
     opt = torch.optim.AdamW(net.parameters(), lr=1e-3, weight_decay=1e-4, fused=a.device_data)
     sched = schedule(opt, a.steps)
     use_bf16 = dev == "cuda" and torch.cuda.is_bf16_supported()
@@ -211,7 +217,8 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
     save_file({k: v.detach().cpu().contiguous() for k, v in net.state_dict().items()}, str(out_dir / "model.safetensors"))
     (out_dir / "config.json").write_text(json.dumps({"arch": a.arch, "chunk": CHUNK, "exec_steps": a.exec_steps,
-                                                     "train_steps": a.steps, "samples": int(n),
+                                                     "train_steps": a.steps, "seed": a.seed,
+                                                     "initial_sha256": initial.hexdigest(), "samples": int(n),
                                                      "episodes": int(len(uniq)), "batch": a.batch,
                                                      "loop_s": loop_s, "samples_per_s": a.steps * a.batch / loop_s,
                                                      "gpu": torch.cuda.get_device_name() if dev == "cuda" else None,
