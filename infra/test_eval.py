@@ -797,7 +797,8 @@ class EvaluationTest(unittest.TestCase):
         expert.env.task.part.return_value.part.length = 0.05
         expert.palm = Mock(return_value=(np.zeros(3), np.eye(3)))
         expert.go = Mock()
-        expert.align_bolt = expert.approach_washer_bore = expert.orient_for_descent = Mock()
+        expert.align_bolt = expert.orient_for_descent = Mock()
+        expert.approach_washer_bore = Mock(return_value=True)
         expert.release = Mock()
         goal = SimpleNamespace(on=None, pose="standing")
 
@@ -811,6 +812,12 @@ class EvaluationTest(unittest.TestCase):
         expert.place_vertical_bolt("bolt", goal)
         self.assertEqual([call.kwargs["label"].split()[0] for call in expert.go.call_args_list[-2:]],
                          ["insert", "insert"])
+        expert.go.reset_mock()
+        expert.release.reset_mock()
+        expert.approach_washer_bore.return_value = False
+        self.assertIs(expert.place_vertical_bolt("bolt", goal), False)
+        expert.go.assert_not_called()
+        expert.release.assert_not_called()
 
     def test_expert_retries_a_missed_washer_pickup(self):
         from types import SimpleNamespace
@@ -887,6 +894,25 @@ class EvaluationTest(unittest.TestCase):
             expert_eval.Expert.assert_any_call("bolt_to_tray", noise=0, record=False, debug=False,
                                                catalog=catalog, max_steps=1200, headless=True)
 
+    def test_expert_gate_aggregates_success_quality_and_all_phase_steps(self):
+        from .expert_gate import report
+
+        task = "bolt_to_tray"
+        rows = [
+            dict(task=task, seed=0, success=True, steps=200, quality=0.9, quality_limit="tray.pos",
+                 score=97.0, stop=None, phases={"carry": 198, "settle": 2}),
+            dict(task=task, seed=100, success=False, steps=2, quality=None, quality_limit=None,
+                 score=0.0, stop={"term": "speed:tcp"}, phases={"hover": 2}),
+        ]
+        jobs = [(task, 0), (task, 100)]
+        summary = report(rows, jobs)
+        self.assertEqual(summary["tasks"][task], dict(repetitions=2, completed=1, mean_points=48.5,
+                         mean_success_steps=200, mean_quality=0.9, quality_limit={"tray.pos": 1}, stops=1,
+                         mean_phase_steps={"carry": 99.0, "hover": 1.0, "settle": 1.0}))
+        self.assertIsNone(summary["public_seed_sets"][task]["100–115"]["mean_quality"])
+        with self.assertRaisesRegex(ValueError, "do not match"):
+            report(rows[:1], jobs)
+
     def test_expert_inserts_m24_bolt_with_decoys(self):
         from rc_engine.packs import load_packs
         from rc_engine.tasks import builtin_catalog
@@ -930,6 +956,8 @@ class EvaluationTest(unittest.TestCase):
         frame = np.eye(3)
         expert.env = Mock()
         expert.env.part_pose.return_value = start, frame
+        expert.env._contact_parts.return_value = set()
+        expert.raw = SimpleNamespace(gripper=0.4)
         expert.palm = Mock(return_value=(start, frame))
         expert.m = SimpleNamespace(jnt_range=np.tile([-2, 2], (6, 1)))
         expert.q_tgt = np.zeros(6)
@@ -949,9 +977,14 @@ class EvaluationTest(unittest.TestCase):
                    0.0 if np.isclose(d.qpos[0], above[0]) else limit):
             expert.approach_washer_bore("bolt", target, above)
 
-        self.assertEqual(expert.go.call_count, 2)
-        for call in expert.go.call_args_list:
-            np.testing.assert_array_equal(np.r_[call.args[0], call.args[1]], start)
+            self.assertEqual(expert.go.call_count, 2)
+            for call in expert.go.call_args_list:
+                np.testing.assert_array_equal(np.r_[call.args[0], call.args[1]], start)
+
+            expert.go.reset_mock()
+            expert.go.side_effect = lambda *args, **kwargs: setattr(expert.raw, "gripper", 0.7)
+            self.assertFalse(expert.approach_washer_bore("bolt", target, above))
+            expert.go.assert_called_once()
 
     def test_expert_threads_bolt_through_washer(self):
         from rc_engine.packs import load_packs

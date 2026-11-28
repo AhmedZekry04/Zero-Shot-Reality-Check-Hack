@@ -1,0 +1,106 @@
+"""Profile the privileged expert on the fixed a4979fc judged gate."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+import json
+from pathlib import Path
+from statistics import mean
+
+from .suite import MOCK, PACK, PUBLIC
+
+ENGINE = "a4979fcf6edbb147c6e76ac9f7c1f22112e00589"
+SEED_SETS = {"0–15": range(16), "100–115": range(100, 116), "9000–9031": range(9000, 9032)}
+
+
+def run(job):
+    from rc_engine.packs import load_packs
+    from rc_engine.tasks import builtin_catalog
+
+    from policy.skills import Expert
+
+    task, seed = job
+    catalog = builtin_catalog()
+    load_packs(PACK, catalog)
+    phases = Counter()
+
+    def profile(expert, _delta, _grip):
+        phases[expert.phase] += 1
+
+    expert = Expert(task, 0, False, False, catalog=catalog, max_steps=1200, headless=True)
+    expert.record_command = profile
+    try:
+        if expert.env.enforce_safety_stop:
+            raise RuntimeError("The judged gate requires RC_SAFETY_STOP=measure (the default)")
+        reason = expert.run(seed)
+        if sum(phases.values()) != expert.steps:
+            raise RuntimeError(f"Missing phase steps: {task}/{seed}")
+        if reason == "fail":
+            reason = "step_limit" if expert.steps >= expert.max_steps else "expert_finished"
+        return dict(task=task, seed=seed, success=expert.success, score=expert.score, steps=expert.steps,
+                    quality=float(expert.env.hold_quality) if expert.success else None,
+                    quality_limit=expert.env.hold_quality_limit if expert.success else None,
+                    stop=expert.protective_stop or expert.env.protective_stop, end_reason=reason, phases=phases)
+    finally:
+        expert.env.close()
+
+
+def aggregate(rows):
+    completed = [row for row in rows if row["success"]]
+    phase_steps = Counter()
+    for row in rows:
+        phase_steps.update(row["phases"])
+    return dict(repetitions=len(rows), completed=len(completed), mean_points=mean(row["score"] for row in rows),
+                mean_success_steps=mean(row["steps"] for row in completed) if completed else None,
+                mean_quality=mean(row["quality"] for row in completed) if completed else None,
+                quality_limit=dict(Counter(row["quality_limit"] or "ideal" for row in completed)),
+                stops=sum(row["stop"] is not None for row in rows),
+                mean_phase_steps={phase: steps / len(rows) for phase, steps in phase_steps.most_common()})
+
+
+def report(rows, jobs):
+    if len(rows) != len(jobs) or {(r["task"], r["seed"]) for r in rows} != set(jobs):
+        raise ValueError("The gate rows do not match the requested task/seed pairs")
+    tasks, breakdown = {}, {}
+    for task in dict.fromkeys(task for task, _ in jobs):
+        episodes = [row for row in rows if row["task"] == task]
+        tasks[task] = aggregate(episodes)
+        if task in PUBLIC:
+            breakdown[task] = {label: aggregate(selected) for label, seeds in SEED_SETS.items()
+                               if (selected := [r for r in episodes if r["seed"] in seeds])}
+    return dict(engine_commit=ENGINE, safety_stop_mode="measure", tasks=tasks, public_seed_sets=breakdown)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workers", type=int, default=4)
+    parser.add_argument("--task", choices=PUBLIC + MOCK)
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("--summary", required=True, type=Path)
+    parser.add_argument("--resume", type=Path)
+    args = parser.parse_args()
+    public = (*SEED_SETS["0–15"], *SEED_SETS["100–115"])
+    jobs = [(task, seed) for task in PUBLIC + MOCK if args.task is None or args.task == task
+            for seed in (public if task in PUBLIC else SEED_SETS["9000–9031"])
+            if args.seed is None or seed == args.seed]
+    if not jobs:
+        parser.error("No gate repetitions match the selection")
+    rows = [json.loads(line) for line in args.resume.read_text().splitlines()] if args.resume else []
+    seen = {(r["task"], r["seed"]) for r in rows}
+    if len(seen) != len(rows) or not seen <= set(jobs):
+        parser.error("Resume data does not match the requested task/seed pairs")
+    for row in rows:
+        print(json.dumps(row), flush=True)
+    pending = [job for job in jobs if job not in seen]
+    batch_size = args.workers * 3
+    for start in range(0, len(pending), batch_size):
+        with ProcessPoolExecutor(max_workers=args.workers) as pool:
+            for row in pool.map(run, pending[start:start + batch_size], chunksize=3):
+                rows.append(row)
+                print(json.dumps(row), flush=True)
+    args.summary.write_text(json.dumps(report(rows, jobs), indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    main()

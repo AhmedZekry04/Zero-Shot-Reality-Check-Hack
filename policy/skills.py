@@ -1120,6 +1120,8 @@ class Expert:
 
         anchor = self.env.part_pose(name)[0]
         palm, r = self.palm()
+        held_local = r.T @ (anchor - palm)
+        grip_at_pickup = self.raw.gripper
         lo, hi = self.m.jnt_range[:6].T
         start = anchor.copy()
         start[2] = max(anchor[2], above[2])
@@ -1150,6 +1152,11 @@ class Expert:
         for p, orient in waypoints:
             self.go(p[:2], p[2], orient, 0.0, vmax=0.20, tol=0.003, max_steps=24, label="approach bore",
                     transit=True)
+            palm, r = self.palm()
+            relative = r.T @ (self.env.part_pose(name)[0] - palm)
+            if grasp_lost(held_local, grip_at_pickup, relative, self.raw.gripper, name in self.env._contact_parts()):
+                return False
+        return True
 
     def place_vertical_bolt(self, name, goal):
         env = self.env
@@ -1160,7 +1167,8 @@ class Expert:
         target, _ = env.seated_pose(goal, slot, slots)
         above = target + (0.08 if standing else env.task.part(name).part.length + 0.025) * UP
         if goal.on:
-            self.approach_washer_bore(name, target, above)
+            if not self.approach_washer_bore(name, target, above):
+                return False
         elif standing:
             self.orient_for_descent(name, target, above)
         if standing:
@@ -1179,7 +1187,7 @@ class Expert:
     def place(self, name, goal, kind):
         part = self.env.task.part(name).part
         if part.shape == "bolt" and (goal.pose == "standing" or goal.on):
-            self.place_vertical_bolt(name, goal)
+            return self.place_vertical_bolt(name, goal)
         elif goal.seat == "tray":
             self.place_tray(name, goal)
         elif part.shape == "washer" and (kind == "hole_vertical" or goal.on):
