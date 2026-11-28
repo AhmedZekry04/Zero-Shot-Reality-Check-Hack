@@ -2,6 +2,7 @@
 from dataclasses import dataclass, replace
 import math
 from queue import Empty, Queue
+import re
 from threading import Event, Thread
 from types import SimpleNamespace
 
@@ -106,6 +107,8 @@ class Goal:
 
 
 class ShadowScene:
+    task_id = None
+
     def __init__(self, model):
         self.model = model
         self.data = mujoco.MjData(model)
@@ -118,6 +121,7 @@ class ShadowScene:
         self.measured_nut_yaw = set()
         self.seats = {}
         self.goals = ()
+        self.ordered = False
 
     def update_arm(self, proprio):
         self.data.qpos[:6] = proprio["joint_pos"]
@@ -172,6 +176,9 @@ class ShadowScene:
 
     def part_pose(self, sku):
         return self.poses[sku]
+
+    def _contact_parts(self):
+        return ()
 
     def bolt_points(self, sku):
         p, r = self.part_pose(sku)
@@ -372,6 +379,13 @@ class ObservedExpert(Expert):
         finally:
             self.release_goal = None
 
+    def release(self, *, final=False):
+        palm, orient = self.palm()
+        self.go(palm[:2], palm[2], orient, 1., hold=15, label="release")
+        back = palm - .045 * orient[:, 2]
+        self.go(back[:2], back[2], orient, 1., vmax=.12, label="back off")
+        self.go(back[:2], back[2] + .12, orient, 1., label="retreat")
+
     def _release_position(self, goal):
         return self.env.seated_pose(goal, *self.env._tray_slots().get(goal.part, (0, 1)))[0]
 
@@ -480,6 +494,10 @@ class ObservedExpert(Expert):
         if getattr(self.perception, "native_wrist", False) is True and any(step.target_seat_id for step in plan):
             self._refine_fixture()
         self.env.goals = tuple(Goal(s.part_id, s.target_seat_id, s.on_part_id, s.pose) for s in plan)
+        self.env.ordered = len(plan) > 1 and (
+            any(goal.on for goal in self.env.goals)
+            or bool(re.search(r"\b(?:then|before|after)\b", obs["instruction"], re.IGNORECASE))
+        )
         mujoco.mj_kinematics(self.m, self.env.data)
         try:
             return self._execute_goals(pending)
@@ -487,7 +505,7 @@ class ObservedExpert(Expert):
             return "held_part_dropped"
 
     def _execute_goals(self, pending):
-        for goal in self.env.goals:
+        for self.active_goal, goal in enumerate(self.env.goals):
             self.active = goal.part
             if not self._resolve_part(goal.part, pending) or goal.on and not self._resolve_part(goal.on, pending):
                 return "missing_target_or_support"

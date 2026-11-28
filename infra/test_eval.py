@@ -40,8 +40,10 @@ class EvaluationTest(unittest.TestCase):
                 expert.pick = Mock(return_value=True)
                 expert._confirm_release = Mock(return_value=reobserved)
                 expert._refine = Mock(return_value=False)
+                goal_indices = []
 
                 def place(name, goal, kind):
+                    goal_indices.append(expert.active_goal)
                     if outcome == "dropped":
                         raise HeldPartDropped
                     target, _ = expert.env.seated_pose(goal)
@@ -56,8 +58,33 @@ class EvaluationTest(unittest.TestCase):
                     outcome, "plan_complete" if completed else "unconfirmed_release")
                 self.assertEqual(expert.run_observed(obs, ROBOT_HOME_Q), want)
                 self.assertEqual(expert.pick.call_count, 2 if completed else 1)
+                self.assertTrue(expert.env.ordered)
+                self.assertEqual(goal_indices, [0, 1] if completed else [0])
                 self.assertEqual(expert._confirm_release.call_count,
                                  0 if observed or outcome != "placed" else 2 if completed else 1)
+
+    def test_observed_release_uses_no_engine_hold_or_contact_state(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.scene_model import load_scene_model
+        from policy.shadow_expert import ObservedExpert, ShadowScene
+
+        expert = ObservedExpert(ShadowScene(load_scene_model()), Mock(), Mock())
+        expert.palm = Mock(return_value=(np.array([.6, -.2, .25]), np.eye(3)))
+        expert.go = Mock()
+        self.assertIsNone(expert.env.task.task_id)
+        self.assertFalse(expert.env.ordered)
+        self.assertEqual(expert.env._contact_parts(), ())
+        with patch.dict("sys.modules", {"rc_engine.tasks.tabletop": None}):
+            for final in (False, True):
+                with self.subTest(final=final):
+                    expert.release(final=final)
+                    self.assertEqual([call.kwargs["label"] for call in expert.go.call_args_list],
+                                     ["release", "back off", "retreat"])
+                    self.assertEqual(expert.go.call_args_list[0].kwargs["hold"], 15)
+                    expert.go.reset_mock()
 
     def test_release_confirmation_refines_only_from_a_reached_hover(self):
         from unittest.mock import Mock
