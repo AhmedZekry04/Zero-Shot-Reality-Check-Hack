@@ -61,7 +61,7 @@ The pipeline is in [`infra/isaac/`](../infra/isaac/README.md):
 4. It writes `tools/train_bc.py`-format npz files to the Modal volume `zeroshot-isaac-data`.
 
 **Isaac Sim's RTX renderer does not run on Modal.** Kit segfaults in `librtx.scenedb` on the first frame
-on every RTX GPU type (L4 / A10G / L40S), in both path-tracing and real-time modes. This looks like a limit
+on every RT-core GPU type Modal offers (T4 / L4 / A10G / L40S / RTX PRO 6000 Blackwell), in both path-tracing and real-time modes. This holds for both the pip install and NVIDIA's official NGC container. This looks like a limit
 of Modal's gVisor GPU sandbox; the details are in the README. On Modal the
 path tracer is therefore **Blender Cycles with OptiX** (also RT-core accelerated). It consumes the same USD
 export and trajectories. `render_isaac.py` (RTX `PathTracing` / `RaytracedLighting` through Replicator) is kept for
@@ -73,6 +73,7 @@ Measured at 640x360, 32 spp + OptiX denoiser, DR on:
 |---|---|---|
 | L40S | 7.07 | 0.089 |
 | L4 | 3.70 | 0.084 |
+| RTX PRO 6000 | 7.29 | 0.128 |
 
 At these rates, a 40-episode, ~6.5k-step dataset (~20k camera frames) costs about $1.8.
 

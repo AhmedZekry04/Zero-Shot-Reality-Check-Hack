@@ -344,7 +344,7 @@ def matrix():
 @app.local_entrypoint()
 def matrix2():
     """Isaac on other Modal hardware / images."""
-    runs = [("ngc", "L40S"), ("ngc", "RTX-PRO-6000")]
+    runs = [(img, gpu) for img in ("pip", "ngc") for gpu in ("RTX-PRO-6000", "L40S")]
     calls = []
     for img, gpu in runs:
         fn = probe if img == "pip" else probe_ngc

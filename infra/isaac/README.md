@@ -76,8 +76,9 @@ so give the two sets disjoint seed ranges. The `goals`/`goal_eps` keys match the
 |---|---|---|---|---|
 | L40S | 7.07 | 2.36 | 2.27 | 0.089 |
 | L4 | 3.70 | 1.23 | 1.12 | 0.084 |
+| RTX-PRO-6000 | 7.29 | 2.43 | 3.35 | 0.128 |
 
-Prices are Modal list prices: L40S $0.000542/s, L4 $0.000222/s, CPU $0.0000131/core/s, memory
+Prices are Modal list prices: L40S $0.000542/s, L4 $0.000222/s, RTX PRO 6000 $0.000842/s, CPU $0.0000131/core/s, memory
 $0.00000222/GiB/s. Throughput covers render + PNG readback + JPEG/resize. The first launch per container adds
 about 30 s for the USD import and the one-off `nvoptix.bin` fetch. Shards run in parallel with `--gpus N`.
 
@@ -89,6 +90,16 @@ about 30 s for the USD import and the one-off `nvoptix.bin` fetch. Shards run in
   supplied. The logs also show `"nvidia" kernel module is not loaded`, because gVisor has no `/proc/driver/nvidia`. Our reading is that
   Modal's gVisor GPU proxy does not support the Vulkan ray-tracing path Kit uses.
 - Isaac Sim 4.5 needs Python 3.10, which Modal's current image builder rejects.
+- `modal run infra/isaac/modal_isaac.py::matrix2` probed every RT-core GPU on Modal with both images: the pip install and NVIDIA's
+  official `nvcr.io/nvidia/isaac-sim:5.1.0` container (with `NVIDIA_DRIVER_CAPABILITIES=all`). Every combination fails with the same
+  `librtx.scenedb` segfault right after the extensions start, before the first frame:
+
+  | image | T4 | L4 | A10G | L40S | RTX-PRO-6000 (Blackwell) |
+  |---|---|---|---|---|---|
+  | pip `isaacsim==5.1.0` | crash | crash | crash | crash | crash |
+  | NGC `isaac-sim:5.1.0` | crash | not run | not run | crash | crash |
+
+  All of these hosts run driver 620.70.06 under gVisor, so the GPU is not what matters.
 - `render_isaac.py` is kept for any RTX host without that sandbox (a workstation or a cloud VM with an L4/L40S):
   `python render_isaac.py --traj ... --usd-root ... --out ... --mode pt|rt`. It is untested end to end for the
   reason above.
