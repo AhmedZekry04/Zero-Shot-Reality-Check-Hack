@@ -17,14 +17,14 @@ are fixed within a shard and can vary across episodes.
 |---|---|---|
 | `imgs`, `goals` | uint8 `[N,144,256,9]`, `[1,144,256,9]` | Packed RGB channels in wrist, left, right order; one goal triplet per episode |
 | `props`, `acts` | float32 `[N,7]` each | Measured joints + gripper; guarded joint deltas + target gripper |
-| `eps`, `goal_eps`, `step`, `instr` | integer `[N]`, integer `[1]`, integer `[N]`, Unicode `[N]` | Seed IDs, original zero-based control step, official-style instruction |
+| `eps`, `goal_eps`, `step`, `instr` | int64 `[N]`, int64 `[1]`, int64 `[N]`, Unicode `[N]` | Seed IDs, original zero-based control step, official-style instruction |
 | `chunk_start`, `idle` | bool `[N]` each | Start of a contiguous run; idle label under the command threshold |
 | `part_name`, `part_id` | Unicode `[N,P]` each | Instance ID and kit SKU |
 | `part_size_mm`, `part_clutter` | int16 and bool `[N,P]` | Bolt shank diameter or nut/washer hole diameter in mm; clutter flag |
 | `part_pose`, `part_state` | float32 `[N,P,7]`, Unicode `[N,P]` | World xyz (metres), MuJoCo quaternion wxyz; orientation state (lying, standing, leaning, on_edge) |
 | `fixture_pose` | float32 `[N,3]` | World x, y and yaw in radians |
 | `goal_target_pose`, `goal_part` | float32 `[N,G,7]`, Unicode `[N,G]` | Seat target xyz + wxyz (including live part-relative seats), indexed by goal |
-| `active_goal`, `phase` | integer `[N]` each | Active goal index (-1 during final settle); phase ID in `dataset.json` |
+| `active_goal`, `phase` | int64 `[N]` each | Active goal index (-1 during final settle); phase ID in `dataset.json` |
 | `camera` | float32 `[N,3,13]` | World xyz, row-major 3×3 MuJoCo camera rotation, vertical FOV in degrees |
 
 An idle run uses successive commands in the same hold phase with unchanged
@@ -46,7 +46,7 @@ receipts. It records the collection tag, engine and expert commits, policy
 image digest, backend, pixel comparison, fields, phase IDs, camera layout,
 resolution, instruction style, idle definition and per-family quotas/counts.
 
-The pilot takes a bounded slice beginning at 60000, separate from the
+The pilot reserves the half-open seed interval `[60000, 60684)`, separate from the
 9000–9003 held-out benchmark, the old RL-ground-zero 20000–21199 range,
 the new 30000–39999 allocation, and historical 40000-series shards. Only the
 18 training compositions are eligible; no mock or public benchmark task is
