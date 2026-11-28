@@ -63,11 +63,16 @@ class EvaluationTest(unittest.TestCase):
                 batches.sample(24)
 
     def test_goal_difference_resolves_ambiguous_part_without_overriding_language(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
         import numpy as np
 
         from policy.camera_geometry import calibration, project
         from policy.goal_difference import goal_differences
         from policy.instruction_parser import PartObservation, SeatObservation, parse_instruction
+        from policy.scene_perception import ScenePerception
+        from policy.skills import ROBOT_HOME_Q
 
         def bolt(size, x, y):
             return PartObservation(f"bolt_m{size}", "bolt", size, (x, y, -1.), 70)
@@ -98,6 +103,22 @@ class EvaluationTest(unittest.TestCase):
         self.assertEqual(goal_differences(frames, goal_frames, cameras, current, {}, (0, 1, 2)), {})
         with self.assertRaisesRegex(ValueError, "same view and image dimensions"):
             goal_differences(frames, goal_frames[1:], cameras, current, goal, (0, 2))
+
+        frames[1] = goal_frames[1] = 0
+        scene = ScenePerception.__new__(ScenePerception)
+        scene.fixture = None
+        scene.calibrate = Mock()
+        scene.rig = Mock(return_value=cameras)
+        for delta, expected in ((.005, None), (.02, True)):
+            scene.coarse = Mock(side_effect=[
+                {key: SimpleNamespace(part=part) for key, part in poses.items()}
+                for poses in (current, goal)
+            ])
+            joints = ROBOT_HOME_Q.copy()
+            joints[0] += delta
+            with patch("policy.scene_perception.frame_triplet", side_effect=[frames, goal_frames]):
+                scene.start({"images": {}, "goal": {}, "proprio": {"joint_pos": joints.tolist()}})
+            self.assertEqual(scene.goal_motion.get(a.part_id), expected)
 
     def test_assembly_empty_grasp_retries_with_offset_then_reapproaches_and_holds(self):
         from dataclasses import replace
