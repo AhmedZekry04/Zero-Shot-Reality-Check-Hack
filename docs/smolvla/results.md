@@ -388,6 +388,19 @@ The phase-balanced tracking-error checkpoint was the fallback because it tied th
 
 Mean/p95 official /act latency was **270.9/320.7 ms**. The comparison used **1,648.3 scored A10/A10G worker seconds** (about **$0.65**, excluding self-test and packaging). The unchanged `e28cf54` policy code and checkpoint are privately packaged at `smolvla-ur12e-models-1795877809:/candidate-v0` in `oparaugunna`. It contains separate `repo/` and `weights/` directories (mount the latter at `/weights`), the enforced benchmark receipt, offline self-test ending `ALL PASS`, and file checksums. This is an integration-tested fallback, not a reliable or recommended submission. No publication or submission was made.
 
+### Observation-only tray transport experiment
+
+The opt-in `smolvla.tray_transport:TrayTransportPolicy` keeps SmolVLA for approach/grasp. It admits only simple single-part tray instructions and fits the tray centre from episode RGB silhouettes against the published camera rig, following team PR #9. The fit requires support from at least two views and does not use nominal tray position as a fallback. PR #10's stable gripper monitor uses simulator pad contacts; the hybrid instead uses a conservative proxy from its last applied gripper request, stable measured opening and palm lift computed from measured joints. After handoff it raises vertically, carries at clearance, lowers, opens only within measured pose tolerance, and retreats. Both stages use the same production feedback adapter once. Simulator contacts and part poses are used only by the evaluator.
+
+| Enforced eight-setup gate, phase-balanced checkpoint | Pickups | Placements | Stops | Cumulative budget exhaustions | Peak lift |
+|---|---:|---:|---:|---:|---:|
+| SmolVLA only | 3/8 | 0/8 | 2/8 | 0/8 | 164.5 mm |
+| Observation-only hybrid | 3/8 | 1/8 | 0/8 | 0/8 | 185.5 mm |
+
+The tray fit returned a destination on 8/8 setups. The handoff fired on seven setups, four without an evaluator-confirmed sustained pickup. Bolt seed **61181** completed at step **929**, scoring **78.693**. Nut seeds **61251** and **61430** reached the lowering phase but never opened. On 61251 the measured palm got as close as **11.2 mm** to the controller's release waypoint (the gate required **8 mm**); it spent **416 steps** in the lowering phase, so a late handoff alone does not explain that failure. This test did not isolate what kept the palm out of tolerance. Seed 61431 never reached handoff. More reliable grasp detection and acquisition are needed before a revised transport test can meet 6/8.
+
+The rollout used **322.2 GPU worker seconds** across two A100 and two H100 workers (about **$0.32** estimated scored-worker compute). Maximum cumulative direct policy time was **29.7 s** before HTTP overhead; the comparison was not fully hardware-matched. Traces are at `smolvla-overfit-diagnostics:/pilot-feedback-tray8-hybrid-r1-{0,1,2,3}`. The hybrid did not pass the gate, so it was not benchmarked or substituted for candidate-v0. The production entry point is unchanged.
+
 ### Baseline reproduction
 
 Create a separate SmolVLA worktree (pin `5ded73f` to reproduce the original adapter results) and a detached reference worktree at `46885d9`. Set `RC_BUNDLE` to the extracted pack at `a4979fc`, and `RC_REFERENCE` to the reference worktree. Provision the team's Modal credentials through the environment. In the SmolVLA worktree:

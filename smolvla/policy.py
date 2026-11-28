@@ -128,6 +128,12 @@ class UR12eSmolVLA(Policy):
         return self.act_from_frame(frame, episode, step, proprio["joint_pos"])
 
     def act_from_frame(self, frame, episode, step, joint_pos):
+        self.sync_target(episode, step)
+        if self.tracking_error_input:
+            frame = {**frame, "observation.state": state_with_tracking_error(frame["observation.state"], self.target)}
+        return self.submit_intents(self.predict(frame, episode, step), episode, step, joint_pos)
+
+    def sync_target(self, episode, step):
         if episode != self.episode or step == 0:
             self.policy.reset()
             self.episode = episode
@@ -140,9 +146,7 @@ class UR12eSmolVLA(Policy):
                     self.target += delta
             elif applied:
                 self.target += np.sum(self.pending[:applied], axis=0)
-        if self.tracking_error_input:
-            frame = {**frame, "observation.state": state_with_tracking_error(frame["observation.state"], self.target)}
-        action = self.predict(frame, episode, step)
+    def submit_intents(self, action, episode, step, joint_pos):
         reference = self.target.copy()
         measured = np.array(joint_pos, dtype=np.float64)
         self.pending = []

@@ -22,17 +22,33 @@ ROT_X = np.array([[1., 0., 0.], [0., 0., -1.], [0., 1., 0.]])
 ROTATIONS = (np.eye(3), ROT_X, np.eye(3), np.eye(3), ROT_X, ROT_X.T)
 
 
-def joint_origins(q):
-    """Joint origins (including tool0, coincident with wrist 3) in base_link."""
+def _arm_chain(q):
     rotation = np.diag([-1., -1., 1.])
     position = np.zeros(3)
-    points = []
+    points, axes = [], []
     for offset, mount, angle in zip(OFFSET, ROTATIONS, q, strict=True):
         position = position + rotation @ offset
+        rotation = rotation @ mount
         points.append(position)
+        axes.append(rotation[:, 2])
         c, s = math.cos(angle), math.sin(angle)
-        rotation = rotation @ mount @ np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+        rotation = rotation @ np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+    return points, axes, rotation
+
+
+def joint_origins(q):
+    """Joint origins (including tool0, coincident with wrist 3) in base_link."""
+    points, _, _ = _arm_chain(q)
     return np.stack([*points, points[-1]])
+
+
+def palm_kinematics(q):
+    points, axes, flange = _arm_chain(q)
+    position = points[-1] + flange @ [0., 0., .1314]
+    angle = 3 * math.pi / 8
+    c, s = math.cos(angle), math.sin(angle)
+    rotation = flange @ np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
+    return position, rotation, np.vstack((np.cross(axes, position - points).T, np.asarray(axes).T))
 
 
 def box_margin(points):
