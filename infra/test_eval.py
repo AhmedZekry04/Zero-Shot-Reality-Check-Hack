@@ -939,6 +939,36 @@ class EvaluationTest(unittest.TestCase):
         self.assertEqual(len(grasp_heights), 4)
         np.testing.assert_allclose(grasp_heights, support + expert.pad_tip + 0.001)
 
+    def test_expert_lowers_fixture_flat_nut_hover_without_shortening_close(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.skills import Expert
+
+        expert = Expert.__new__(Expert)
+        expert.env = Mock()
+        expert.env._parts = {"nut": SimpleNamespace(part=SimpleNamespace(shape="nut"))}
+        expert.env.part_pose.return_value = np.zeros(3), np.eye(3)
+        expert.palm = Mock(return_value=(np.zeros(3), np.eye(3)))
+        expert.pad_tip = 0.15
+        expert.nut_top_z = Mock(return_value=0.02)
+        expert.nut_flat_normal_body = Mock(return_value=np.array([1.0, 0.0, 0.0]))
+        expert.closing_world = Mock(return_value=np.array([1.0, 0.0, 0.0]))
+        expert.r_closing = Mock(return_value=np.eye(3))
+        expert.go = Mock()
+
+        for task_id, clearance in (("bolt_and_nut_to_fixture", 0.09), ("mock_m36_then_m24", 0.10)):
+            with self.subTest(task_id=task_id):
+                expert.env.task = SimpleNamespace(task_id=task_id, ordered=task_id == "mock_m36_then_m24")
+                expert.go.reset_mock()
+                self.assertTrue(expert._grasp_part("nut"))
+                hover, descend, close, _ = expert.go.call_args_list
+                self.assertAlmostEqual(hover.args[1] - descend.args[1], clearance)
+                self.assertEqual(close.kwargs["hold"], 15)
+                self.assertIsNone(close.kwargs["hold_complete"])
+
     def test_expert_ends_close_only_after_the_gripper_joint_settles_on_the_part(self):
         from types import SimpleNamespace
         from unittest.mock import Mock

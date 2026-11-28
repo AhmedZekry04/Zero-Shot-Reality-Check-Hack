@@ -809,7 +809,9 @@ class Expert:
             if env.task.ordered and abs(rot[2, 2]) < 0.2:
                 r_g = self.r_closing(rot[:, 2], r_now)
                 z = pos[2] + 0.5 * part.across_flats + pad - 0.012 + adjustment
-        self.go(g[:2], z + 0.10, r_g, 1.0, label=f"hover {kind}", transit=True)
+        flat_fixture_nut = (kind == "nut" and env.task.task_id == "bolt_and_nut_to_fixture"
+                            and abs(rot[2, 2]) >= 0.9)
+        self.go(g[:2], z + (0.09 if flat_fixture_nut else 0.10), r_g, 1.0, label=f"hover {kind}", transit=True)
         self.go(g[:2], z, r_g, 1.0, vmax=0.15, label="descend")
         close_complete = self.close_monitor(name) if self.env.task.task_id == "bolt_to_tray" else None
         self.go(g[:2], z, r_g, 0.0, hold=15, label="close", hold_complete=close_complete)
