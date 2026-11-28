@@ -61,14 +61,13 @@ class BCPolicy(Policy):
         import numpy as np
         from PIL import Image
 
-        from policy.net import CAMS, IMG_H, IMG_W
-        size = getattr(self, "bc_image_size", (IMG_W, IMG_H))
+        from policy.net import CAMS
 
         def images(field):
             frames = []
             for cam in CAMS:
                 img = Image.open(io.BytesIO(base64.b64decode(obs[field][cam]))).convert("RGB")
-                frames.append(np.asarray(img.resize(size, Image.BILINEAR)))
+                frames.append(np.asarray(img.resize(self.bc_image_size, Image.BILINEAR)))
             return np.concatenate(frames, 2)
 
         proprio = obs.get("proprio") or {}
@@ -100,6 +99,9 @@ class BCPolicy(Policy):
         torch = self.torch
 
         def tensor(image):
+            width, height = self.bc_image_size
+            if image.shape != (height, width, 9):
+                raise ValueError(f"checkpoint expects {height}x{width}x9 camera input, got {image.shape}")
             return torch.from_numpy(image).permute(2, 0, 1)[None].float().div(255.0).to(self.dev)
 
         im = tensor(frames)
