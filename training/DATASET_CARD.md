@@ -161,7 +161,31 @@ Readback matched the real LeRobot feature keys, names, shapes, and dtypes,
 and verified one terminal frame for each of the 916 episodes, with no
 protective-stop provenance. The machine-readable `merge-fast-report.json`
 is alongside `merged-fast` under `salvaged/` on the Volume. This is not the
-new production allocation, an exact-command export, or a Git LFS release.
+new production allocation or an exact-command export.
+
+The [historical subset manifest](historical-lerobot-subset/manifest.json) describes
+87 complete episodes and 14,993 frames across all 23 variants, totaling
+989,569,660 bytes including the manifest. The subset is available at
+`modal://zeroshot-lerobot-demos/zip-a4979fc-h100-shared-baseline/salvaged/subset-1000000000`.
+Readback verified every terminal marker and the success provenance.
+Use `git lfs pull --include="training/historical-lerobot-subset/**"` to fetch
+the video and Parquet objects for this subset.
+
+## Exact-command pilot
+
+The pack2 pilot `modal://zeroshot-lerobot-demos/pack2-h100-exact-pilot-aa22802`
+used generator commit `aa2280269d4ba6a67034930a303a7cbd485279e2` and
+the shared expert file from that commit. It used the half-open seed allocation
+`[30000,39000)`, with disjoint seed stripes within each variant. The completed
+shard reports count 299 successes (13 per variant), 115 failures, six safety
+blocks, and no protective stops across 420 attempts. They report 98,972
+dense LeRobot frames and 92,207 retained recorder-v2 frames.
+
+Four packed GPU workers completed in 0.7064 aggregate active GPU-hours:
+423.3 successes/GPU-hour. Modal provisioned one H100 and three H200s for
+the H100 request; this is a mixed-GPU rate. The H100 worker ran 48 processes,
+reported 406.7 successes/GPU-hour, and averaged 73.1% sampled GPU utilization.
+The pilot is not a 5,000-episode production collection.
 
 ## Real mix and recorder v2
 
