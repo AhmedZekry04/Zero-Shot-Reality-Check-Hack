@@ -9,6 +9,7 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import modal
 
@@ -286,15 +287,21 @@ def selftest(tag: str) -> None:
 @app.function(gpu=["L4", "A10G"], cpu=4, memory=16384, timeout=2700, max_containers=8,
               block_network=True, volumes={str(ARTIFACTS): model_volume.with_mount_options(read_only=True)})
 def eval_task(tag: str, task: str, seeds: str, max_steps: int, prefix: int, trace: bool = False) -> dict:
+    with TemporaryDirectory(prefix="smolvla-eval-", dir="/scratch") as work:
+        return eval_in_scratch(Path(work), tag, task, seeds, max_steps, prefix, trace)
+
+
+def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
+                    prefix: int, trace: bool) -> dict:
     import infra.eval as harness
     from infra.modal_eval import run_harness, setup
     from rc_runner.practice import act_timing
 
     setup()
     example = tag == "base-example"
-    repo = prepare_submission(Path("/scratch/smolvla-eval-repo"), example=example)
+    repo = prepare_submission(work / "repo", example=example)
     saved = ARTIFACTS / "base" if example else ARTIFACTS / valid_tag(tag) / "weights"
-    weights = Path("/scratch/smolvla-eval-weights")
+    weights = work / "weights"
     weights.mkdir()
     for path in saved.iterdir():
         if example and path.name in {"config.json", "policy_preprocessor.json"}:
@@ -314,6 +321,7 @@ def eval_task(tag: str, task: str, seeds: str, max_steps: int, prefix: int, trac
     act_ms = []
     stops = {}
     frames = {}
+    progress = {}
     run_episode = harness.run_episode
     engine_client = harness.EngineClient
 
@@ -335,6 +343,8 @@ def eval_task(tag: str, task: str, seeds: str, max_steps: int, prefix: int, trac
             response = super().step(*args, **kwargs)
             if stop := (response.get("info") or {}).get("protective_stop"):
                 self.last_stop = stop
+            if (doneness := response.get("doneness")) is not None:
+                self.peak_doneness = max(self.peak_doneness, doneness)
             step = response.get("step", 0)
             if self.trace is not None and (step in (200, 600) or response.get("done")):
                 self.record_frame(response, step)
@@ -343,9 +353,11 @@ def eval_task(tag: str, task: str, seeds: str, max_steps: int, prefix: int, trac
     def capture(*args, **kwargs):
         client = kwargs["engine"]
         client.last_stop = None
+        client.peak_doneness = 0.0
         client.trace = {} if trace else None
         result = run_episode(*args, **kwargs)
         act_ms.extend(result.act_ms)
+        progress[result.seed] = (result.doneness, client.peak_doneness if result.steps else None)
         if client.last_stop is not None:
             stops[result.seed] = client.last_stop
         if client.trace is not None:
@@ -356,11 +368,12 @@ def eval_task(tag: str, task: str, seeds: str, max_steps: int, prefix: int, trac
     harness.run_episode = capture
     harness.EngineClient = StopRecordingClient
     try:
-        result = run_harness(repo, weights, task, seeds, max_steps or None, Path("/scratch/smolvla-logs"))
+        result = run_harness(repo, weights, task, seeds, max_steps or None, work / "logs")
     finally:
         harness.run_episode = run_episode
         harness.EngineClient = engine_client
     for row in result["episodes"]:
+        row["final_doneness"], row["peak_sampled_doneness"] = progress[row["seed"]]
         if row["end_reason"] == "protective_stop" and row["seed"] in stops:
             row["protective_stop"] = stops[row["seed"]]
             print(f"{task} seed={row['seed']} protective_stop={row['protective_stop']}", flush=True)

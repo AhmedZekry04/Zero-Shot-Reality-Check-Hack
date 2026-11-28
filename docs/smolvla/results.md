@@ -15,7 +15,48 @@
 |---|---|---:|---:|---:|---|
 | Base example | Unadapted; six outputs, closed gripper | — | — | — | Attached-pack diagnostic: protective stop on step 1 |
 | Synthetic plumbing smoke | 200 updates on 8 episodes | — | — | — | Attached starter `ALL PASS`; not the comparison baseline |
-| Real-data UR12e baseline | All 90 episodes, achieved-motion proxies | — | — | — | Training on A100 |
+| Preliminary real-data UR12e baseline | All 90 episodes, achieved-motion proxies | 0.000 | 0.000 | 0.000 | 0/32 completed |
+| Exact-command synthetic comparison | 43 successful episodes / 19,358 frames | 0.000 | 0.207 | 0.155 | 0/32 completed |
+
+Both 3,500-update runs used the same model and optimizer recipe; real data used two video-loader workers and synthetic four. The [real run](https://modal.com/apps/zeroshot/main/ap-W5dOSud4rrFfoCKSpwRsSI) took **550.6 s** on A100 40 GB (2,233 MiB peak PyTorch GPU allocation, $0.4717 estimated Modal training compute / $0.3210 GPU-only). The [synthetic run](https://modal.com/apps/zeroshot/main/ap-jNgN7v3boJCXoJT0KYUQen) took **355.8 s** on A100 80 GB (2,217.8 MiB, $0.3588 / $0.2469). The first synthetic allocation was preempted before any logged update; these costs are for the completed training jobs. The real/synthetic mean losses over the last 25 updates were 0.442/0.353 respectively; they are not directly comparable across training targets and normalization statistics.
+
+The two BF16 jobs overlapped on separate A100s rather than waiting for H100; both completed before the H100-first update. Measured training-loop throughput was **51.9 real / 80.8 synthetic sampled windows per second** (28,000 windows divided by each loop duration). Both loaders use pinned memory and persistent workers; the synthetic clips are smaller, so the throughput difference is not a controlled GPU comparison. GPU utilization percentage and whole-device peak training VRAM were not sampled. No checkpoint was retrained solely to change hardware.
+
+Both checkpoints passed the attached starter self-test (`10 passed · 0 skipped · 0 notes`, `ALL PASS`). The initial full synthetic dispatch hit a scratch-directory collision when Modal reused a worker for another task. Evaluation was restarted from the same checkpoints with per-invocation scratch directories; no retraining or policy changes were made.
+
+### Preliminary real-data evaluation
+
+[Official runner results](https://modal.com/apps/zeroshot/main/ap-dYyMGsMaOr8uz4N2uBfzu0), on A10. All rows use seeds 9000–9003. Time is 20 Hz; stop counts are included in the mean steps. Latencies are mean/p50/p95, and VRAM is the sampled sandbox peak (engine plus policy), not the judged combined CPU/GPU peak. No repetition completed, so finish precision is not applicable.
+
+| Task | Points | Completed | Finish precision | Mean steps | Step cap / protective stops | /act (ms) | VRAM (MiB) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bolt_to_tray | 0.000 | 0/4 | — | 988.75 | 3 / 1 | 244.8/241.5/261.0 | 2228 |
+| bolt_and_nut_to_fixture | 0.000 | 0/4 | — | 1200 | 4 / 0 | 248.8/244.8/265.9 | 1982 |
+| mock_bolt_on_washer | 0.000 | 0/4 | — | 1200 | 4 / 0 | 248.3/249.0/261.3 | 1982 |
+| mock_bolt_standing_tray | 0.000 | 0/4 | — | 1200 | 4 / 0 | 259.3/257.6/273.0 | 1983 |
+| mock_m24_hole_decoy | 0.000 | 0/4 | — | 1200 | 4 / 0 | 246.1/246.2/253.5 | 1982 |
+| mock_m36_then_m24 | 0.000 | 0/4 | — | 1200 | 4 / 0 | 262.0/262.9/279.6 | 1983 |
+| mock_washer_on_standing_bolt | 0.000 | 0/4 | — | 1200 | 4 / 0 | 247.5/250.8/257.6 | 1982 |
+| mock_washer_over_hole | 0.000 | 0/4 | — | 1200 | 4 / 0 | 244.8/244.6/252.2 | 1982 |
+
+Overall latency was **250.3/249.6/269.5 ms** across 4,695 calls. The only protective stop was the **front safety plane** (`plane:front`, public tray seed 9003, step 355, reported boundary value 0.95 m). There were no runner-reported action clamps and no final or peak sampled placement progress. Policy RSS was unavailable.
+
+### Exact-command synthetic evaluation
+
+[Official runner results](https://modal.com/apps/zeroshot/main/ap-xg8uYZjkpjfSlAQMNiWmoT). All rows use seeds 9000–9003. Time is 20 Hz; stop counts are included in the mean steps. Latencies are mean/p50/p95 in ms, and VRAM is the sampled sandbox peak (engine plus policy), not the judged combined CPU/GPU peak. `—` is not a success-quality result; no repetition completed.
+
+| Task | Points | Completed | Finish precision | Mean steps | Step cap / protective stops | /act (ms) | VRAM (MiB) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bolt_to_tray | 0.000 | 0/4 | — | 1061 | 3 / 1 | 249.1/251.2/259.6 | 2228 |
+| bolt_and_nut_to_fixture | 0.000 | 0/4 | — | 1184.50 | 2 / 2 | 246.5/243.3/259.5 | 1981 |
+| mock_bolt_on_washer | 0.274 | 0/4 | — | 1029.50 | 3 / 1 | 245.3/244.5/253.9 | 1980 |
+| mock_bolt_standing_tray | 0.000 | 0/4 | — | 1200 | 4 / 0 | 246.6/242.8/259.8 | 1981 |
+| mock_m24_hole_decoy | 0.000 | 0/4 | — | 827.25 | 2 / 2 | 250.6/253.5/261.4 | 1980 |
+| mock_m36_then_m24 | 0.970 | 0/4 | — | 540.50 | 0 / 4 | 313.5/312.0/325.9 | 2006 |
+| mock_washer_on_standing_bolt | 0.000 | 0/4 | — | 1124 | 2 / 2 | 313.4/312.6/328.3 | 2006 |
+| mock_washer_over_hole | 0.000 | 0/4 | — | 878.25 | 2 / 2 | 252.9/252.8/258.5 | 1981 |
+
+Overall latency was **262.1/252.7/316.9 ms** across 3,927 calls on A10/A10G. The 14 protective stops were **13 flange-speed (`speed:tcp`)** and **1 right safety plane (`plane:right`)**; the runner reported no action clamps. Three mock repetitions earned partial placement credit (`mock_m36_then_m24` seeds 9001/9003 and `mock_bolt_on_washer` seed 9001); final engine doneness was 0.459, 0.447, and 0.256 respectively. All three ended in flange-speed stops. The official runner emitted 0.0 quality for uncompleted runs; no finish precision or stable-pickup rate can be estimated. Policy RSS was unavailable.
 
 The earlier synthetic collection provided 12 successful episodes / 5,544 frames for a smoke and a separate 43-episode / 19,358-frame set. Neither is used in the real baseline. Follow-up collection and broader synthetic conversion were stopped when the team switched strategy; no hyperparameter sweep was launched. The first GPU smoke failed on the vision connector because its 224-pixel input gave a 14×14 patch grid incompatible with a shuffle factor of four. Changing only the model input to 256 resolved that failure on the explicit A100 retry: 200 updates in 68.37 s end to end, 2,217.8 MiB peak PyTorch GPU allocation, estimated $0.0399 GPU-only. It reached the attached starter's `ALL PASS` and ran 120 steps on `bolt_to_tray` seed 9000 without a protective stop: 0.0 points, 252.9/255.4/268.9 ms mean/p50/p95, 1,977 MiB sandbox VRAM peak on A10. [Synthetic smoke](https://modal.com/apps/zeroshot/main/ap-F94X8JddhjnmADiGEfLvO7).
 
@@ -32,7 +73,24 @@ The earlier synthetic collection provided 12 successful episodes / 5,544 frames 
 - **Engine and scoring:** the attachment was extracted and verified. Local Docker image `rc-engine:a4979fc`; Modal loads the attached engine, runner, and checks into the pinned v13 runtime. Scoring uses the official implementation.
 - **Action/API:** schema 3; six commanded joint deltas plus absolute gripper, at most 16 actions. The adapter tracks applied commands from the new HOME, constrains J1/J3 and joint origins, and limits estimated flange travel to 14 mm per control step. This is a commanded-motion envelope, not a guarantee against physical stops.
 - **Training/eval isolation:** real-world training uses no simulated benchmark definitions or seeds; the six mock tasks loaded and reset in the attached engine at all four held-out seeds, with no initial arm safety violations.
-- **Packaging and runtime:** offline checkpoint and local VLM/tokenizer paths; no privileged data at inference. The attached starter's `ALL PASS` self-test, full closed-loop score, and judged-hardware performance remain release gates.
+- **Packaging and runtime:** offline checkpoint and local VLM/tokenizer paths; no privileged data at inference. Both passed the attached starter's `ALL PASS` self-test and ran the full shared benchmark. Neither is a release candidate given zero completions and observed protective stops; judged-hardware performance is unverified.
+
+## Dataset limitations
+
+- The team's `real_episodes_to_competition_policy_gap.md` audit confirms a train/inference mismatch. At 20 Hz, the real-data trainer pairs observation `t` with `clip(q_meas[t+1] − q_meas[t], ±0.05)` from the same episode. At inference those denormalized predictions are requests relative to the persistent controller target, initialized at the attached pack's HOME, not relative to the measured state. Servo lag, clipping, and controller state make the original commands unrecoverable from the finite difference alone. Gripper labels retain their source semantics (0 closed, 1 open, recorded range 0–0.8), and each training dataset gets its own fresh mean/std statistics.
+- The real data lacks goal images, has limited recovery/initial-state coverage, and demonstrates bolt and nut fixture subtasks separately rather than the competition's sequence. Camera timing beyond indexed 20 Hz pairing has not been independently validated. Raw rollout MCAP might permit partial command recovery but is unvalidated; hand-guided episodes lack that stream.
+- The synthetic comparison uses attached-pack observations immediately before the expert command. Its recorder saves the safety-filtered increment sent to the simulator, with expert noise disabled. The archive does not separately record the pre-filter intent, engine-applied target displacement, or achieved motion; no claim is made that these are identical. No SimReady expansion or mixed data was needed to launch these comparisons.
+- The `RL-ground-zero` generator at `ef1dabf` passes clean and submitted deltas to its recorder, but that branch's LeRobot writer stores a measured/servo-projected absolute pose as the arm `action`, not the deltas. Treat that dataset as a separate proxy-label source unless the producing team exports and validates the command fields. Do not mix it into the exact-command comparison as-is.
+
+## Model limitations
+
+- Both runs use the same live-camera/instruction architecture; neither tests goal conditioning or explicit recovery training. The 16-step predictor executes eight steps between observations, so errors can accumulate between model calls. A safety envelope on proposed motion does not guarantee the measured arm stays inside all official limits.
+- The two runs compare available data recipes, not label semantics in isolation: simulated versus real camera appearance, tasks, sample counts, and initial-state coverage also differ. A weak real-data score alone is not a reason to reject SmolVLA.
+- If SmolVLA is selected, first validate a larger exact-command set with per-field action provenance and measure pickup and placement separately. Then improve measured safety margin and test shorter execution prefixes on the same held-out seeds before considering goal conditioning or targeted recovery data. Do not treat a passing SDK self-test as evidence of either safety or task success.
+
+### Real-data rollout inspection
+
+[Diagnostic replays](https://modal.com/apps/zeroshot/main/ap-a8OpHWZCxRZdNg49LaGxNk), seed 9000: the arm moved around the tray, but in the sampled beginning/middle/end left-camera frames the target stayed at its starting table position in both public tray and mock standing-bolt tray. Both scored zero and ran all 1,200 steps; final and peak engine-reported placement progress sampled at chunk responses were both zero. These snapshots do not establish that no transient contact or grasp occurred. The scorer does not expose a separate stable-pickup event in this report.
 
 ## Reproduce
 
@@ -41,7 +99,11 @@ Create a separate worktree on the SmolVLA branch and a detached reference worktr
 ```sh
 docker build -t rc-engine:a4979fc "$RC_BUNDLE/engine"
 modal run -d smolvla/modal_run.py::initial --output /path/to/initial.json
-SMOLVLA_TRAIN_GPU=A100 modal run -d smolvla/modal_run.py::real_baseline --output /path/to/baseline.json
+SMOLVLA_TRAIN_GPU=H100 modal run -d smolvla/modal_run.py::real_baseline --output /path/to/baseline.json
+SMOLVLA_TRAIN_GPU=H100 modal run -d smolvla/modal_run.py::experiment \
+  --data-tag a4979fc-baseline-data-r1 --tag a4979fc-synthetic-baseline-r1 \
+  --steps 3500 --max-seconds 5400 --episode-limit 0 --seeds 9000-9003 \
+  --max-steps 0 --tasks '' --prefix 8 --output /path/to/synthetic-baseline.json
 ```
 
-Model weights and training metadata are kept on `smolvla-ur12e-models-1795877809`. The run logs estimated training compute (GPU, requested CPU and RAM) separately from GPU-only cost; neither includes startup/idle, storage, data conversion, or evaluation, and neither is an invoice total. Do not publish or submit without team approval.
+Use `SMOLVLA_TRAIN_GPU=A100-80GB` if H100 is unavailable and waiting would delay the comparison. Use fresh checkpoint tags to retrain rather than overwriting a baseline. Model weights and training metadata are kept on `smolvla-ur12e-models-1795877809`. The run logs estimated training compute (GPU, requested CPU and RAM) separately from GPU-only cost; neither includes startup/idle, storage, data conversion, or evaluation, and neither is an invoice total. Do not publish or submit without team approval.
