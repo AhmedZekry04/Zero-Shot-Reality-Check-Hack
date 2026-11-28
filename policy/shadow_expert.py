@@ -18,6 +18,8 @@ from .skills import DOWN, UP, EpisodeDone, Expert, ROBOT_HOME_Q, rotation_error,
 MIN_CONFIDENCE = .50
 SURVEY_CENTERS = ((.70, -.27), (.70, -.46))
 SURVEY_HEIGHT = .35
+HELD_SEARCH_RADIUS = .10
+HELD_SLIP_DISTANCE = .035
 
 
 @dataclass(frozen=True)
@@ -312,19 +314,26 @@ class ObservedExpert(Expert):
         guess = PartPose(observation, axis, math.atan2(r[1, 0], r[0, 0]), 1., r)
         try:
             frames = frame_triplet(self.obs["images"], native_wrist=getattr(self.perception, "native_wrist", False))
+            search = {"search_radius": HELD_SEARCH_RADIUS} if held else {}
             fit = self.perception.refine_part(frames, self.obs["proprio"]["joint_pos"], guess,
-                                              expected_z=float(base[2]) if held else None)
+                                              expected_z=float(base[2]) if held else None, **search)
         except (OSError, KeyError, ValueError):
             return False
-        if fit is guess or not self.env.observe_part(fit):
+        if fit is guess:
+            return False
+        if held:
+            displacement = np.linalg.norm(np.asarray(fit.part.position) - base)
+            if displacement > HELD_SLIP_DISTANCE:
+                self.grasp = None
+                return self.env.observe_part(fit)
+            if displacement > .012 or self.grasp is None:
+                return False
+        if not self.env.observe_part(fit):
             return False
         if held:
             new_p, new_r = self.env.part_pose(sku)
-            if np.linalg.norm(new_p - p) > .035:
-                self.grasp = None
-            else:
-                palm, orient = self.palm()
-                self.grasp = (orient.T @ (new_p - palm), orient.T @ new_r)
+            palm, orient = self.palm()
+            self.grasp = (orient.T @ (new_p - palm), orient.T @ new_r)
         return True
 
     def place(self, name, goal, kind):

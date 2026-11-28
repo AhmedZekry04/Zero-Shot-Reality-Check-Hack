@@ -933,6 +933,39 @@ class EvaluationTest(unittest.TestCase):
         self.assertIs(scene.refine_part(frames, ROBOT_HOME_Q, coarse, expected_z=estimated[2] + 0.02), coarse)
         distant = replace(coarse, part=replace(coarse.part, position=tuple(estimated + [0.02, 0., 0.])))
         self.assertIs(scene.refine_part(frames, ROBOT_HOME_Q, distant, expected_z=estimated[2]), distant)
+        slipped = replace(coarse, part=replace(coarse.part, position=tuple(center + [0., 0., .045])))
+        self.assertIs(scene.refine_part(frames, ROBOT_HOME_Q, slipped, expected_z=center[2] + .045), slipped)
+        fit = scene.refine_part(frames, ROBOT_HOME_Q, slipped, expected_z=center[2] + .045, search_radius=.10)
+        np.testing.assert_allclose(fit.part.position, center, atol=1e-7)
+
+    def test_observed_held_refinement_detaches_a_supported_slip_but_not_an_empty_frame(self):
+        from dataclasses import replace
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.scene_model import WORLD_FROM_BASE, load_scene_model
+        from policy.shadow_expert import ObservedExpert, ShadowScene
+
+        perception = Mock(native_wrist=True)
+        expert = ObservedExpert(ShadowScene(load_scene_model()), perception, Mock())
+        name = expert.active = "bolt_m16x50"
+        start = np.array([.7, -.2, .3])
+        expert.env._parts[name] = Mock()
+        expert.env._parts[name].part.length = .05
+        expert.env.set_pose(name, start, np.eye(3))
+        expert.obs = {"images": {}, "proprio": {"joint_pos": [0.] * 6}}
+        expert.grasp = (np.zeros(3), np.eye(3))
+        perception.refine_part.side_effect = lambda _, __, guess, **options: guess
+        with patch("policy.shadow_expert.frame_triplet", return_value="wrist"):
+            self.assertFalse(expert._refine(held=True))
+            self.assertIsNotNone(expert.grasp)
+            moved = start - [0., 0., .045]
+            perception.refine_part.side_effect = lambda _, __, guess, **options: replace(
+                guess, part=replace(guess.part, position=tuple(moved - WORLD_FROM_BASE)))
+            self.assertTrue(expert._refine(held=True))
+        self.assertIsNone(expert.grasp)
+        np.testing.assert_allclose(expert.env.part_pose(name)[0], moved)
 
     def test_wrist_position_refinement_preserves_available_coarse_yaw(self):
         from unittest.mock import Mock, patch
