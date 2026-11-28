@@ -387,8 +387,8 @@ def main(mode: str = "smoke", tag: str = "v13-first", arch: str = "bc", train_se
     elif mode == "collect":
         result = collect(tag, train_seeds, shard_size, tasks, collect_gpu)
     elif mode == "interim":
-        if not data_tag or tag == data_tag or minimum <= 0:
-            raise ValueError("interim requires distinct --tag and --data-tag and positive --minimum")
+        if not data_tag or tag == data_tag or minimum < 2:
+            raise ValueError("interim requires distinct --tag and --data-tag and --minimum of at least 2")
         dataset = freeze_collection.remote(tag, data_tag, minimum)
         arches = ("bc", "goal-cnn")
         training = list(train_h100.starmap((tag, name, steps, batch, data_tag) for name in arches))
