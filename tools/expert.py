@@ -494,7 +494,7 @@ def main():
             if a.goal_views:
                 goals.append(ex.frames(ex.env.spec.episode_goal.frames()))
                 goal_eps.append(k)
-            if len(set(eps)) >= 25:
+            if len(set(eps)) >= 10:
                 flush()
     flush()
     print(f"{a.task}: {stats} | samples {total} | {time.time() - t0:.0f}s", flush=True)

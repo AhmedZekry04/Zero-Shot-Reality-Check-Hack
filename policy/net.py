@@ -68,6 +68,6 @@ class BCNet(nn.Module):
         """img: B x 9 x 54 x 96 in [0, 1] (wrist, left, right stacked); prop: B x PROP_DIM.
         Returns B x 16 x 7: joint deltas / MAX_STEP, then the gripper target."""
         b = img.shape[0]
-        cams = img.reshape(b * len(CAMS), 3, IMG_H, IMG_W)
+        cams = img.reshape(b * len(CAMS), 3, IMG_H, IMG_W)  # reshape: inputs may be non-contiguous
         feats = self.enc(cams).view(b, len(CAMS), -1) + self.cam_embed
         return self.head(torch.cat([feats.flatten(1), prop], 1)).view(b, CHUNK, ACT_DIM)

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import re
 import time
 from pathlib import Path
 
@@ -23,15 +24,21 @@ from policy.goal_net import GOAL_ARCHES, make_network
 from policy.net import CHUNK, HOME_Q, MAX_STEP, instruction_features
 
 
-def load(paths, uses_goal=False):
+def load(paths, drop=None, *, uses_goal=False):
+    """Concatenate expert shards, optionally excluding seeds by shard stem."""
     columns = {k: [] for k in ("imgs", "props", "acts", "eps", "instr")}
     goals = []
     offset = 0
     for path in paths:
         with np.load(path) as data:
-            seeds, local_ids = np.unique(data["eps"], return_inverse=True)
+            episodes = data["eps"]
+            stem = re.sub(r"_part\d+$", "", Path(path).stem)
+            keep = ~np.isin(episodes, (drop or {}).get(stem, ()))
+            if not np.any(keep):
+                continue
+            seeds, local_ids = np.unique(episodes[keep], return_inverse=True)
             for k in ("imgs", "props", "acts", "instr"):
-                columns[k].append(data[k])
+                columns[k].append(data[k][keep] if not np.all(keep) else data[k])
             columns["eps"].append(offset + local_ids)
             if uses_goal:
                 if "goals" not in data or "goal_eps" not in data:
@@ -39,6 +46,8 @@ def load(paths, uses_goal=False):
                 by_seed = dict(zip(data["goal_eps"], data["goals"], strict=True))
                 goals.append(np.stack([by_seed[seed] for seed in seeds]))
             offset += len(seeds)
+    if offset == 0:
+        raise ValueError("no demonstrations remain after filtering")
     result = {key: np.concatenate(value) for key, value in columns.items()}
     if uses_goal:
         result["goals"] = np.concatenate(goals)
@@ -72,6 +81,7 @@ def main():
     ap.add_argument("--arch", default="bc", choices=("bc", *GOAL_ARCHES))
     ap.add_argument("--device-data", action="store_true", help="keep decoded uint8 data on CUDA")
     ap.add_argument("--tf32", action="store_true")
+    ap.add_argument("--drop", default="", help="JSON file {file_stem: [episode ids]} of episodes to leave out")
     a = ap.parse_args()
     if a.steps < 1:
         ap.error("--steps must be positive")
@@ -81,7 +91,7 @@ def main():
     if not files:
         ap.error("no demo .npz files found")
     uses_goal = a.arch in GOAL_ARCHES
-    d = load(files, uses_goal=uses_goal)
+    d = load(files, json.loads(Path(a.drop).read_text()) if a.drop else None, uses_goal=uses_goal)
     imgs, props, acts, eps, instr = d["imgs"], d["props"], d["acts"], d["eps"], d["instr"]
     n = len(acts)
     targets = chunk_targets(acts, eps)
@@ -147,7 +157,7 @@ def main():
             with torch.no_grad():
                 vi = torch.from_numpy(va_idx[:: max(1, len(va_idx) // 2048)])
                 predictions, truth = [], []
-                for subset in vi.split(a.batch):
+                for subset in vi.split(min(a.batch, 128) if not a.device_data else a.batch):
                     vim, vpr, vtg, vgoals = batch(subset, False)
                     predictions.append(net(vim, vpr, *vgoals))
                     truth.append(vtg)

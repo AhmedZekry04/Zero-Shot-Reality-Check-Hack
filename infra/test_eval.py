@@ -99,6 +99,9 @@ class EvaluationTest(unittest.TestCase):
             self.assertEqual(data["eps"].tolist(), [0, 0, 1, 2, 2, 3])
             self.assertEqual(data["goals"][data["eps"]].ravel().tolist(), [0, 0, 1, 10, 10, 11])
             self.assertNotIn("goals", load(paths))
+            filtered = load(paths, {"demo0": [100], "demo1": [101]}, uses_goal=True)
+            self.assertEqual(filtered["eps"].tolist(), [0, 1, 1])
+            self.assertEqual(filtered["goals"][filtered["eps"]].ravel().tolist(), [1, 10, 10])
 
     def test_training_pack_is_disjoint_and_engine_loadable(self):
         from rc_engine.packs import load_packs
