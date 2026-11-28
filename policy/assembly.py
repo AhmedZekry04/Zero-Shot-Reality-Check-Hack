@@ -10,6 +10,7 @@ from rc_sdk.policy import Policy as BasePolicy
 from scipy.spatial.transform import Rotation
 
 from .camera import CameraPlanner, WaypointTimeout, _Move
+from .camera_geometry import camera_rig
 from .fixture_pose import seat_observations
 from .instruction_parser import PartObservation, parse_instruction
 from .pose_estimator import frame_triplet
@@ -19,7 +20,7 @@ from .skills import (
     OPEN_PAD_TIP, axis_turn, grasp_target, palm_down_rotation,
     ROBOT_HOME_Q, limit_joint_step, palm_kinematics, yaw,
 )
-from .topdown import NUTS as NUT_DIMS, assign_bolts, inventory as topdown_inventory, leaning as topdown_leaning, merge as topdown_merge
+from .topdown import BOLTS as BOLT_DIMS, NUTS as NUT_DIMS, assign_bolts, inventory as topdown_inventory, leaning as topdown_leaning, merge as topdown_merge, standing_base
 
 MIN_CONFIDENCE = 0.50
 # Active perception: at HOME the parked gripper hides parts from the left camera and the wrist camera sees the
@@ -35,6 +36,8 @@ TIP_OVER = __import__("os").environ.get("ZS_TIP", "1") != "0"  # push nuts stand
 NEAR_HEAD = __import__("os").environ.get("ZS_NEAR_HEAD", "1") != "0"  # hole insertions: grasp near the head (less tilt)
 LAY_DOWN = __import__("os").environ.get("ZS_LAY_DOWN", "1") != "0"  # lay leaning bolts down before hole insertions
 LAY_BACKOFF = float(__import__("os").environ.get("ZS_LAY_BACKOFF", "0.16"))  # clear of the face and its base when it topples
+STANDING_SUPPORT = __import__("os").environ.get("ZS_STANDING_SUPPORT", "1") != "0"  # washer-on-bolt: the support stands
+WASHER_BIAS = np.array([0.0007, 0.0025]) * float(__import__("os").environ.get("ZS_WASHER_BIAS", "1"))
 CLOSED_PAD_TIP = 0.1381  # palm to closed fingertips (engine, 2F-140 closed); open: OPEN_PAD_TIP 0.1146
 ACT_BUDGET = 90.0
 STOP_PLANNING = 85.0
@@ -282,6 +285,28 @@ class AssemblyPlanner(CameraPlanner):
         obs = yield _Move(lift, rotation, 1.0)
         return obs
 
+    def _standing_support(self, support):
+        """A washer goes around a bolt standing on its head (the engine only allows that start for such goals); top-down
+        sees the standing bolt obliquely as a lying blob. Re-place it: base from each survey view's radial smear,
+        averaged over the views that saw it, axis straight down (tip to head), centre at mid-height."""
+        sku = support.part.part_id
+        if sku not in BOLT_DIMS:
+            return support
+        guess = np.asarray(support.part.position, float)[:2]
+        bases = []
+        for camera, dets in self.view_cams:
+            near = [d for d in dets if d.kind == "bolt" and np.linalg.norm(d.position[:2] - guess) < 0.06]
+            if near:
+                d = min(near, key=lambda d: np.linalg.norm(d.position[:2] - guess))
+                bases.append(standing_base(replace(d, sku=sku), camera))
+        base = np.mean(bases, axis=0) if bases else guess
+        _, length, head, _ = BOLT_DIMS[sku]
+        position = (float(base[0]), float(base[1]), TABLE_Z + (length + head) / 2000)
+        if DIAG:
+            print(f"[diag] standing support {sku} views={len(bases)} base={np.round(base, 3).tolist()} "
+                  f"spread_mm={1000 * float(np.ptp(np.array(bases), axis=0).max()) if len(bases) > 1 else 0:.1f}", flush=True)
+        return replace(support, part=replace(support.part, position=position), axis=DOWN)
+
     def _lay_down(self, obs, head, away):
         """A bolt leaning on its head against the fixture face: grip the head (fingers closing parallel to the face),
         lift, back away from the face and set it down so it topples flat."""
@@ -338,6 +363,7 @@ class AssemblyPlanner(CameraPlanner):
         self.failures = []
         RING_PREFER["value"] = _ring_preference(obs.get("instruction", ""))
         self.leaning = {}
+        self.view_cams = []
         RING_PREFER["nuts"] = bool(re.search(r"\bnuts?\b", obs.get("instruction", "").lower()))
         try:
             current, seats, goal = self.perception.start(obs)
@@ -355,6 +381,7 @@ class AssemblyPlanner(CameraPlanner):
                                                                                 obs["proprio"]["joint_pos"]))
                     if TOPDOWN:
                         views.append(_topdown_detections(obs, self.perception.fixture))
+                        self.view_cams.append((camera_rig(obs["proprio"]["joint_pos"])[1], views[-1]))
                         for sku, lean in topdown_leaning(views[-1], self.perception.fixture).items():
                             self.leaning.setdefault(sku, lean)
                             views[-1] = [replace(x, sku=sku) if x is lean[2] else x for x in views[-1]]
@@ -381,6 +408,7 @@ class AssemblyPlanner(CameraPlanner):
                 return s.part_id.startswith("bolt_") and s.target_seat_id.startswith("bore_") and not s.on_part_id
             steps = [s for s in steps if not insertion(s)] + [s for s in steps if insertion(s)]
         prior, placed = {}, {}
+        first_seen = {k: np.asarray(p.part.position, float) for k, p in current.items()}
         for index, step in enumerate(steps):
             joints = obs["proprio"]["joint_pos"]
             if index:
@@ -391,7 +419,25 @@ class AssemblyPlanner(CameraPlanner):
                 measured = _topdown_poses(obs, None) if (SURVEY and TOPDOWN) else {}
                 current = _usable(_combine(learned, measured).values())
             part = current.get(step.part_id)
+            if part is None and step.part_id in first_seen:
+                # a re-survey can read a part one size off: take the same-kind detection nearest where it was
+                kind = step.part_id.split("_")[0]
+                taken = set(placed) | {s.part_id for s in steps if s.part_id != step.part_id}
+                near = [(np.linalg.norm(np.asarray(p.part.position, float)[:2] - first_seen[step.part_id][:2]), k, p)
+                        for k, p in current.items() if k.startswith(kind + "_") and k not in taken]
+                near = [n for n in near if n[0] < 0.06]
+                if near:
+                    _, _, p = min(near, key=lambda n: n[0])
+                    part = replace(p, part=replace(p.part, part_id=step.part_id))
+                    sizes = re.fullmatch(r"(?:bolt|nut|washer)_m(\d+)(?:x(\d+))?", step.part_id)
+                    if sizes:
+                        part = replace(part, part=replace(part.part, size_mm=int(sizes[1]),
+                                                          length_mm=int(sizes[2]) if sizes[2] else None))
             support = current.get(step.on_part_id)
+            if (STANDING_SUPPORT and support is not None and part is not None and part.part.kind == "washer"
+                    and support.part.kind == "bolt" and not step.target_seat_id
+                    and (support.axis is None or float(support.axis[2]) > -0.85)):
+                support = self._standing_support(support)
             if step.on_part_id in prior:
                 support = support if support is not None and np.linalg.norm(
                     np.asarray(support.part.position) - prior[step.on_part_id]) < 0.020 else None
@@ -632,6 +678,8 @@ class AssemblyPlanner(CameraPlanner):
         release_clearance = 0.045 if tray else 0.006 if (
             part.part.kind == "washer" and step.target_seat_id) else 0.002
         lower = center + offset + release_clearance * UP
+        if part.part.kind == "washer" and step.target_seat_id.startswith("bore"):
+            lower[:2] += WASHER_BIAS  # measured: washers settle ~(-0.7, -2.5) mm off the commanded centre
         obs = yield _Move(lower, rotation, 0.0, tolerance=0.005)
         if DIAG:
             p_now = palm_kinematics(obs["proprio"]["joint_pos"])[0]

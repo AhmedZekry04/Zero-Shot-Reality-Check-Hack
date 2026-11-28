@@ -118,7 +118,11 @@ def _referents(subject, context, kind, parts, tray):
     pool = [p for p in parts if p.kind == kind]
     size = _SIZE.search(subject)
     if size:
-        return [p for p in pool if p.size_mm == int(size[1]) and (not size[2] or p.length_mm == int(size[2]))]
+        exact = [p for p in pool if p.size_mm == int(size[1]) and (not size[2] or p.length_mm == int(size[2]))]
+        if exact or int(size[1]) not in KIT_SIZES.get(kind, ()):
+            return exact
+        # a kit size the task must contain but none read that size (sizing can slip a step): the closest one
+        return _best(pool, lambda p: abs(p.size_mm - int(size[1]))) if pool else []
     kit = [p for p in pool if p.size_mm in KIT_SIZES.get(kind, ())]
     pool = kit or pool
     if tray is not None and (_NEAR_TRAY.search(context) or _FAR_TRAY.search(context)):

@@ -336,3 +336,16 @@ def leaning(dets, fixture):
         head = np.array([fx + hx * c - ly * s, fy + hx * s + ly * c, TABLE_Z + hz])
         out[sku] = (head, np.array([c, s]), d)
     return out
+
+
+def standing_base(det, camera):
+    """Base xy of a bolt standing on its head, from its top-down blob in one wrist view. The blob mean is measured
+    on the plane at z_c (half the head width); a vertical bolt of total height H smears radially away from the
+    camera, its top projecting at C + (B - C) k with k = (Zc - z_c) / (Zc - H), so B = (2M - C (1 - k)) / (1 + k)."""
+    _, length, head, af = BOLTS[det.sku]
+    height = (length + head) / 1000
+    z_c = TABLE_Z + 0.5 * af / 1000
+    cz = camera[2] - TABLE_Z
+    k = (cz - (z_c - TABLE_Z)) / max(cz - height, 0.05)
+    mean, cam = np.asarray(det.position[:2], float), np.asarray(camera[:2], float)
+    return (2 * mean - cam * (1 - k)) / (1 + k)
