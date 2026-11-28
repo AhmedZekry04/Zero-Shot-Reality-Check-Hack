@@ -16,7 +16,10 @@ def summarize(rows: list[dict]) -> dict:
     tasks = {}
     for name in dict.fromkeys(row["task"] for row in rows):
         selected = [row for row in rows if row["task"] == name]
-        points = [row["score"] for row in selected]
+        points = []
+        for row in selected:
+            score, failure = row["score"], row.get("failure_code")
+            points.append(0.0 if score is None and failure and failure != "infra_error" else score)
         tasks[name] = {
             "repetitions": len(points),
             "completion_rate": sum(row["success"] for row in selected) / len(points),

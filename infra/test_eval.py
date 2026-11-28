@@ -19,6 +19,20 @@ class EvaluationTest(unittest.TestCase):
         self.assertEqual(suite_mean(scores, ("a", "b")), 27.25)
         self.assertIsNone(suite_mean(scores, ("a", "b", "c")))
 
+    def test_summary_counts_only_unscored_policy_failures_as_zero(self):
+        scores = summarize([
+            dict(task="a", score=None, success=False, failure_code="policy_crashed"),
+            dict(task="a", score=10.0, success=False, failure_code="policy_timeout"),
+            dict(task="b", score=None, success=False, failure_code="infra_error"),
+            dict(task="c", score=None, success=True, failure_code=None),
+            dict(task="d", score=None, success=False, failure_code="policy_crashed"),
+        ])
+        self.assertEqual(scores["a"]["mean_points"], 5.0)
+        self.assertEqual(scores["d"]["mean_points"], 0.0)
+        self.assertEqual(suite_mean(scores, ("a", "d")), 2.5)
+        self.assertIsNone(suite_mean(scores, ("a", "b")))
+        self.assertIsNone(suite_mean(scores, ("a", "c")))
+
     def test_pending_policy_is_stopped_before_next_repetition(self):
         from unittest.mock import Mock, patch
 
