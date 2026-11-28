@@ -81,6 +81,24 @@ In the [full real feedback rescore](https://modal.com/apps/zeroshot/main/ap-4HKC
 
 The ranking by estimated weighted proxy is synthetic with feedback, synthetic baseline, then both preliminary real versions (tied). The synthetic checkpoint with feedback is the first candidate for further validation, not a release candidate.
 
+## Pack 60b22ac and next dataset readiness
+
+**No benchmark scores need recalculation.** The extracted `60b22acaa2deda6b93b18d8af04e178f62a7c561` pack differs from `a4979fc` in `PUBLISHED_FROM`, `contestants/RULES.md`, and `docs/api.md` only. The engine (including `score.py` and `tasks/tabletop.py`), runner (including `scoring.py`), safety limits, runtime, and starter are byte-identical. The new rules let organizers rerun **submitted** policies with the same pinned code, model and settings; the current-simulator result replaces the old leaderboard score without a new submission, charge, or cooldown. They do not change the scoring formula or weights. An independent aggregation of the 128 saved repetitions reproduced all four public, mock and weighted estimates above. These remain local official-engine benchmark scores, not submission or hidden leaderboard results. The public Hub dataset's `v3.0` and `main` still resolve to `39a058fa` with **90 episodes / 22,410 frames at 20 Hz**; the pack's 93-episode description is not reflected in that revision.
+
+**Retraining is blocked on an exact-submitted-command export.**
+
+| Team artifact inspected | Finding |
+|---|---|
+| `RL-ground-zero@cc6c045`, `zeroshot-lerobot-demos:/zip-a4979fc-h100-shared-baseline/` | The sharded/salvaged run exists, but the LeRobot writer stores the clean servo-projected next **absolute** joint pose; the actual submitted delta is passed to the callback and not saved. The sampled shard's engine fingerprint matched both packs and its receipt had zero protective stops. All 426 rows in its two saved episodes exceeded ±0.05 rad on at least one action joint, ruling out submitted-delta labels. |
+| `zeroshot-eval-artifacts:/recorder-v2/a4979fc-recorder-v2-pilot-r2` | Manifest reports 157 retained stop-free episodes / 64,349 retained frames. Recorder v2 stores clean guarded deltas, **not the noisy commands actually submitted**; its idle-frame gaps also require explicit chunk-boundary handling before 16-step training. |
+| `zeroshot-eval-artifacts:/v13-transit-dart-r3-full1000/dataset.json` | The manifest lists 1,035 episodes and includes all six mock benchmark task definitions. It is not eligible for a clean comparison on this suite. |
+
+The producer handoff needed is a pinned manifest and read-only dataset URI for a stop-free export, with the 7-D action equal to the submitted target-relative arm increment plus absolute gripper target. Keep any clean intent, engine-applied target change and measured motion separate. Include original step indices and excluded task/seed coverage; verify a few retained episodes against the submitted command stream before conversion. Do not synthesize commands from absolute labels or fill idle gaps as if they were contiguous actions.
+
+Once validated and GPU capacity is approved, compare one run using the original synthetic recipe: same pretrained revision, fresh dataset statistics, frozen vision/expert-only BF16, 3,500 updates, batch 8, LR `1e-4`, seed 2026, 16-step training horizon and the existing feedback adapter with prefix 8. The previous training run took **0.099 A100-80GB GPU-hours**; treat that as a reference, not a budget guarantee for a different data layout. Use new data and checkpoint tags, retain the original artifacts, and run the same eight tasks and seeds before tuning. No generation, training or evaluation job was launched for this audit.
+
+**Pickup is not backfillable from the saved reports.** The official scorer reports placement and completion; `doneness` measures progress toward a placement target, not whether an object was grasped or lifted. The runner logs no per-step object pose or grasp event, and sparse images of two historical episodes cannot establish failure to pick up. Report historical pickup as **not measured**, not zero. For future shared evaluations, agree on a separate simulator-only pickup metric (e.g. sustained target-object lift above its starting support with gripper contact), reported separately from official points and available only to the evaluator, never to the policy.
+
 ### Attached-pack unadapted diagnostic
 
 `bolt_to_tray`, seed 9000, capped at 120 steps: **0.00 official points**, no completion, precision 0, `protective_stop` on step 1, no protocol failure. The only measured /act call took **311.4 ms** (not a stable latency estimate). NVIDIA A10G sandbox peak, including the engine, was **1,672 MiB**. [Modal run](https://modal.com/apps/zeroshot/main/ap-nzZxVa241ALL0wxpP1ybQZ). This is one diagnostic repetition, not a full public score.
