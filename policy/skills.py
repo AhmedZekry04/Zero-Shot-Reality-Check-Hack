@@ -210,23 +210,27 @@ def safe_branch_ik(joints, target, rotation, kinematics, jacobian, *, path_start
         return branch_ik(joints, target, rotation, kinematics, jacobian, iters=iters)
     path_start = np.asarray(path_start)
     required_margin = min(margin, arm_box_margin(path_start))
+
+    def step_margin(candidate):
+        delta = candidate - joints
+        return arm_box_path_margin(path_start, joints + limit_joint_step(delta, step_limit))
+
     primary = branch_ik(joints, target, rotation, kinematics, jacobian, iters=iters)
     primary_margin = arm_box_path_margin(path_start, primary)
-    if primary_margin >= required_margin - 1e-9:
+    if primary_margin >= required_margin - 1e-9 and step_margin(primary) >= required_margin - 1e-9:
         return primary
     candidates = [(primary, primary_margin)]
     for k in (1, -1, 2, -2, 3):
         candidate = branch_ik(joints, target, yaw(k * math.pi / 3) @ rotation, kinematics, jacobian, iters=iters)
         candidates.append((candidate, arm_box_path_margin(path_start, candidate)))
     safe = [(candidate, path_margin) for candidate, path_margin in candidates
-            if path_margin >= required_margin - 1e-9]
+            if path_margin >= required_margin - 1e-9 and step_margin(candidate) >= required_margin - 1e-9]
     if safe:
         return min(safe, key=lambda item: np.linalg.norm(item[0] - joints))[0]
     if arm_box_margin(path_start) < margin:
         safe_steps = []
         for candidate, _ in candidates:
-            next_target = joints + np.clip(candidate - joints, -step_limit, step_limit)
-            path_margin = arm_box_path_margin(path_start, next_target)
+            path_margin = step_margin(candidate)
             if path_margin >= required_margin - 1e-9:
                 safe_steps.append((candidate, path_margin))
         if safe_steps:
@@ -317,9 +321,13 @@ def waypoint_setpoint(origin, waypoint, speed):
     return (waypoint, True) if distance <= stride else (origin + delta * (stride / distance), False)
 
 
+def limit_joint_step(delta, limit):
+    return delta / max(1.0, float(np.max(np.abs(delta) / limit)))
+
+
 def waypoint_action(ik, joints, origin, waypoint, rotation, speed, limit):
     setpoint, arrived = waypoint_setpoint(origin, waypoint, speed)
-    action = np.clip(ik(joints, setpoint, rotation) - joints, -limit, limit)
+    action = limit_joint_step(ik(joints, setpoint, rotation) - joints, limit)
     return action, setpoint, arrived
 
 
