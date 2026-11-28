@@ -30,12 +30,18 @@ def stop(process: subprocess.Popen) -> None:
             process.wait()
 
 
-def policy_env(repo: Path, weights: Path) -> dict:
+def policy_env(repo: Path, weights: Path, *, debug_oracle: bool = False,
+               debug_dir: Path | None = None, debug_ablation: str = "oracle") -> dict:
     env = {k: v for k, v in os.environ.items() if k in {"PATH", "LD_LIBRARY_PATH", "LANG", "TZ", "MUJOCO_GL",
                                                         "OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"}
            or k.startswith(("NVIDIA_", "CUDA_"))}
     env.update(POLICY_ENV)
     env.update(RC_SUBMISSION_DIR=str(repo.resolve()), RC_WEIGHTS_DIR=str(weights.resolve()))
+    if debug_oracle:
+        env["RC_DEBUG_ORACLE"] = "1"
+        env["RC_DEBUG_ABLATION"] = debug_ablation
+        if debug_dir is not None:
+            env["RC_DEBUG_DIR"] = str(debug_dir.resolve())
     for name in (env["HOME"], env["TMPDIR"]):
         Path(name).mkdir(parents=True, exist_ok=True)
     return env
@@ -62,7 +68,8 @@ def example_policy(work: Path) -> tuple[Path, Path]:
 
 
 def evaluate(engine_url: str, repo: Path, weights: Path, tasks: list[str], seeds: list[int],
-             log_dir: Path, max_steps: int | None = None) -> dict:
+             log_dir: Path, max_steps: int | None = None, *, debug_oracle: bool = False,
+             debug_dir: Path | None = None, debug_ablation: str = "oracle") -> dict:
     if not weights.is_dir():
         raise ValueError(f"weights directory not found: {weights}")
     if len(tasks) != len(set(tasks)) or not set(tasks).issubset(PUBLIC + MOCK):
@@ -78,7 +85,8 @@ def evaluate(engine_url: str, repo: Path, weights: Path, tasks: list[str], seeds
     step_cap = max_steps if max_steps is not None else 1200
     settings = EpisodeSettings(judged=True, episode_timeout=90, max_steps=max_steps, final_hold=0)
     startup, rows, act_ms, failures = {}, [], [], {}
-    env = policy_env(repo, weights)
+    env = policy_env(repo, weights, debug_oracle=debug_oracle, debug_dir=debug_dir,
+                     debug_ablation=debug_ablation)
     for task in tasks:
         log_path = log_dir / f"{task}.policy.log"
         print(f"policy start for {task}: {log_path}", file=sys.stderr, flush=True)
@@ -109,7 +117,9 @@ def evaluate(engine_url: str, repo: Path, weights: Path, tasks: list[str], seeds
                         stop(process)
                         policy.close()
                         process = policy = None
-                for row in episode_rows(results):
+                task_rows = episode_rows(results)
+                for result, row in zip(results, task_rows, strict=True):
+                    row["episode_id"] = result.episode_id
                     if not (row["success"] or row["failure_code"] or row["end_reason"]) and row["steps"] == step_cap:
                         row["end_reason"] = "step_limit"
                     rows.append(row)

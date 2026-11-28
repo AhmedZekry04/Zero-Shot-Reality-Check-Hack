@@ -97,18 +97,27 @@ class EvaluationTest(unittest.TestCase):
 
         import numpy as np
 
-        from tools.expert import Expert
+        from policy.skills import SkillController, StepFeedback
 
-        expert = Expert.__new__(Expert)
-        expert.debug = False
-        expert.palm = Mock(return_value=(np.zeros(3), np.eye(3)))
-        expert.q_tgt, expert.setp = np.zeros(6), np.zeros(3)
-        expert.ik = Mock(return_value=np.zeros(6))
-        expert.step = Mock()
-        expert.go([0, 0], 0, np.eye(3), 1.0, max_steps=1, transit=True)
-        expert.go([0, 0], 0, np.eye(3), 1.0, max_steps=1)
-        expert.go([0, 0], 0, np.eye(3), 1.0, hold=1, transit=True)
-        self.assertEqual([call.kwargs["noisy"] for call in expert.step.call_args_list], [True, False, False])
+        class RecordingExecutor:
+            target_q = np.zeros(6)
+
+            def __init__(self):
+                self.noise = []
+
+            def send(self, dq, grip, *, noisy=False):
+                self.noise.append(noisy)
+                return StepFeedback(self.target_q.copy())
+
+        executor = RecordingExecutor()
+        skills = SkillController.__new__(SkillController)
+        skills.executor, skills.done, skills.setp, skills.debug = executor, False, np.zeros(3), False
+        skills.palm = Mock(return_value=(np.zeros(3), np.eye(3)))
+        skills.ik = Mock(return_value=np.zeros(6))
+        list(skills.go([0, 0], 0, np.eye(3), 1.0, max_steps=1, transit=True))
+        list(skills.go([0, 0], 0, np.eye(3), 1.0, max_steps=1))
+        list(skills.go([0, 0], 0, np.eye(3), 1.0, hold=1, transit=True))
+        self.assertEqual(executor.noise, [True, False, False])
 
     def test_expert_threads_bolt_through_washer(self):
         from rc_engine.packs import load_packs

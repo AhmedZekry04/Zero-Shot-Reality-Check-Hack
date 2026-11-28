@@ -22,15 +22,18 @@ if modal.is_local():
               "PYTHONPATH": "/submission:/opt/rc-eval"})
         .add_local_file(release_path, "/opt/rc-eval/release.json")
         .add_local_file(REPO / "manifest.json", "/submission/manifest.json")
+        .add_local_file(REPO / "manifest.perceive_expert.json", "/submission/manifest.perceive_expert.json")
         .add_local_dir(REPO / "infra", "/submission/infra", ignore=["**/__pycache__"])
         .add_local_dir(REPO / "policy", "/submission/policy", ignore=["**/__pycache__"])
+        .add_local_dir(REPO / "perception", "/submission/perception", ignore=["**/__pycache__"])
         .add_local_dir(REPO / "scripts", "/submission/scripts", ignore=["**/__pycache__"])
         .add_local_dir(REPO / "tools", "/submission/tools", ignore=["**/__pycache__"])
+        .add_local_dir(REPO / "weights_stage", "/weights", ignore=["**/__pycache__"])
         .add_local_dir(BUNDLE / "engine/rc_engine", "/opt/rc-eval/rc_engine", ignore=["**/__pycache__"])
         .add_local_dir(BUNDLE / "runner/rc_runner", "/opt/rc-eval/rc_runner", ignore=["**/__pycache__"])
         .add_local_dir(BUNDLE / "checks/rc_checks/rc_checks", "/opt/rc-eval/rc_checks", ignore=["**/__pycache__"])
     )
-app = modal.App("zeroshot-heldout-eval", image=image)
+app = modal.App("zeroshot-perception-expert-milestone2", image=image)
 artifacts = modal.Volume.from_name("zeroshot-eval-artifacts", create_if_missing=True)
 GPU = ["L4", "A10G"]
 
@@ -172,17 +175,23 @@ def freeze_collection(tag: str, data_tag: str, minimum: int) -> dict:
 
 
 def run_harness(repo: Path, weights: Path, task_arg: str, seed_arg: str, max_steps: int | None,
-                log_dir: Path) -> dict:
+                log_dir: Path, *, debug_oracle: bool = False,
+                debug_ablation: str = "oracle") -> dict:
+    import os
     import subprocess
     import sys
     from threading import Event, Thread
 
     from infra.eval import evaluate, stop
+    from infra.eval_diagnostics import episode_diagnostics, read_diagnostics
     from infra.suite import MOCK, PACK, PUBLIC
     from rc_runner.practice import parse_seeds
 
     tasks = task_arg.split(",") if task_arg else list(PUBLIC + MOCK)
     log_dir.mkdir(parents=True, exist_ok=True)
+    diagnostic_path = log_dir / "diagnostics.jsonl"
+    diagnostic_read_fd, diagnostic_write_fd = os.pipe()
+    diagnostic_errors = []
     gpu_samples = []
     gpu_names = set()
     done = Event()
@@ -199,24 +208,66 @@ def run_harness(repo: Path, weights: Path, task_arg: str, seed_arg: str, max_ste
                 return
             done.wait(2)
 
-    monitor = Thread(target=sample_gpu, daemon=True)
-    with (log_dir / "engine.log").open("w") as log:
-        engine = subprocess.Popen(
-            [sys.executable, "-m", "rc_engine", "--host", "127.0.0.1", "--task-packs", str(PACK),
-             "--tasks", ",".join(tasks)], cwd="/submission", stdout=log, stderr=subprocess.STDOUT,
-        )
-        monitor.start()
+    def drain_diagnostics():
         try:
-            result = evaluate("http://127.0.0.1:8090", repo, weights, tasks, parse_seeds(seed_arg), log_dir, max_steps)
-        except BaseException:
-            for path in log_dir.glob("*.log"):
-                print(f"--- {path.name} ---\n" + "\n".join(path.read_text().splitlines()[-12:]), flush=True)
-            raise
-        finally:
-            done.set()
+            with os.fdopen(diagnostic_read_fd, "r") as source, diagnostic_path.open("w") as destination:
+                for line in source:
+                    destination.write(line)
+        except Exception as exc:  # noqa: BLE001
+            diagnostic_errors.append(exc)
+
+    monitor = Thread(target=sample_gpu, daemon=True)
+    reader = Thread(target=drain_diagnostics, daemon=True)
+    engine = None
+    monitor_started = False
+    diagnostic_write_open = True
+    reader.start()
+    try:
+        with (log_dir / "engine.log").open("w") as log:
+            engine_env = {**os.environ, "RC_DIAGNOSTIC_FD": str(diagnostic_write_fd)}
+            if debug_oracle:
+                engine_env["RC_DEBUG_ORACLE"] = "1"
+            engine = subprocess.Popen(
+                [sys.executable, "-m", "infra.diagnostic_engine", "--host", "127.0.0.1",
+                 "--task-packs", str(PACK), "--tasks", ",".join(tasks)],
+                cwd="/submission", env=engine_env, pass_fds=(diagnostic_write_fd,),
+                stdout=log, stderr=subprocess.STDOUT,
+            )
+            os.close(diagnostic_write_fd)
+            diagnostic_write_open = False
+            monitor.start()
+            monitor_started = True
+            try:
+                result = evaluate(
+                    "http://127.0.0.1:8090", repo, weights, tasks, parse_seeds(seed_arg), log_dir, max_steps,
+                    debug_oracle=debug_oracle, debug_dir=log_dir / "oracle-debug",
+                    debug_ablation=debug_ablation,
+                )
+            except BaseException:
+                for path in log_dir.glob("*.log"):
+                    print(f"--- {path.name} ---\n" + "\n".join(path.read_text().splitlines()[-12:]), flush=True)
+                raise
+    finally:
+        done.set()
+        if engine is not None:
             stop(engine)
+        if monitor_started:
             monitor.join()
-    return {**result, "gpu": sorted(gpu_names), "sandbox_peak_gpu_mib": max(gpu_samples, default=None)}
+        if diagnostic_write_open:
+            os.close(diagnostic_write_fd)
+        reader.join()
+    if diagnostic_errors:
+        raise RuntimeError(f"diagnostic trace collection failed: {diagnostic_errors[0]}") from diagnostic_errors[0]
+    with diagnostic_path.open() as stream:
+        traces = read_diagnostics(stream)
+    for row in result["episodes"]:
+        row["diagnostics"] = episode_diagnostics(traces.get(row["episode_id"]), row)
+    return {
+        **result,
+        "diagnostics_path": str(diagnostic_path),
+        "gpu": sorted(gpu_names),
+        "sandbox_peak_gpu_mib": max(gpu_samples, default=None),
+    }
 
 
 @app.function(gpu=GPU, cpu=4, memory=16384, timeout=1200)
@@ -263,6 +314,102 @@ def experiment(tag: str, arch: str, steps: int, batch: int, tasks: str, seeds: s
     result = run_harness(Path("/submission"), weights, tasks, seeds, max_steps or None, log_dir)
     result.update(arch=arch, train_s=train_s, data=json.loads((weights / "config.json").read_text()),
                   policy_image=POLICY_IMAGE, artifact_dir=str(log_dir.relative_to("/eval-data")))
+    (log_dir / "result.json").write_text(json.dumps(result, indent=2))
+    artifacts.commit()
+    return result
+
+
+@app.function(gpu=GPU, cpu=4, memory=16384, timeout=3600, volumes={"/eval-data": artifacts})
+def perceive_expert_evaluation(tag: str, seed_arg: str) -> dict:
+    import shutil
+    import time
+
+    setup()
+    repo = Path("/scratch/perceive-expert-repo")
+    repo.mkdir(parents=True, exist_ok=True)
+    (repo / "manifest.json").write_text(Path("/submission/manifest.perceive_expert.json").read_text())
+    for name in ("policy", "perception"):
+        target = repo / name
+        if not target.exists():
+            target.symlink_to(Path("/submission") / name, target_is_directory=True)
+    log_dir = Path("/eval-data") / tag / "perceive-expert"
+    start = time.monotonic()
+    result = run_harness(repo, Path("/weights"), "bolt_to_tray", seed_arg, None, log_dir)
+    result.update(policy="PerceiveExpertPolicy", manifest="/submission/manifest.perceive_expert.json",
+                  wall_s=time.monotonic() - start, weights="/weights")
+    (log_dir / "result.json").write_text(json.dumps(result, indent=2))
+    artifacts.commit()
+    return result
+
+
+@app.function(cpu=4, memory=16384, timeout=3600, volumes={"/eval-data": artifacts})
+def privileged_expert_evaluation(tag: str, seed_arg: str) -> dict:
+    import io
+    import time
+
+    from infra.eval_diagnostics import episode_diagnostics, read_diagnostics, target_samples
+    from rc_engine.tasks import builtin_catalog
+    from tools.expert import EpisodeDone, Expert
+
+    setup()
+    seeds = []
+    for token in seed_arg.split(","):
+        first, last = map(int, token.split("-"))
+        seeds.extend(range(first, last + 1))
+    rows = []
+    started = time.monotonic()
+    for seed in seeds:
+        expert = Expert("bolt_to_tray", noise=0, record=False, debug=False,
+                        catalog=builtin_catalog(), max_steps=1200, headless=True)
+        env = expert.env
+        pads = {
+            env.model.geom("gripper/left_pad1").id: 1,
+            env.model.geom("gripper/right_pad1").id: 2,
+        }
+        trace_lines = []
+        start_heights = {}
+        episode_id = f"privileged-bolt-to-tray-{seed}"
+        original_step = expert.step
+
+        def observed_step(dq, grip, noisy=False):
+            nonlocal start_heights
+            if expert.steps == 0:
+                start_heights = {
+                    goal.part: float(env.data.xpos[env.part_body[goal.part], 2])
+                    for goal in env.task.goals
+                }
+                trace_lines.append(json.dumps([episode_id, 0, list(start_heights), None]))
+            try:
+                return original_step(dq, grip, noisy=noisy)
+            finally:
+                if start_heights:
+                    samples = target_samples(env, pads, start_heights)
+                    trace_lines.append(json.dumps(
+                        [episode_id, env.step_count, samples, env.protective_stop]))
+
+        expert.step = observed_step
+        episode_start = time.monotonic()
+        try:
+            expert.run(seed)
+        except EpisodeDone:
+            pass
+        episode_s = time.monotonic() - episode_start
+        row = {
+            "task": "bolt_to_tray", "seed": seed, "success": bool(expert.success),
+            "score": float(expert.score), "steps": int(expert.steps),
+            "end_reason": "step_limit" if expert.steps >= expert.max_steps and not expert.success else None,
+            "failure_code": None, "protective_stop": env.protective_stop,
+            "act": {"calls": 0, "total_s": None, "p50_ms": None, "p95_ms": None},
+            "wall_s": episode_s,
+        }
+        traces = read_diagnostics(io.StringIO("\n".join(trace_lines)))
+        row["diagnostics"] = episode_diagnostics(traces.get(episode_id), row)
+        rows.append(row)
+        env.close()
+    result = {"policy": "privileged expert", "task": "bolt_to_tray", "seeds": seeds,
+              "wall_s": time.monotonic() - started, "episodes": rows}
+    log_dir = Path("/eval-data") / tag / "privileged-expert"
+    log_dir.mkdir(parents=True, exist_ok=True)
     (log_dir / "result.json").write_text(json.dumps(result, indent=2))
     artifacts.commit()
     return result
@@ -400,9 +547,13 @@ def main(mode: str = "smoke", tag: str = "v13-first", arch: str = "bc", train_se
         result = train_h100.remote(tag, arch, steps, batch, data_tag)
     elif mode in {"experiment", "eval"} and arch in {"bc", "goal-cnn", "goal-attention"}:
         result = experiment.remote(tag, arch, steps, batch, tasks, seeds, max_steps, mode == "experiment")
+    elif mode == "perceive-expert":
+        policy_call = perceive_expert_evaluation.spawn(tag, seeds)
+        expert_call = privileged_expert_evaluation.spawn(tag, seeds)
+        result = {"policy": policy_call.get(), "expert": expert_call.get()}
     else:
-        raise ValueError("use --mode smoke, demos, collect, interim, train-h100, pi05, pi05-probe, experiment, or eval "
-                         "with --arch bc, goal-cnn, or goal-attention for experiments")
+        raise ValueError("use --mode smoke, demos, collect, interim, train-h100, pi05, pi05-probe, experiment, eval, "
+                         "or perceive-expert with --arch bc, goal-cnn, or goal-attention for experiments")
     if output:
         Path(output).write_text(json.dumps(result, indent=2))
     print(json.dumps({k: v for k, v in result.items() if k != "episodes"}, indent=2))
