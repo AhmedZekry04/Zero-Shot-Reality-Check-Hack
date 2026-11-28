@@ -812,6 +812,53 @@ class EvaluationTest(unittest.TestCase):
         self.assertEqual([call.kwargs["label"].split()[0] for call in expert.go.call_args_list[-2:]],
                          ["insert", "insert"])
 
+    def test_expert_retries_a_missed_washer_pickup(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, call
+
+        import numpy as np
+
+        from policy.skills import Expert
+
+        expert = Expert.__new__(Expert)
+        expert.env = Mock()
+        expert.env._parts = {"washer": SimpleNamespace(part=SimpleNamespace(shape="washer"))}
+        expert.palm = Mock(return_value=(np.zeros(3), np.eye(3)))
+        expert._grasp_part = Mock(return_value=True)
+        expert.go = Mock()
+        for height, picked in ((0.10, True), (0.01, False)):
+            with self.subTest(picked=picked):
+                expert.env.part_pose.side_effect = [(np.array([0, 0, z]), np.eye(3))
+                                                   for z in (0.0, 0.0, 0.0, height)]
+                expert._grasp_part.reset_mock()
+                expert.go.reset_mock()
+                self.assertIs(expert.pick("washer"), picked)
+                self.assertEqual(expert._grasp_part.call_args_list, [call("washer", 0.0), call("washer", 0.0)])
+                expert.go.assert_called_once()
+                self.assertEqual(expert.go.call_args.kwargs["label"], "reopen")
+
+    def test_expert_washer_retry_keeps_descend_and_close_above_table(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.skills import EXPERT_TABLE_Z, Expert
+
+        expert = Expert.__new__(Expert)
+        expert.env = Mock()
+        expert.env._parts = {"washer": SimpleNamespace(part=SimpleNamespace(shape="washer"))}
+        expert.env.part_pose.return_value = np.zeros(3), np.eye(3)
+        expert.palm = Mock(return_value=(np.zeros(3), np.eye(3)))
+        expert.pad_tip = 0.15
+        expert.go = Mock()
+
+        self.assertFalse(expert.pick("washer"))
+        grasp_heights = [call.args[1] for call in expert.go.call_args_list
+                         if call.kwargs["label"] in ("descend", "close")]
+        self.assertEqual(len(grasp_heights), 4)
+        np.testing.assert_allclose(grasp_heights, EXPERT_TABLE_Z + expert.pad_tip + 0.001)
+
     def test_expert_threads_bolt_through_washer(self):
         from rc_engine.packs import load_packs
         from rc_engine.tasks import builtin_catalog

@@ -685,7 +685,17 @@ class Expert:
                 self.go(p[:2], p[2], r, 1.0, hold=8, label="reopen")
             return False
         if part.shape != "bolt":
-            return self._grasp_part(name)
+            adjustment = 0.0 if part.shape == "washer" else 0.009
+            for attempt, offset in enumerate((0.0, adjustment)):
+                height = self.env.part_pose(name)[0][2]
+                if not self._grasp_part(name, offset):
+                    return False
+                if self.env.part_pose(name)[0][2] > height + 0.06:
+                    return True
+                if attempt == 0:
+                    p, r = self.palm()
+                    self.go(p[:2], p[2], r, 1.0, hold=8, label="reopen")
+            return False
         for adjustment in (0.0, 0.009, -0.004):
             z = self.env.part_pose(name)[0][2]
             if not self._grasp_part(name, adjustment, near_head=near_head):
