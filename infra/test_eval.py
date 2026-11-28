@@ -793,6 +793,8 @@ class EvaluationTest(unittest.TestCase):
         expert.env = Mock()
         expert.env.seated_pose.return_value = np.zeros(3), np.eye(3)
         expert.env.part_pose.return_value = np.zeros(3), np.eye(3)
+        expert.env.bolt_points.return_value = {"tip": np.zeros(3), "under_head": np.zeros(3),
+                                               "axis": np.array([0.0, 0.0, 1.0])}
         expert.env._tray_slots.return_value = {}
         expert.env.task.part.return_value.part.length = 0.05
         expert.palm = Mock(return_value=(np.zeros(3), np.eye(3)))
@@ -812,6 +814,14 @@ class EvaluationTest(unittest.TestCase):
         expert.place_vertical_bolt("bolt", goal)
         self.assertEqual([call.kwargs["label"].split()[0] for call in expert.go.call_args_list[-2:]],
                          ["insert", "insert"])
+        expert.go.reset_mock()
+        displaced = np.array([0.01, 0.0, 0.0])
+        expert.env.bolt_points.return_value.update(tip=displaced, under_head=displaced)
+        expert.env.part_pose.return_value = displaced, np.eye(3)
+        expert.place_vertical_bolt("bolt", goal)
+        correction = expert.go.call_args_list[-3]
+        self.assertEqual(correction.kwargs["label"], "align bore")
+        np.testing.assert_allclose(correction.args[0], [-0.01, 0.0])
         expert.go.reset_mock()
         expert.release.reset_mock()
         expert.approach_washer_bore.return_value = False

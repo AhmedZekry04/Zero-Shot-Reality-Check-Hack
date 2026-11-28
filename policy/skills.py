@@ -1193,6 +1193,18 @@ class Expert:
         self.move_part(name, above, speed=0.15 if standing else 0.22, transit=not (standing or goal.on))
         self.move_part(name, above, speed=0.11, hold=8)
         if not standing:
+            if goal.on:
+                points = env.bolt_points(name)
+                offset = max(np.linalg.norm(points[key][:2] - above[:2]) for key in ("tip", "under_head"))
+                if 0.009 < offset < 0.06:
+                    palm, orient = self.palm()
+                    axis = np.cross(points["axis"], UP)
+                    sine = np.linalg.norm(axis)
+                    angle = math.atan2(sine, points["axis"] @ UP)
+                    desired = rotate(axis / sine, angle) @ orient if sine > 1e-5 else orient
+                    target_palm = above - desired @ (orient.T @ (env.part_pose(name)[0] - palm))
+                    self.go(target_palm[:2], target_palm[2], desired, 0.0, vmax=0.10, tol=0.0015,
+                            rot_tol=0.035, max_steps=28, label="align bore")
             self.move_part(name, target + (env.task.part(name).part.length - 0.014) * UP, speed=0.045,
                            label="insert bolt")
         self.move_part(name, target + 0.001 * UP, speed=0.04, hold=65, label="lower bolt" if standing else "insert bolt")
