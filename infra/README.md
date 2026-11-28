@@ -1,0 +1,77 @@
+# Held-out evaluation
+
+The team-only suite uses seeds **9000–9003**, with four repetitions on each of the two public
+tasks and on each of six synthetic tasks. Keep those seeds and the mock definitions out of
+training. The private judging profile, starts and tasks are not used. The mock JSON uses
+`visibility: public` because v13 allows only four unique hidden wire IDs per engine; the policy
+sees the mock IDs, not anonymous judging IDs. Don't route on either. The public variation profile
+is used, including the normal fixture, camera and spawn variations. Mock and public scores are
+reported separately, not combined into a predicted leaderboard score.
+
+`eval.py` uses the official runner's startup/warmup and episode loop over the engine HTTP API.
+Defaults: three 640×360 current views and three goal views, 1,200 control steps, 90 s cumulative
+`/act` including transport, no retries, one policy process start and three unscored warmup calls
+per task. The engine calculates all points. A short `--max-steps` run is a plumbing check, not a
+benchmark. The pinned image's loader is used, but this harness doesn't reproduce the official
+separate policy container's network isolation, scratch reset, memory enforcement or whole-run
+deadline. `policy_peak_rss_bytes` is policy-process CPU RSS; `sandbox_peak_gpu_mib` samples
+the whole GPU during evaluation (including the renderer). Neither is the official memory limit.
+
+## Modal
+
+From this repository, using the team profile and `RC_BUNDLE` (defaults to a sibling
+`reality-check-contestants` checkout):
+
+```sh
+modal run infra/modal_eval.py --mode smoke --seeds 9000 --output /path/to/smoke.json
+modal run infra/modal_eval.py --mode demos --tag v13-first --train-seeds 100-131
+modal run infra/modal_eval.py --mode experiment --tag v13-first --arch bc --output /path/to/bc.json
+modal run infra/modal_eval.py --mode experiment --tag v13-first --arch goal-cnn --output /path/to/goal-cnn.json
+modal run infra/modal_eval.py --mode experiment --tag v13-first --arch goal-attention --output /path/to/goal-attention.json
+modal run infra/modal_eval.py --mode pi05 --output /path/to/pi05-probe.json
+```
+
+All functions prefer L4s with A10G fallback, and end when the command exits. The image uses the amd64 platform digest
+from the bundle's `runtime/release.json`. The `demos` function records the two public tasks, retaining
+successes and useful partial trajectories (`--keep all`, DART noise 0.03); all three candidates
+train on the same data, for 1,000 optimizer steps, batch 64, with four of 16 predicted actions
+executed. The private Modal Volume `zeroshot-eval-artifacts` stores demos, weights, logs and JSON
+under the tag. Use a fresh tag for a fresh demo set; experiment candidates under a tag
+use separate directories. Use `--mode eval` to re-evaluate a checkpoint in that volume without
+retraining. Neither HF credentials nor a model upload is needed. Do not put
+checkpoints or datasets in the Git tree.
+
+The π0.5 probe first downloads the pinned public checkpoint (14.47 GB) and OpenPI tokenizer
+into the private volume using a CPU worker. Use `--mode pi05-probe` to reuse them. The GPU
+worker is network-blocked and runs the timing-only policy through the official HTTP loop.
+It runs native inference but sends 16 no-op actions, so its score is not a model result.
+
+## CPU Docker
+
+```sh
+BUNDLE=/abs/path/to/reality-check-contestants
+REPO="$PWD"
+IMAGE="$(python3 -c 'import json,sys; i=json.load(open(sys.argv[1]))["image"]; print(i["repository"]+"@"+i["platform_digests"]["linux/amd64"])' "$BUNDLE/runtime/release.json")"
+docker build -t rc-engine:dev "$BUNDLE/engine"
+docker run --rm --name zeroshot-engine -p 127.0.0.1:8090:8090 -e LP_NUM_THREADS=4 \
+  -v "$REPO/infra/mock_tasks:/packs:ro" rc-engine:dev --task-packs /packs
+```
+
+In a second shell with the same variables, run the unit tests and live HTTP smoke:
+
+```sh
+docker run --rm --network host --tmpfs /scratch:rw,mode=1777 \
+  -e RC_TEST_ENGINE=http://127.0.0.1:8090 -e OMP_NUM_THREADS=2 \
+  -e PYTHONPATH=/bundle/runner:/bundle/checks/rc_checks:/source \
+  -v "$BUNDLE:/bundle:ro" -v "$REPO:/source:ro" -w /source --entrypoint python "$IMAGE" \
+  -m unittest -v infra.test_eval
+```
+
+For a trained-model run, mount the checkpoint directory read-only at `/weights`, omit the
+`RC_TEST_ENGINE` env, and replace the final line with `-m infra.eval --weights /weights`.
+For the privileged physics-only reference (no image inference, no HTTP, no `/act` timing):
+
+```sh
+docker run --rm -v "$REPO:/submission:ro" -w /submission -e PYTHONPATH=/app:/submission \
+  -e OPENBLAS_NUM_THREADS=1 --entrypoint python rc-engine:dev -m infra.expert_eval
+```

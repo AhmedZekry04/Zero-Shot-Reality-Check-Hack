@@ -48,14 +48,19 @@ def wrap(a: float, period: float) -> float:
 
 
 class Expert:
-    def __init__(self, task: str, noise: float, record: bool, debug: bool):
-        self.env = builtin_catalog().make(task)
+    def __init__(self, task: str, noise: float, record: bool, debug: bool, *,
+                 catalog=None, max_steps: int = MAX_STEPS, headless: bool = False):
+        self.env = (builtin_catalog() if catalog is None else catalog).make(task)
         self.env.configure_episode("three_view", 1200, None)
+        self.env.render = not headless
+        self.max_steps = max_steps
+        self.noise, self.record, self.debug = noise, record, debug
+        self.rng = np.random.default_rng(0)
+
+    def bind_model(self):
         self.m, self.tip = self.env.model, self.env.tip
         self.ikd = mujoco.MjData(self.m)
         self.jacp, self.jacr = np.zeros((3, self.m.nv)), np.zeros((3, self.m.nv))
-        self.noise, self.record, self.debug = noise, record, debug
-        self.rng = np.random.default_rng(0)
 
     # ------------------------------------------------------------------ kinematics
     def fk(self, q):
@@ -118,11 +123,11 @@ class Expert:
         return (self.palm()[1] if r is None else r) @ self.c_loc
 
     # ------------------------------------------------------------------ execution + recording
-    def frames(self, raw):
+    def frames(self, images):
         out = []
         for cam in CAMS:
             buf = io.BytesIO()
-            Image.fromarray(raw.images[cam]).save(buf, format="JPEG", quality=90)
+            Image.fromarray(images[cam]).save(buf, format="JPEG", quality=90)
             img = Image.open(io.BytesIO(buf.getvalue())).convert("RGB").resize((IMG_W, IMG_H), Image.BILINEAR)
             out.append(np.asarray(img))
         return np.concatenate(out, axis=2)
@@ -130,7 +135,7 @@ class Expert:
     def step(self, dq, grip, noisy):
         raw = self.raw
         if self.record:
-            self.buf_img.append(self.frames(raw))
+            self.buf_img.append(self.frames(raw.images))
             self.buf_prop.append(np.concatenate([raw.joint_pos, [raw.gripper]]).astype(np.float32))
             self.buf_act.append(np.concatenate([dq, [grip]]).astype(np.float32))
         exe = dq
@@ -142,7 +147,7 @@ class Expert:
         if res.success:
             self.success = True
             raise EpisodeDone
-        if self.steps >= MAX_STEPS:
+        if self.steps >= self.max_steps:
             raise EpisodeDone
 
     def go(self, xy, z, r_des, grip, hold=0, vmax=0.30, tol=0.010, max_steps=180, label=""):
@@ -332,6 +337,7 @@ class Expert:
     def run(self, seed):
         env = self.env
         self.raw = env.reset(seed, {"profile": "public"})
+        self.bind_model()
         self.q_tgt = env.target.copy()
         self.setp = self.fk(self.q_tgt)[0]
         self.steps, self.success, self.score = 0, False, 0.0
@@ -345,17 +351,20 @@ class Expert:
         try:
             for goal in goals:
                 kind = env.seats[goal.seat].kind if goal.seat in env.seats else ""
-                if goal.seat == "tray" and self.pick(goal.part):
+                if goal.seat == "tray" and not goal.pose and self.pick(goal.part):
                     self.place_tray(goal.part, goal)
                 elif kind == "hex_pocket" and self.pick(goal.part):
                     self.place_hex(goal.part, goal)
-                elif kind == "hole_vertical" and self.lying(goal.part) and self.pick(goal.part):
+                elif (kind == "hole_vertical" and not goal.on and env.task.part(goal.part).part.shape == "bolt"
+                      and self.lying(goal.part) and self.pick(goal.part)):
                     self.insert_hole(goal.part, goal)
                 else:
                     unhandled = True  # unsupported start pose or goal: skip it, keep partial credit
                     continue
             p, r = self.palm()
-            self.go(p[:2], p[2], r, 1.0, hold=30 if unhandled else MAX_STEPS)   # wait for the success hold
+            hold = 30 if unhandled and self.max_steps == MAX_STEPS else self.max_steps
+            self.go(p[:2], p[2], r, 1.0, hold=hold,
+                    max_steps=180 if self.max_steps == MAX_STEPS else hold)
         except EpisodeDone:
             pass
         return "success" if self.success else "fail"
@@ -374,9 +383,10 @@ def main():
     ap.add_argument("--noise", type=float, default=0.0, help="executed-action noise, fraction of the joint step limit")
     ap.add_argument("--keep", default="success", choices=["success", "all"], help="which episodes to save")
     ap.add_argument("--debug", action="store_true")
+    ap.add_argument("--goal-views", action="store_true", help="record one goal-image triplet per retained episode")
     a = ap.parse_args()
     ex = Expert(a.task, a.noise, record=bool(a.out), debug=a.debug)
-    imgs, props, acts, eps, instr = [], [], [], [], []
+    imgs, props, acts, eps, instr, goals, goal_eps = [], [], [], [], [], [], []
     stats: dict[str, int] = {}
     t0 = time.time()
     part, total = 0, 0
@@ -387,11 +397,12 @@ def main():
         if not (a.out and acts):
             return
         stem = a.out[:-4] if a.out.endswith(".npz") else a.out
+        goal_data = dict(goals=np.stack(goals), goal_eps=np.array(goal_eps)) if a.goal_views else {}
         np.savez(f"{stem}_part{part:02d}.npz", imgs=np.stack(imgs), props=np.stack(props), acts=np.stack(acts),
-                 eps=np.array(eps), instr=np.array(instr))
+                 eps=np.array(eps), instr=np.array(instr), **goal_data)
         total += len(acts)
         part += 1
-        for buf in (imgs, props, acts, eps, instr):
+        for buf in (imgs, props, acts, eps, instr, goals, goal_eps):
             buf.clear()
 
     for seed in parse_range(a.seeds):
@@ -408,6 +419,9 @@ def main():
             acts += ex.buf_act
             eps += [k] * len(ex.buf_act)
             instr += [ex.instruction] * len(ex.buf_act)
+            if a.goal_views:
+                goals.append(ex.frames(ex.env.spec.episode_goal.frames()))
+                goal_eps.append(k)
             if len(set(eps)) >= 25:
                 flush()
     flush()

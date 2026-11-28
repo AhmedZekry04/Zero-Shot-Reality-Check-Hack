@@ -1,0 +1,228 @@
+# Reality Check: generalizing beyond the two public tasks
+
+**Decision criterion:** rank by finished mock repetitions first, then engine points at the same
+seeds and caps. A public score is a regression check, not a proxy for hidden composition. The
+engine's scoring cliff (finished starts at 75 for a perfect max-length finish vs. less than 15
+unfinished) makes recovery more valuable than faster open-loop motion. Four unpublished tasks
+carry 75% of the actual judge score. Treat the six mock tasks as a diagnostic, not evidence of
+the contents of hidden evaluation.
+
+## What applies here
+
+- **Fresh demonstrations matter.** [MimicGen](https://arxiv.org/abs/2310.17596) decomposes seed
+  demonstrations into object-centric segments, transforms them to new object poses and only
+  retains physically successful rollouts. [RoboCasa](https://robocasa.ai/) broadens scenes and
+  task combinations. Here the useful analogue is reusable grasp, place, insert and recover
+  phases across the *published kit*, logged under v13 with synchronized current and goal views.
+  Pre-v13 trajectories are not interchangeable with this cell (KSI-023). The [90 real LeRobot
+  episodes](https://huggingface.co/datasets/w3joe/reality-check-dataset) can inform appearance and
+  grasp geometry. The dataset card confirms 20 Hz and the same gripper polarity, but the six
+  arm action columns are **next measured absolute positions**, not commanded deltas. Subtract
+  the current measured joints after checking wraparound (20 recordings preserve a J6 +2π
+  source correction) to obtain an achieved-motion proxy. Check timestamps, joint limits and
+  per-joint clipping rates; don't silently mix these proxies with commanded sim deltas.
+- **Goal images are spatial evidence, not a complete program.** [VIMA](https://arxiv.org/abs/2210.03094)
+  demonstrates compositional multimodal prompts in tabletop simulation; [Transporter Networks](https://arxiv.org/abs/2010.14406)
+  use spatial correspondence for data-efficient rearrangement, including image-goal tasks.
+  Ground kind and size jointly with goal pixels, use the instruction to resolve order and decoys,
+  and avoid literal wrist-view subtraction: the goal wrist image is captured from a different
+  pose. Start with shared camera encoders or side-view feature matches rather than scalar
+  language or image embeddings alone.
+- **Insertion needs a different control regime.** [IndustReal](https://arxiv.org/abs/2305.17110)
+  shows the relevance of contact-aware simulation and local correction to tight assembly.
+  [RVT-2](https://github.com/NVlabs/RVT) illustrates how multi-view spatial features can predict precise
+  robot actions; its RGB-D/3D recipe isn't a drop-in for RGB JPEGs. An M30 through an M33 washer
+  has only millimetres of radial clearance. Fit object and seat geometry from both side views,
+  check wrist alignment near contact, use small constrained increments, and retreat and
+  reobserve on stall instead of retrying the same trajectory. No force or simulator part state
+  enters the submission policy.
+- **Chunking helps the timing budget; it doesn't fix distribution shift.**
+  [ACT](https://arxiv.org/abs/2304.13705) learns action sequences with a transformer and latent
+  actions; [Diffusion Policy](https://arxiv.org/abs/2303.04137) uses a receding action horizon for
+  multimodal control. A deterministic decoder is the cheapest ablation; shorten the executed
+  prefix before contact. [DAgger](https://proceedings.mlr.press/v15/ross11a.html) labels states
+  encountered by the learner; [DART](https://arxiv.org/abs/1703.09327) perturbs the expert to collect
+  recovery states without initial learner rollouts. DART does not add a missing skill. A BC
+  validation loss can improve while closed-loop completion remains zero.
+- **Pretrained VLAs help semantics, not this action space by default.**
+  [SmolVLA](https://arxiv.org/abs/2506.01844) is the lowest-cost named LeRobot VLA to adapt;
+  [π0](https://arxiv.org/abs/2410.24164) and [π0.5](https://arxiv.org/abs/2504.16054)
+  bring more cross-embodiment data and flow decoding, but still need an action head and reliable
+  UR12e examples. [FLUX 3 Action](https://github.com/black-forest-labs/flux-action) is a 7B
+  video-conditioned world-action model; v13 KSI-030 reports a finite synthetic action from an
+  SO-101 checkpoint on the judged RTX PRO 6000 using NATTEN `flex-fna`, **not** evidence of fit
+  on L4 or UR12e on this task. [Visual Foresight](https://arxiv.org/abs/1812.00568) provides a
+  goal-image planning precedent, but video rollout or diffusion search multiplies inference
+  cost at the very steps where visual feedback matters. [Code as Policies](https://arxiv.org/abs/2209.07753)
+  is good evidence for composing primitives from language when grounding is reliable; run
+  an offline planner at most once per episode and keep geometry/control in the fast loop.
+
+## Ranked candidates for this deadline
+
+The order is a pre-run engineering estimate, not measured ranking. Candidate 1 and 2 are a
+controlled data-matched comparison: both use all six images, proprioception and the same
+instruction features; the current prototype features are just the task nouns, so neither
+prototype should be expected to solve language order without richer labels and demos.
+
+| Rank | Architecture and I/O | Data and build | Compute and primary risk |
+|---|---|---|---|
+| 1 | **Goal-attention ACT-lite**: shared spatial CNN grid tokens from current and goal triplets, source/camera and pixel embeddings, proprio + instruction features in action queries. Predict 16 joint-delta/gripper actions, execute 4. | Prototype `goal-attention`; deterministic 2-layer query decoder, not full ACT/VAE. Train from v13 noisy expert, then add segmented synthetic demos for each goal primitive. ~3–6 h with shared pipeline. | Single L4, tiny weights, one forward per chunk, offline startup. Must measure p95; 300 calls at 4 actions/call allow 300 ms/call average including HTTP. 96×54 inputs and only public demos can miss pose/contact or ignore goals. |
+| 2 | **Goal-pair BC**: shared spatial-softmax camera embeddings of both triplets, concatenate current/target and their residual with language and proprio, MLP chunk head. | Prototype `goal-cnn`; same demos, steps, and execution prefix as rank 1 and non-goal BC. ~1–3 h. Strong rapid ablation of whether goal pixels carry signal. | Single L4 or CPU for inference, small snapshot. Global feature compression and 2D residuals can fail across viewpoint shifts or similar-looking kit parts. |
+| 3 | **Modular multi-view pose + skill planner**: high-res RGB keypoints/correspondences → fixture/part 6D pose, part-to-seat graph from language plus goal image, bounded IK and phase verification → short action chunks. | Synthetic v13 pose labels, known public CAD geometry, expert phases, optionally real frames for appearance adaptation. Use multi-view PnP/triangulation and symmetric pose targets, then a wrist visual servo. ~8–14 h if bolt regrasp and insertion primitives need revision. | Detector on L4, local IK on CPU, no per-step VLM or engine-state access. Best structural composition path; pose bias, occlusion and grasp slip can make millimetre insertion fail. |
+| 4 | **π0.5 adaptation**: language, discretized proprioception and three camera views into a PaliGemma backbone plus flow-matching action expert; stock checkpoint has no separate goal-image input. Feed grounded goal/order text first; adding goal views changes training and the latency test. | [LeRobot pi05 base](https://huggingface.co/lerobot/pi05_base) and [OpenPI](https://github.com/Physical-Intelligence/openpi). Fit UR12e state/action stats and camera mapping, then try an expert-only or LoRA run on fresh sim trajectories. Use vetted real trajectories as a separate adaptation stage, not an unfiltered label mix. SmolVLA is a cheaper fallback. | Published OpenPI planning figures are >22.5 GB for LoRA, >70 GB for full tuning, not measured on this LeRobot port. The 14.47 GB checkpoint and tokenizer must ship offline. Full adaptation and held-out validation in one overnight run are unverified. |
+| 5 | **FLUX 3 Action / goal-image world-action**: condition on short current video, text and goal, predict actions; no online video sampling in the initial eval. | Requires new episode/history adapter, UR12e action fine-tune and matched train/serve preprocessing. Assess only after the lightweight policies. | Highest download/load and GPU-memory risk. v13 import success isn't a latency or score result. Defer until L4/A10G and 90 s budget measurements justify training spend. |
+
+## Evaluation and decision gates
+
+- Compare 4 fresh seeds × 8 tasks on the pinned image. The mock intentionally exercises alternate
+  sizes/seats, swapped decoy locations, an enforced nut order, washer over a hole, washer on a
+  standing bolt, bolt through a washer and a bolt standing in the tray. The official runner scores
+  completions including hold, precision, and speed; do not compute a replacement partial score.
+- At 4 executed actions per call, target well below 300 ms average; inspect p95, per-episode
+  cumulative time and abnormal endings. CPU RSS is not the contest's combined memory. The
+  published draft says 8 CPU, Python only, 30 min startup, 90 min whole run, writable `/scratch`
+  only, and RTX PRO 6000 Blackwell (96 GB); check the dashboard for the final combined limit.
+- Do not use mock seeds or task definitions for training; if tuning repeatedly on this suite,
+  add another mock verification suite. Use a disjoint training-only synthetic pack with
+  rephrased instructions, different compositions and a randomized mix of clutter/poses/fixtures.
+
+### Privileged CPU reference (not an eligible policy)
+
+Public profile on 9000–9003, 1,200 steps, headless, ground-truth part, fixture and contact state.
+There is no policy wall time or latency measurement for this row.
+
+| Task | Completed | Mean points |
+|---|---:|---:|
+| `bolt_to_tray` | 4/4 | 104.13 |
+| `bolt_and_nut_to_fixture` | 1/4 | 26.58 |
+| `mock_m24_hole_decoy` | 0/4 | 3.63 |
+| `mock_m36_then_m24` | 3/4 | 66.26 |
+| `mock_washer_over_hole` | 0/4 | 0.00 |
+| `mock_washer_on_standing_bolt` | 0/4 | 0.00 |
+| `mock_bolt_on_washer` | 0/4 | 0.00 |
+| `mock_bolt_standing_tray` | 0/4 | 0.00 |
+
+Public mean **65.35**, mock mean **11.65**. The four zero rows contain unsupported primitives
+and are training coverage gaps, not evidence that the goals are unsolvable.
+
+### Matched-data Modal pilot
+
+All three policies trained on the same 13 retained public-task demonstrations (4,494
+frames from seeds 100–107, 9 full and 4 partial), with 1,000 optimizer updates at batch 64.
+Each then ran the full 32-repetition suite on NVIDIA A10: eight tasks, seeds 9000–9003,
+1,200 steps and a 90 s /act budget. **No policy completed a repetition.** This tests a
+small public-only training set; it does not measure the architectures' potential with
+training coverage of the mock skills.
+
+| Candidate | Training data | Train wall time | Public mean | Mock mean | /act p50 / p95 | Median / max ready | Peak sandbox VRAM |
+|---|---|---:|---:|---:|---:|---:|---:|
+| [BC](https://modal.com/apps/zeroshot/main/ap-V4janHTX75wXQIUI3tbWPb) | 13 demos / 4,494 frames | 24.68 s | 0.016 | 0.012 | 13.1 / 14.4 ms | 2.82 / 4.45 s | 2,702 MiB |
+| [Goal-CNN](https://modal.com/apps/zeroshot/main/ap-psZXlnFyNO9LwcCBpHuLvg) | same | 41.08 s | 0.043 | 0.086 | 22.4 / 24.0 ms | 2.82 / 5.00 s | 2,701 MiB |
+| [Goal-attention](https://modal.com/apps/zeroshot/main/ap-V4janHTX75wXQIUI3tbWPb) | same | 39.22 s | 0.454 | 0.003 | 23.1 / 24.9 ms | 2.83 / 4.97 s | 2,705 MiB |
+
+Training time is the training process wall time including data loading, validation and
+export; it excludes recording and the weighted self-test. Ready is process launch to
+/readyz. GPU samples include the renderer; policy peak CPU RSS was unavailable on Modal.
+Maximum cumulative /act time in a repetition was 4.17 / 7.01 / 7.26 s in table order.
+The weighted self-tests passed, and there were no episode protocol failures. However,
+32 / 30 / 23 repetitions would have exceeded at least one real-arm safety limit with
+stopping enabled: judged-sim telemetry is not evidence of real-arm safety.
+
+| Task | BC (completed / mean points) | Goal-CNN (completed / mean points) | Goal-attention (completed / mean points) |
+|---|---:|---:|---:|
+| `bolt_to_tray` | 0/4 · 0.000 | 0/4 · 0.085 | 0/4 · 0.765 |
+| `bolt_and_nut_to_fixture` | 0/4 · 0.031 | 0/4 · 0.000 | 0/4 · 0.144 |
+| `mock_m24_hole_decoy` | 0/4 · 0.000 | 0/4 · 0.000 | 0/4 · 0.000 |
+| `mock_m36_then_m24` | 0/4 · 0.000 | 0/4 · 0.101 | 0/4 · 0.000 |
+| `mock_washer_over_hole` | 0/4 · 0.000 | 0/4 · 0.000 | 0/4 · 0.000 |
+| `mock_washer_on_standing_bolt` | 0/4 · 0.000 | 0/4 · 0.000 | 0/4 · 0.000 |
+| `mock_bolt_on_washer` | 0/4 · 0.069 | 0/4 · 0.381 | 0/4 · 0.016 |
+| `mock_bolt_standing_tray` | 0/4 · 0.000 | 0/4 · 0.030 | 0/4 · 0.000 |
+
+Raw artifacts are in the private `zeroshot-eval-artifacts` volume under
+`v13-pilot/<architecture>/result.json`. These mock results do not measure official hidden tasks.
+
+### π0.5 feasibility
+
+[π0.5](https://arxiv.org/abs/2504.16054) targets cross-embodiment generalization in new
+households; that's evidence for semantics and task transfer, not for zero-shot UR12e joint
+deltas or fastener insertion. The public base predicts 32-wide actions at horizon 50, with
+10 denoising steps. Retain the expert's 7-value UR12e targets, map the cameras explicitly,
+and fit the LeRobot quantile processors using only the training split. Pad or mask chunk
+targets at episode ends; adapt the output feature to seven actions and verify denormalization
+before evaluating motion. The sim recorder currently stores 96×54 observations; regenerate
+training frames at the VLA's 224×224 input resolution if insertion precision is a goal.
+Start with frozen visual features and action-expert tuning or LoRA; only schedule full
+training if a small fit and closed-loop pilot justify it. Neither fixed-view pretraining
+nor the real dataset adds demonstrations of the missing washer or standing skills.
+
+The inference probe uses the public checkpoint and the [OpenPI SentencePiece tokenizer
+asset](https://storage.googleapis.com/big_vision/paligemma_tokenizer.model), then loads them
+from local paths in a Modal worker with outbound networking blocked. It decodes all three
+judge JPEGs and runs native generation; neutral state tokens and no-op actions make this a
+timing probe, **not** a zero-shot score. A 16-step execution prefix allows 75 calls in
+1,200 steps (1.2 s/call average); a four-step prefix allows 300 calls (0.3 s/call).
+
+The [Modal v13 probe](https://modal.com/apps/zeroshot/main/ap-yI7bWh8iTbLoj8V2IEQS4Z)
+loaded the pinned checkpoint strictly on an NVIDIA A10 with BF16 model precision and the
+default 10 denoising steps. Policy ready took **149.68 s** (model/tokenizer phase
+**115.68 s**); model tensors occupied **8,923 MiB** after load and sampled sandbox GPU
+peak was **10,105 MiB** including the renderer. For 20 timed calls after three warmups,
+/act p50/p95 were **299.9/312.7 ms**; total was **6.026 s**. The observed mean projects to
+**22.6 s at 16 steps/call** and **90.4 s at four steps/call** for a max-length repetition.
+That leaves no timing margin for frequent four-step replanning on A10. The longer prefix
+fits the timing budget by projection, but has not been tested for closed-loop insertion
+accuracy; the short probe was not run on the judge's Blackwell GPU. Keep π0.5 fourth: the
+timing is workable for a long prefix, but UR12e adaptation, normalization and goal handling
+must be validated before it can displace either lightweight candidate.
+
+### H100 training notes for agents
+
+**Do not move the tiny models to H100 by default.** In the NVIDIA A10 Modal v13 pilot, all three
+used 13 retained episodes, 4,494 frames, batch 64 and 1,000 optimizer updates. Timed
+training loops (including final validation, excluding process launch/model export) were
+15 s for BC and 29 s each for goal-CNN and goal-attention: about 4,270 and 2,210 sampled
+training examples/s, respectively, counting repeated samples. No H100 or H100 spend was
+measured. Get a learning signal on L4/A10G and fix demo coverage before buying throughput.
+
+If π0.5 or a larger model needs H100:
+
+1. Start from the same v13 digest and cached local checkpoint; use a training-only
+   `gpu="H100"` Modal worker and keep evaluation on L4/A10G. Use BF16 (`--policy.dtype=bfloat16`
+   for LeRobot), train only the action expert first (`--policy.train_expert_only=true` for
+   π0.5), and measure peak allocated/reserved VRAM. Start with microbatch 4 and sweep
+   8/16 if they fit; keep the effective batch and sample budget fixed when comparing
+   configurations. Enable `--policy.gradient_checkpointing=true` only if capacity
+   requires it; it trades additional compute for memory. Try full tuning only after
+   action-expert-only or LoRA results justify it; published OpenPI full-tuning use is >70 GB.
+2. Keep JPEG/MP4 decode out of the optimizer loop: pre-resize and shard contiguous
+   uint8 observations into the private volume, cache on worker-local storage, and transfer
+   with pinned batches and `non_blocking=True`. Start at 4–8 persistent loader workers for
+   a sufficiently provisioned CPU worker if streaming data. The current lightweight
+   trainer already loads its small `.npz` data into RAM; for that case benchmark a
+   GPU-resident uint8 dataset before adding workers. Profile before adopting GPU decode.
+3. For remaining FP32 operations benchmark
+   `torch.backends.cuda.matmul.fp32_precision = "tf32"` and
+   `torch.backends.cudnn.conv.fp32_precision = "tf32"`. Try `torch.compile` only after
+   fixed-shape eager training is stable; compare warm throughput **and** total wall time
+   with compile startup included. Keep checkpoint export/load and the weighted offline
+   self-test in the comparison.
+4. Log GPU metrics during each timed run, for example:
+   `nvidia-smi --query-gpu=timestamp,name,utilization.gpu,memory.used,power.draw --format=csv -l 1`.
+   Exclude warmup from steady-state samples/s but record cold start, validation and
+   export separately. Report elapsed billable GPU/CPU/RAM time and actual Modal
+   cost/run together with validation and held-out completion. Compare equal-data runs
+   before scaling batch, and stop the worker if the input pipeline starves the GPU.
+
+### Next and overnight
+
+**Do not submit any of these checkpoints.** The matched-data pilot produced zero completions;
+neither the small mock partial-point lead for goal-CNN nor the small public-point lead for
+goal-attention is a promotion signal. Spend the next block on reusable primitives,
+not larger backbones. First make the privileged expert
+reliable for washer-over-hole, bolt standing, then washer/bolt stacks; add pose/phase and
+recovery labels, collect v13 goal-conditioned demos from a different synthetic pack, and retest
+goal-CNN as the cheaper first iteration, with goal-attention as a matched-data comparison.
+Gate any promotion on mock completion, public non-regression, safety telemetry and a weighted
+self-test inside the offline loader. Aim for a submission candidate with
+bounded short insertion/recovery actions and confirmed model/package availability.

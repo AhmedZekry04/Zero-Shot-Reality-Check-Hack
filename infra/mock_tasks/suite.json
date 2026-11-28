@@ -1,0 +1,80 @@
+{
+  "pack": "zeroshot-mock-v1",
+  "tasks": [
+    {
+      "task_id": "mock_m24_hole_decoy",
+      "kind": "tabletop",
+      "visibility": "public",
+      "instructions": ["Insert the M24 bolt into its matching hole. Leave the shorter bolt out of the holes."],
+      "parts": [
+        {"id": "target", "part": "bolt_m24x70", "spawn": {"xy": [0.70, -0.15], "jitter": [0.025, 0.02]}},
+        {"id": "decoy", "part": "bolt_m16x50", "spawn": {"xy": [0.70, -0.34], "jitter": [0.025, 0.02]}}
+      ],
+      "spawn_swap": true,
+      "goals": [{"part": "target", "seat": "bore_m24"}],
+      "decoys": [{"part": "decoy", "not_in": ["bore_m16", "bore_m24", "bore_m30"]}]
+    },
+    {
+      "task_id": "mock_m36_then_m24",
+      "kind": "tabletop",
+      "visibility": "public",
+      "instructions": ["Seat the larger nut in its matching pocket before seating the smaller nut in its own pocket."],
+      "parts": [
+        {"id": "large", "part": "nut_m36", "spawn": {"xy": [0.70, -0.15], "jitter": [0.025, 0.02]}},
+        {"id": "small", "part": "nut_m24", "spawn": {"xy": [0.70, -0.34], "jitter": [0.025, 0.02], "pose": {"lying": 3, "on_edge": 1}}}
+      ],
+      "spawn_swap": true,
+      "ordered": true,
+      "goals": [{"part": "large", "seat": "hex_m36"}, {"part": "small", "seat": "hex_m24"}]
+    },
+    {
+      "task_id": "mock_washer_over_hole",
+      "kind": "tabletop",
+      "visibility": "public",
+      "instructions": ["Lay the M33 washer flat and centered over the smallest hole."],
+      "parts": [
+        {"id": "washer", "part": "washer_m33", "spawn": {"xy": [0.72, -0.22], "jitter": [0.04, 0.04]}}
+      ],
+      "clutter": [{"part": "washer_m12"}, {"part": "washer_m20"}],
+      "goals": [{"part": "washer", "seat": "bore_m16"}]
+    },
+    {
+      "task_id": "mock_washer_on_standing_bolt",
+      "kind": "tabletop",
+      "visibility": "public",
+      "instructions": ["Slide the M33 washer down the standing M30 bolt until it rests on the bolt head."],
+      "parts": [
+        {"id": "bolt", "part": "bolt_m30x100", "spawn": {"xy": [0.70, -0.15], "jitter": [0.025, 0.02], "pose": "standing"}},
+        {"id": "washer", "part": "washer_m33", "spawn": {"xy": [0.70, -0.34], "jitter": [0.025, 0.02]}}
+      ],
+      "spawn_swap": true,
+      "goals": [{"part": "washer", "on": "bolt"}]
+    },
+    {
+      "task_id": "mock_bolt_on_washer",
+      "kind": "tabletop",
+      "visibility": "public",
+      "instructions": ["Center the washer over the largest hole first, then insert the M30 bolt through it into that hole."],
+      "parts": [
+        {"id": "bolt", "part": "bolt_m30x100", "spawn": {"xy": [0.70, -0.15], "jitter": [0.025, 0.02]}},
+        {"id": "washer", "part": "washer_m33", "spawn": {"xy": [0.70, -0.34], "jitter": [0.025, 0.02]}}
+      ],
+      "ordered": true,
+      "goals": [
+        {"part": "washer", "seat": "bore_m30"},
+        {"part": "bolt", "seat": "bore_m30", "on": "washer"}
+      ]
+    },
+    {
+      "task_id": "mock_bolt_standing_tray",
+      "kind": "tabletop",
+      "visibility": "public",
+      "instructions": ["Stand the M16 bolt on its head in the tray, with its shank pointing up."],
+      "parts": [
+        {"id": "bolt", "part": "bolt_m16x50", "spawn": {"xy": [0.72, -0.22], "jitter": [0.04, 0.04], "pose": {"lying": 3, "standing": 1}}}
+      ],
+      "clutter": [{"part": "nut_m16"}, {"part": "washer_m16"}],
+      "goals": [{"part": "bolt", "seat": "tray", "pose": "standing"}]
+    }
+  ]
+}
