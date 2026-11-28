@@ -234,7 +234,7 @@ def train_h100(tag: str, arch: str, steps: int, batch: int, data_tag: str) -> di
     training = target / "training.json"
     weights = target / "weights"
     if training.exists():
-        return json.loads(training.read_text())
+        raise FileExistsError(f"{training} already exists; use --mode eval or a fresh tag with --data-tag")
     done = Event()
     samples = []
 
