@@ -675,7 +675,8 @@ class Expert:
             env = self.env
             pocket_count = sum(env.seats[g.seat].kind == "hex_pocket"
                                for g in env.task.goals if g.seat in env.seats)
-            shallow = pocket_count == 1 and abs(env.part_pose(name)[1][2, 2]) >= 0.9
+            shallow = (pocket_count == 1 and env.task.goals[-1].part == name
+                       and abs(env.part_pose(name)[1][2, 2]) >= 0.9)
             for adjustment in (0.005 if shallow else 0.0, 0.009):
                 height = self.env.part_pose(name)[0][2]
                 self._grasp_part(name, adjustment)
