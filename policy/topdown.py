@@ -33,7 +33,7 @@ NUTS = {"nut_m12": (18, 10.8), "nut_m16": (24, 14.8), "nut_m20": (30, 18.0),
 WASHERS = {"washer_m12": (24, 2.5), "washer_m16": (30, 3.0), "washer_m20": (37, 3.0), "washer_m33": (60, 5.0)}
 
 V_MIN = 110                     # minimum brightness of a (possibly shadowed) part pixel
-WORKSPACE = ((0.43, 1.02), (-0.66, 0.42))   # bench area, base frame x and y (m); x < 0.43 holds a bolt-like room feature at (0.40, -0.20)
+WORKSPACE = ((0.48, 1.02), (-0.66, 0.42))   # bench area, base frame x and y (m); bolt-like room features at x 0.40-0.46; task parts start at x >= 0.516
 MIN_SCORE = 0.15
 MIN_AREA_PX = 30
 HEX_HARMONIC = 0.085
@@ -304,4 +304,35 @@ def assign_bolts(dets):
             continue
         z_c = TABLE_Z + 0.5 * BOLTS[sku][3] / 1000
         out.append(replace(d, sku=sku, position=np.array([d.position[0], d.position[1], z_c])))
+    return out
+
+
+# A bolt leaning on its head against the fixture's -y face (engine start pose "leaning"): its head centre sits at a
+# fixed fixture-local x for each size (tip on the face at ~0.135), measured on 24 rendered starts; size from the
+# blob width (head AF x ~1.07), which the lean does not distort the way it does the length.
+LEAN_HEAD = {"bolt_m16x50": (0.161, 0.0105), "bolt_m24x70": (0.178, 0.016), "bolt_m30x100": (0.193, 0.0195)}
+LEAN_BAND = ((0.12, 0.215), 0.12)
+LEAN_AXIS_MIN = float(__import__("os").environ.get("ZS_LEAN_AXIS", "0.7"))
+
+
+def leaning(dets, fixture):
+    """{sku: (head centre xyz, away-from-face unit xy)} for bolt blobs in the lean band beside the fixture face."""
+    if fixture is None:
+        return {}
+    fx, fy, fyaw = fixture
+    c, s = math.cos(fyaw), math.sin(fyaw)
+    out = {}
+    for d in dets:
+        if d.kind != "bolt" or d.pose != "lying" or "width" not in d.size_mm:
+            continue
+        lx = (d.position[0] - fx) * c + (d.position[1] - fy) * s
+        ly = -(d.position[0] - fx) * s + (d.position[1] - fy) * c
+        if not (LEAN_BAND[0][0] <= lx <= LEAN_BAND[0][1] and abs(ly) <= LEAN_BAND[1]):
+            continue
+        if abs(d.axis[0] * c + d.axis[1] * s) < LEAN_AXIS_MIN:  # a lean projects perpendicular to the face
+            continue
+        sku = min(BOLTS, key=lambda k: abs(math.log(max(d.size_mm["width"], 1.0) / (WIDTH_FACTOR * BOLTS[k][3]))))
+        hx, hz = LEAN_HEAD[sku]
+        head = np.array([fx + hx * c - ly * s, fy + hx * s + ly * c, TABLE_Z + hz])
+        out[sku] = (head, np.array([c, s]), d)
     return out

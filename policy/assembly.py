@@ -16,10 +16,10 @@ from .pose_estimator import frame_triplet
 from .scene_perception import PartPose, ScenePerception
 from .skills import (
     CLOSING_LOCAL, DOWN, J1_RANGE, J3_RANGE, TABLE_Z, UP, MotionLimiter, arm_box_margin, arm_box_path_margin,
-    axis_turn, grasp_target, palm_down_rotation,
+    OPEN_PAD_TIP, axis_turn, grasp_target, palm_down_rotation,
     ROBOT_HOME_Q, limit_joint_step, palm_kinematics, yaw,
 )
-from .topdown import NUTS as NUT_DIMS, assign_bolts, inventory as topdown_inventory, merge as topdown_merge
+from .topdown import NUTS as NUT_DIMS, assign_bolts, inventory as topdown_inventory, leaning as topdown_leaning, merge as topdown_merge
 
 MIN_CONFIDENCE = 0.50
 # Active perception: at HOME the parked gripper hides parts from the left camera and the wrist camera sees the
@@ -31,8 +31,10 @@ SURVEY = __import__("os").environ.get("ZS_SURVEY", "1") != "0"  # A/B switch for
 TOPDOWN = __import__("os").environ.get("ZS_TOPDOWN", "1") != "0"  # classical wrist inventory (policy/topdown.py)
 DIAG = __import__("os").environ.get("ZS_DIAG", "0") == "1"  # evaluation-only logging
 CARRIED_REFINE = __import__("os").environ.get("ZS_CARRIED_REFINE", "1") != "0"
-TIP_OVER = __import__("os").environ.get("ZS_TIP", "1") != "0"
-NEAR_HEAD = __import__("os").environ.get("ZS_NEAR_HEAD", "1") != "0"  # hole insertions: grasp near the head (less tilt)  # push nuts standing on a flat over before picking
+TIP_OVER = __import__("os").environ.get("ZS_TIP", "1") != "0"  # push nuts standing on a flat over before picking
+NEAR_HEAD = __import__("os").environ.get("ZS_NEAR_HEAD", "1") != "0"  # hole insertions: grasp near the head (less tilt)
+LAY_DOWN = __import__("os").environ.get("ZS_LAY_DOWN", "1") != "0"  # lay leaning bolts down before hole insertions
+LAY_BACKOFF = float(__import__("os").environ.get("ZS_LAY_BACKOFF", "0.16"))  # clear of the face and its base when it topples
 CLOSED_PAD_TIP = 0.1381  # palm to closed fingertips (engine, 2F-140 closed); open: OPEN_PAD_TIP 0.1146
 ACT_BUDGET = 90.0
 STOP_PLANNING = 85.0
@@ -280,6 +282,31 @@ class AssemblyPlanner(CameraPlanner):
         obs = yield _Move(lift, rotation, 1.0)
         return obs
 
+    def _lay_down(self, obs, head, away):
+        """A bolt leaning on its head against the fixture face: grip the head (fingers closing parallel to the face),
+        lift, back away from the face and set it down so it topples flat."""
+        along = np.array([-away[1], away[0], 0.0])
+        _, reference, _ = palm_kinematics(obs["proprio"]["joint_pos"])
+        rotation = palm_down_rotation(along, reference, CLOSING_LOCAL)
+        grip_z = head[2] + OPEN_PAD_TIP - 0.006
+        target = np.array([head[0], head[1], grip_z])
+        if DIAG:
+            print(f"[diag] lay_down head={np.round(head, 3).tolist()} away={np.round(away, 2).tolist()}", flush=True)
+        obs = yield _Move(target + 0.10 * UP, rotation, 1.0)
+        obs = yield _Move(target, rotation, 1.0, tolerance=0.004)
+        obs = yield _Move(target, rotation, 0.0, hold=18)
+        lifted = target + 0.05 * UP
+        obs = yield _Move(lifted, rotation, 0.0)
+        # back off far enough that the bolt (up to 119 mm) topples toward the fixture without reaching its face
+        clear = lifted + LAY_BACKOFF * np.array([away[0], away[1], 0.0])
+        obs = yield _Move(clear, rotation, 0.0)
+        down = clear.copy()
+        down[2] = grip_z + 0.004
+        obs = yield _Move(down, rotation, 0.0, tolerance=0.004)
+        obs = yield _Move(down, rotation, 1.0, hold=12)
+        obs = yield _Move(down + 0.12 * UP, rotation, 1.0)
+        return obs
+
     def _survey(self, obs, xy):
         """Palm-down survey pose (HOME orientation, gripper open) ~0.40 m above xy; returns the settled obs."""
         rotation = palm_kinematics(ROBOT_HOME_Q)[1]
@@ -310,6 +337,7 @@ class AssemblyPlanner(CameraPlanner):
         self.stop_reason = None
         self.failures = []
         RING_PREFER["value"] = _ring_preference(obs.get("instruction", ""))
+        self.leaning = {}
         RING_PREFER["nuts"] = bool(re.search(r"\bnuts?\b", obs.get("instruction", "").lower()))
         try:
             current, seats, goal = self.perception.start(obs)
@@ -327,6 +355,9 @@ class AssemblyPlanner(CameraPlanner):
                                                                                 obs["proprio"]["joint_pos"]))
                     if TOPDOWN:
                         views.append(_topdown_detections(obs, self.perception.fixture))
+                        for sku, lean in topdown_leaning(views[-1], self.perception.fixture).items():
+                            self.leaning.setdefault(sku, lean)
+                            views[-1] = [replace(x, sku=sku) if x is lean[2] else x for x in views[-1]]
                 measured = _topdown_poses(obs, None, detections=topdown_merge(*views)) if views else {}
                 current = list(_combine(learned, measured).values())
             except (OSError, KeyError, ValueError):
@@ -370,6 +401,24 @@ class AssemblyPlanner(CameraPlanner):
             if part is None or (step.on_part_id and support is None):
                 self._note("missing_target_or_support")
                 continue
+            lean = self.leaning.pop(step.part_id, None) if part.part.kind == "bolt" else None
+            if LAY_DOWN and lean is not None and step.target_seat_id.startswith("bore"):
+                try:
+                    obs = yield from self._lay_down(obs, lean[0], lean[1])
+                    if SURVEY:
+                        obs = yield from self._survey(obs, self._survey_point)
+                    learned = self.perception.coarse(self._frames(obs), obs["proprio"]["joint_pos"])
+                    measured = _topdown_poses(obs, None) if (SURVEY and TOPDOWN) else {}
+                    current = _usable(_combine(learned, measured).values())
+                except WaypointTimeout:
+                    self._note("lay_down_timeout")
+                part = current.get(step.part_id)
+                if DIAG and part is not None:
+                    print(f"[diag] after lay_down pos={np.round(part.part.position, 3).tolist()} "
+                          f"axis={None if part.axis is None else np.round(part.axis, 2).tolist()}", flush=True)
+                if part is None:
+                    self._note("missing_after_lay_down")
+                    continue
             if (TIP_OVER and part.part.kind == "nut" and part.axis is not None and part.part.part_id in NUT_DIMS
                     and abs(float(part.axis[2])) < 0.5):
                 try:
