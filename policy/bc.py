@@ -17,6 +17,8 @@ def weights_dir() -> Path:
 
 
 class BCPolicy(Policy):
+    limit_motion = False
+
     def load(self) -> None:
         import torch
         from safetensors.torch import load_file
@@ -36,6 +38,7 @@ class BCPolicy(Policy):
         arch = self.cfg.get("arch", "bc")
         arch = "bc" if arch == "BCNet" else arch
         self.uses_goal = arch in GOAL_ARCHES
+        self.motion_episode = None
         self.net = make_network(arch)
         self.net.load_state_dict(load_file(str(path)))
         self.net.to(self.dev).eval()
@@ -61,6 +64,17 @@ class BCPolicy(Policy):
         proprio = obs.get("proprio") or {}
         actions = self.predict(images("images"), proprio.get("joint_pos", [0.0] * 6), proprio.get("gripper", 1.0),
                                obs.get("instruction", ""), images("goal") if self.uses_goal else None)
+        if self.limit_motion:
+            from policy.skills import MotionLimiter
+
+            episode = obs["episode_id"]
+            if episode != self.motion_episode or obs["step"] == 0:
+                self.motion_episode, self.motion = episode, MotionLimiter()
+            joints = np.asarray(proprio["joint_pos"], dtype=float)
+            for action in actions:
+                delta = self.motion.step(joints, action["values"])
+                action["values"] = delta.tolist()
+                joints = joints + delta
         return {"type": "action_chunk", "actions": actions}
 
     def predict(self, frames, joints, gripper, instruction, goal_frames=None):
@@ -81,3 +95,7 @@ class BCPolicy(Policy):
             values = [float(max(-1.0, min(1.0, v)) * MAX_STEP) for v in row[:6]]
             actions.append({"type": "joint_delta", "values": values, "gripper": 1.0 if row[6] >= 0.5 else 0.0})
         return actions
+
+
+class LimitedBCPolicy(BCPolicy):
+    limit_motion = True

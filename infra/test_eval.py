@@ -184,7 +184,7 @@ class EvaluationTest(unittest.TestCase):
         import numpy as np
         from rc_engine.tasks import builtin_catalog
 
-        from policy.skills import palm_delta, palm_kinematics
+        from policy.skills import flange_jacobian, palm_delta, palm_kinematics
 
         env = builtin_catalog().make("bolt_to_tray")
         env.render = False
@@ -197,6 +197,10 @@ class EvaluationTest(unittest.TestCase):
                 np.testing.assert_allclose(pos, env._obs().ee_pos, atol=1e-7)
                 np.testing.assert_allclose(rot, env.data.site_xmat[env.tip].reshape(3, 3), atol=1e-7)
                 self.assertEqual(jacobian.shape, (6, 6))
+                flange = np.zeros((3, env.model.nv))
+                mujoco.mj_comPos(env.model, env.data)
+                mujoco.mj_jacBody(env.model, env.data, flange, None, env.model.body("flange").id)
+                np.testing.assert_allclose(flange_jacobian(q), flange[:, :6], atol=1e-7)
                 target = pos + [0.003, -0.002, 0.004]
                 step = palm_delta(q, target, rot)
                 updated = palm_kinematics(q + step)[0]
@@ -204,6 +208,37 @@ class EvaluationTest(unittest.TestCase):
                 self.assertLessEqual(np.abs(step).max(), 0.05)
         finally:
             env.close()
+
+    def test_motion_limiter_caps_speed_and_slew_without_consuming_clean_label(self):
+        import numpy as np
+        from rc_engine.embodiment import HOME_Q
+
+        from policy.skills import MotionLimiter, flange_jacobian
+
+        joints = np.array(HOME_Q)
+        jac = flange_jacobian(joints)
+        limiter = MotionLimiter()
+        previous = np.zeros(6)
+        desired = np.full(6, 0.05)
+        for delta in (desired, desired, -desired, -desired):
+            label = limiter.step(joints, delta, commit=False)
+            np.testing.assert_array_equal(limiter.previous, previous)
+            actual = limiter.step(joints, delta)
+            np.testing.assert_array_equal(actual, label)
+            self.assertLessEqual(np.linalg.norm(jac @ actual), 0.22 * 0.05 + 1e-10)
+            self.assertLessEqual(np.linalg.norm(jac @ (actual - previous)), 2.0 * 0.05**2 + 1e-10)
+            previous = actual
+
+    def test_expert_ik_keeps_negative_elbow_branch(self):
+        import numpy as np
+
+        from policy.skills import branch_ik
+
+        q = np.array([0., 0., -0.1, 0., 0., 0.])
+        solved = branch_ik(q, np.array([0., 0., 1.]), np.eye(3),
+                           lambda joints: (joints[:3], np.eye(3)), lambda: np.eye(6))
+        self.assertLess(solved[2], 0.)
+        self.assertGreater(solved[2], q[2])
 
     def test_calibrated_keypoints_reconstruct_near_contact_labels(self):
         import subprocess
@@ -503,7 +538,7 @@ class EvaluationTest(unittest.TestCase):
         expert = Expert.__new__(Expert)
         expert.raw, expert.steps, expert.record, expert.max_steps = None, 0, False, 1200
         expert.env = Mock()
-        expert.env.step.return_value = SimpleNamespace(obs=None, score=2.5, done=True, success=False)
+        expert.env.step.return_value = SimpleNamespace(obs=None, score=2.5, done=True, success=False, limits={})
         with self.assertRaises(EpisodeDone):
             expert.step(np.zeros(6), 1.0, noisy=False)
         self.assertEqual((expert.steps, expert.score, expert.success), (1, 2.5, False))

@@ -75,7 +75,8 @@ def collect_shard_l4(tag: str, task: str, first: int, last: int, square_frames: 
     return record_shard(tag, task, first, last, "egl", square_frames)
 
 
-def record_shard(tag: str, task: str, first: int, last: int, backend: str, square_frames: int = 0) -> dict:
+def record_shard(tag: str, task: str, first: int, last: int, backend: str, square_frames: int = 0, *,
+                 safety_revision: str | None = None) -> dict:
     import numpy as np
 
     from infra.suite import MOCK, PACK
@@ -95,13 +96,20 @@ def record_shard(tag: str, task: str, first: int, last: int, backend: str, squar
             raise ValueError(f"{receipt} used {previous}, not {backend}; use a fresh tag or disjoint seeds")
         if result.get("square_frames", 0) != square_frames:
             raise ValueError(f"{receipt} used different frame dimensions; use a fresh tag or disjoint seeds")
+        if result.get("safety_revision") != safety_revision:
+            raise ValueError(f"{receipt} used different safety/engine settings; use a fresh tag")
         return result
     task_packs = PACK if task in MOCK else write_pack(Path("/scratch/training-pack"))
     env = {**os.environ, "MUJOCO_GL": backend, "PYOPENGL_PLATFORM": backend, "LP_NUM_THREADS": "2"}
     frame_args = ("--square-frames", str(square_frames)) if square_frames else ("--goal-views",)
+    safety_args = ()
+    if safety_revision is not None:
+        env["RC_SAFETY_STOP"] = "enforce"
+        safety_args = ("--safe-motion",)
     py("-m", "tools.expert", "--task", task, "--seeds", f"{first}-{last}",
        "--task-packs", str(task_packs), "--out", str(data / prefix), "--noise", "0.03",
-       "--keep", "success", "--render-width", str(square_frames or 192), "--max-steps", "1200", *frame_args, env=env)
+       "--keep", "success", "--render-width", str(square_frames or 192), "--max-steps", "1200",
+       *frame_args, *safety_args, env=env)
     episodes, frames = 0, 0
     for path in sorted(data.glob(f"{prefix}_part*.npz")):
         with np.load(path) as demo:
@@ -109,6 +117,8 @@ def record_shard(tag: str, task: str, first: int, last: int, backend: str, squar
             frames += len(demo["eps"])
     result = {"task": task, "first": first, "last": last, "attempted": last - first + 1,
               "episodes": episodes, "frames": frames, "render_backend": backend, "square_frames": square_frames}
+    if safety_revision is not None:
+        result.update(safety_revision=safety_revision, policy_image=POLICY_IMAGE, safety_stop="enforce")
     receipt.write_text(json.dumps(result))
     artifacts.commit()
     return result

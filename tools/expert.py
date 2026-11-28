@@ -27,7 +27,7 @@ from PIL import Image
 from rc_engine.schema import JointDelta
 from rc_engine.tasks import builtin_catalog
 
-from policy.skills import palm_down_rotation, square_rgb, waypoint_action
+from policy.skills import MotionLimiter, branch_ik, palm_down_rotation, square_rgb, waypoint_action
 
 IMG_W, IMG_H = 96, 54
 CAMS = ("wrist", "left", "right")
@@ -57,15 +57,18 @@ def rotate(axis, angle):
 
 
 class Expert:
+    motion = None
+
     def __init__(self, task: str, noise: float, record: bool, debug: bool, *,
                  catalog=None, max_steps: int = MAX_STEPS, headless: bool = False,
-                 render_width: int | None = None, square_frames: int = 0):
+                 render_width: int | None = None, square_frames: int = 0, safe_motion: bool = False):
         self.env = (builtin_catalog() if catalog is None else catalog).make(task)
         self.env.configure_episode("three_view", 1200, None)
         self.env.render = not headless and render_width is None
         self.render_width = render_width
         self.square_frames = square_frames
         self.max_steps = max_steps
+        self.safe_motion = safe_motion
         self.noise, self.record, self.debug = noise, record, debug
 
     def bind_model(self):
@@ -81,6 +84,12 @@ class Expert:
         return self.ikd.site_xpos[self.tip].copy(), self.ikd.site_xmat[self.tip].reshape(3, 3).copy()
 
     def ik(self, q, p_des, r_des, iters=8):
+        if self.motion is not None:
+            def jacobian():
+                mujoco.mj_jacSite(self.m, self.ikd, self.jacp, self.jacr, self.tip)
+                return np.vstack([self.jacp[:, :6], self.jacr[:, :6]])
+
+            return branch_ik(q, p_des, r_des, self.fk, jacobian)
         q = q.copy()
         for _ in range(iters):
             p, r = self.fk(q)
@@ -133,6 +142,7 @@ class Expert:
 
     def step(self, dq, grip, noisy):
         raw = self.raw
+        nominal = dq if self.motion is None else self.motion.step(self.q_tgt, dq, commit=False)
         if self.record:
             images = raw.images
             if self.render_width:
@@ -142,10 +152,12 @@ class Expert:
                           (width, round(width * cam.height / cam.width))) for cam in self.env.spec.cameras}
             self.buf_img.append(self.frames(images))
             self.buf_prop.append(np.concatenate([raw.joint_pos, [raw.gripper]]).astype(np.float32))
-            self.buf_act.append(np.concatenate([dq, [grip]]).astype(np.float32))
+            self.buf_act.append(np.concatenate([nominal, [grip]]).astype(np.float32))
         exe = dq
         if noisy and self.noise > 0:
             exe = np.clip(dq + self.rng.normal(0.0, self.noise, 6) * MAXD, -MAXD, MAXD)
+        if self.motion is not None:
+            exe = self.motion.step(self.q_tgt, exe)
         self.advance(exe, grip)
 
     def advance(self, dq, grip):
@@ -153,6 +165,7 @@ class Expert:
         self.raw, self.steps, self.score = res.obs, self.steps + 1, res.score
         self.q_tgt = self.env.target.copy()
         self.success = bool(res.success)
+        self.protective_stop = res.limits.get("protective_stop")
         if res.done or self.success or self.steps >= self.max_steps:
             raise EpisodeDone
 
@@ -453,6 +466,8 @@ class Expert:
         env = self.env
         self.rng = np.random.default_rng(seed)
         self.raw = env.reset(seed, {"profile": "public"})
+        self.motion = MotionLimiter() if self.safe_motion else None
+        self.protective_stop = None
         self.bind_model()
         self.q_tgt = env.target.copy()
         self.setp = self.fk(self.q_tgt)[0]
@@ -503,6 +518,7 @@ def main():
     ap.add_argument("--max-steps", type=int, default=MAX_STEPS)
     ap.add_argument("--render-width", type=int, choices=(192, 224, 320, 640))
     ap.add_argument("--square-frames", type=int, choices=(224,), default=0)
+    ap.add_argument("--safe-motion", action="store_true")
     a = ap.parse_args()
     if a.render_width and (not a.out or a.keep != "success"):
         ap.error("--render-width requires --out and --keep success")
@@ -512,7 +528,8 @@ def main():
 
         load_packs(a.task_packs, catalog)
     ex = Expert(a.task, a.noise, record=bool(a.out), debug=a.debug, catalog=catalog,
-                max_steps=a.max_steps, headless=not a.out, render_width=a.render_width, square_frames=a.square_frames)
+                max_steps=a.max_steps, headless=not a.out, render_width=a.render_width, square_frames=a.square_frames,
+                safe_motion=a.safe_motion)
     imgs, props, acts, eps, instr, goals, goal_eps = [], [], [], [], [], [], []
     stats: dict[str, int] = {}
     t0 = time.time()
@@ -542,6 +559,8 @@ def main():
                     raise RuntimeError(f"rendered replay diverged for {a.task} seed {seed}")
         else:
             result = ex.run(seed)
+        if ex.protective_stop:
+            result = "stop"
         stats[result] = stats.get(result, 0) + 1
         met = getattr(ex.env.last_eval, "counted", "?") if ex.env.last_eval is not None else "?"
         print(f"{a.task} seed {seed:4d} {result:7s} steps {ex.steps:4d} score {ex.score:6.2f} met {met} | {ex.instruction}",

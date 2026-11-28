@@ -41,6 +41,48 @@ def palm_kinematics(joints):
     return position, rotation @ yaw(-math.pi / 2), jacobian
 
 
+def flange_jacobian(joints):
+    _, rotation, jacobian = palm_kinematics(joints)
+    offset = -(rotation @ PALM_POSITION)
+    return jacobian[:3] + np.cross(jacobian[3:].T, offset).T
+
+
+class MotionLimiter:
+    def __init__(self):
+        self.previous = np.zeros(6)
+
+    def step(self, joints, delta, *, commit=True):
+        dt = 0.05
+        jacobian = flange_jacobian(joints)
+
+        def limit(values):
+            values = np.clip(values, -0.05, 0.05)
+            values = np.clip(joints + values, -JOINT_LIMITS, JOINT_LIMITS) - joints
+            return values * min(1.0, 0.22 * dt / max(np.linalg.norm(jacobian @ values), 1e-12))
+
+        previous = limit(self.previous)
+        change = limit(delta) - previous
+        scale = min(1.0, 0.020 / max(np.max(np.abs(change)), 1e-12),
+                    2.0 * dt**2 / max(np.linalg.norm(jacobian @ change), 1e-12))
+        limited = previous + scale * change
+        if commit:
+            self.previous = limited
+        return limited.copy()
+
+
+def branch_ik(joints, target, rotation, kinematics, jacobian):
+    q = joints.copy()
+    for _ in range(8):
+        p, r = kinematics(q)
+        error = np.r_[target - p, 0.3 * np.cross(r.T, rotation.T).sum(axis=0)]
+        jac = jacobian()
+        step = jac.T @ np.linalg.solve(jac @ jac.T + 1e-4 * np.eye(6), error)
+        q += step * min(1.0, 0.14 / max(np.max(np.abs(step)), 1e-12))
+        q = np.clip(q, -JOINT_LIMITS, JOINT_LIMITS)
+        q[2] = min(q[2], -0.02)
+    return q
+
+
 def palm_down_rotation(closing_world, reference, closing_local):
     """Point the palm down across an object with the shorter of two opposing yaws."""
     closing = np.asarray(closing_world, dtype=float).copy()

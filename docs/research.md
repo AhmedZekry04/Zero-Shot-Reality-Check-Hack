@@ -154,6 +154,54 @@ and its step-to-step change at 0.015 rad, seeded by measured joint velocity.
 It reduced notices from 8/8 to 6/8, but public points fell from 24.32 to 11.97
 and peak momentum and power increased. The limiter was not enabled.
 
+### Enforced protective stops
+
+The public engine used here is participant bundle `8eda78f` (upstream
+`d2d6c871a906`) with the v13 amd64 policy-image digest
+`sha256:35798e9e7beb1bad67e375b3b8b6ad4173672dd4bd72c33e182bfba9ea3850f4`.
+Compared with the preceding v11 bundle, this revision adds engine-side early
+termination and renders the goal triplet from the varied episode scene with
+goal parts seated and the arm parked. The published engine still defaults to
+measuring only, so these experiments set `RC_SAFETY_STOP=enforce` explicitly.
+
+The 1,035-demo snapshot was recorded with the v13 bundle and per-episode goal
+triplets, but without enforced stops. The frozen manifest and shard receipts
+do not embed an engine revision; provenance comes from the collector's bundle
+checkout and its use of the v13-only `episode_goal.frames()` API.
+Replaying the **stored nominal labels** under enforcement stopped **316/1,035**
+episodes: 315 at TCP force and one at power. This is not the exact stop count
+for the original DART trajectories: the recorder saved the clean targets,
+not the perturbed actions actually executed.
+
+The limited expert keeps the negative-elbow IK branch used at home and
+limits commanded motion using the flange Jacobian: 0.22 m/s, a 2.0 m/s²
+linearized slew limit, and a joint-delta slew cap. These command limits are
+not guarantees on measured force, momentum, or power.
+
+| Expert task, seeds 9000–9003 | Original: completed / points / stops | Limited: completed / points / stops |
+|---|---:|---:|
+| `bolt_to_tray` | 4/4 / 104.19 / 0 | 4/4 / 101.85 / 0 |
+| `bolt_and_nut_to_fixture` | 2/4 / 43.24 / 2 | 1/4 / 23.54 / 3 |
+| `mock_m24_hole_decoy` | 1/4 / 21.43 / 3 | 1/4 / 24.34 / 3 |
+| `mock_m36_then_m24` | 4/4 / 82.25 / 0 | 3/4 / 67.86 / 0 |
+| `mock_washer_over_hole` | 4/4 / 100.28 / 0 | 4/4 / 98.74 / 0 |
+| `mock_washer_on_standing_bolt` | 4/4 / 99.69 / 0 | 4/4 / 93.50 / 0 |
+| `mock_bolt_on_washer` | 1/4 / 23.42 / 3 | 1/4 / 26.72 / 3 |
+| `mock_bolt_standing_tray` | 3/4 / 71.36 / 1 | 3/4 / 70.05 / 1 |
+| Public mean | 6/8 / 73.72 / 2 | 5/8 / 62.69 / 3 |
+| Mock mean | 17/24 / 66.41 / 7 | 16/24 / 63.53 / 7 |
+
+The limited expert did not reduce stops across this pack. Enforced collection
+retains only successful episodes, so it drops every protective-stop rollout.
+
+| Matched BC practice, seeds 0–3 | Public points | Completions | Enforced stops |
+|---|---:|---:|---:|
+| Original action chunks | 12.86 | 1/8 | 7/8 |
+| Flange- and slew-limited action chunks | 0.00 | 0/8 | 8/8 |
+
+Do not enable the optional BC limiter in the submission manifest. Its motion
+caps did not stop contact-related limit violations on this checkpoint.
+
 ### Camera-only pose milestone
 
 The first three-view regressor trained on 4,608 scenes from the separate synthetic

@@ -82,7 +82,7 @@ def benchmark_task(tag: str, task: str) -> dict:
 
 
 @app.function(cpu=1, memory=1024, timeout=120, volumes={"/eval-data": artifacts})
-def save_benchmark(tag: str, results: list[dict]) -> dict:
+def save_benchmark(tag: str, results: list[dict], arch: str = "bc") -> dict:
     from rc_runner.practice import act_timing
 
     rows = [row for result in results for row in result["episodes"]]
@@ -98,7 +98,7 @@ def save_benchmark(tag: str, results: list[dict]) -> dict:
                   failures={k: v for r in results for k, v in r["failures"].items()},
                   gpu=sorted({gpu for r in results for gpu in r["gpu"]}),
                   sandbox_peak_gpu_mib=max((r["sandbox_peak_gpu_mib"] or 0 for r in results), default=0))
-    (ROOT / tag / "bc/evaluations/result.json").write_text(json.dumps(result, indent=2))
+    (ROOT / tag / arch / "evaluations/result.json").write_text(json.dumps(result, indent=2))
     artifacts.commit()
     return result
 
