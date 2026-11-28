@@ -144,6 +144,15 @@ median process start to /readyz; peak GPU memory includes the renderer. Goal-CNN
 completed `bolt_to_tray` at seed 9001; both policies scored near zero on
 `bolt_and_nut_to_fixture`.
 
+The matched BC run exceeded simulated real-arm stop thresholds on **27/32**
+repetitions. On the eight public repetitions it exceeded **150 N TCP force** on
+8/8, **25 kg·m/s momentum** on 1/8, and **300 W power** on 5/8. The simulator
+averages each measure over the 50 ms control step; judged runs log but do not
+enforce these limits. A public-only A10 trial capped each joint delta at 0.035 rad
+and its step-to-step change at 0.015 rad, seeded by measured joint velocity.
+It reduced notices from 8/8 to 6/8, but public points fell from 24.32 to 11.97
+and peak momentum and power increased. The limiter was not enabled.
+
 ### Camera-only pose milestone
 
 The first three-view regressor trained on 4,608 scenes from the separate synthetic
@@ -173,6 +182,17 @@ and the repositioned-wrist images did not improve error. This is not evidence th
 the wrist fails up close: those frames use interposed arm poses without held fasteners,
 not labeled post-grasp or insertion approaches. Next, use per-view instance keypoints
 with camera projection and trained near-contact wrist views before tuning motion.
+
+The calibrated keypoint v2 estimator used 4,608 training scenes with home, held,
+pre-insert and goal views, plus 192 held-out scenes. The corrected keypoint
+reconstruction scored all 32 repetitions on A10G without protocol failures:
+
+| Candidate | Data size | Train time / GPU | Public points | Mock points | Completion % | `/act` p95 | Load seconds | Peak memory |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| Camera pose v2 | 4,608 training scenes | 287.13 s / CUDA | 0.00 | 0.17 | 0% (0/32) | 5.2 ms | 3.89 s | 2,746 MiB |
+
+The report is `v13-keypoints-r2/pose-model/evaluations/run-5qnj16sb/result.json`
+on the private Modal volume.
 
 ### Matched-data Modal pilot
 
