@@ -302,8 +302,9 @@ class ScenePerception:
                    for other, item in found.items()):
                 continue
             found[sku] = pose
-        self.goal_motion = goal_differences(home, goal_frames, home_rig,
-                                            {sku: pose.part for sku, pose in found.items()}, expected, (0, 2))
+        updated_motion = goal_differences(home, goal_frames, home_rig,
+                                          {sku: pose.part for sku, pose in found.items()}, expected, (0, 2))
+        self.goal_motion = self.goal_motion | updated_motion
         return list(found.values())
 
     def refine_part(self, frames, joints, coarse: PartPose, *, expected_z: float | None = None,

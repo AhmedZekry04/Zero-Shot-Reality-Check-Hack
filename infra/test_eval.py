@@ -177,6 +177,30 @@ class EvaluationTest(unittest.TestCase):
         frames.assert_called_once_with(expert.obs["images"], native_wrist=True)
         expert.perception.survey.assert_called_once_with([("measured", [1.] * 6)], current, goal)
 
+    def test_survey_preserves_home_goal_vote_until_side_views_contradict_it(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.instruction_parser import PartObservation
+        from policy.scene_perception import PartPose, ScenePerception
+
+        sku = "washer_m33"
+        pose = PartPose(PartObservation(sku, "washer", 33, (.7, -.2, -.18)), None, None, .9)
+        goal = PartPose(PartObservation(sku, "washer", 33, (.6, 0., -.1)), None, None, .9)
+        scene = ScenePerception.__new__(ScenePerception)
+        scene.detector = Mock(part_ids=[sku])
+        scene.detector.landmarks.return_value = (np.zeros((3, 1, 3, 2)), np.zeros((3, 1, 3)), None)
+        scene.rig = Mock(return_value=np.zeros((3, 13)))
+        frames = np.zeros((3, 144, 256, 3), dtype=np.uint8)
+        scene._home_views = frames, frames, scene.rig([])
+        scene.goal_motion = {sku: True}
+        with patch("policy.scene_perception.goal_differences", side_effect=[{}, {sku: False}]):
+            self.assertIs(scene.survey([(frames, [])], [pose], [goal])[0], pose)
+            self.assertEqual(scene.goal_motion, {sku: True})
+            self.assertIs(scene.survey([(frames, [])], [pose], [goal])[0], pose)
+            self.assertEqual(scene.goal_motion, {sku: False})
+
     def test_scene_loader_uses_weights_before_fallback(self):
         from unittest.mock import patch
 
