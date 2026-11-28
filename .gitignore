@@ -10,6 +10,3 @@ weights/
 *.pt
 *.safetensors
 *.ckpt
-
-# Archives are rejected at submission (and the contestant pack zip lives here locally)
-*.zip
