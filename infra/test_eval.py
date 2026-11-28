@@ -905,15 +905,15 @@ class EvaluationTest(unittest.TestCase):
                  score=0.0, stop={"term": "speed:tcp"}, phases={"hover": 2}),
         ]
         jobs = [(task, 0), (task, 100)]
-        engine_revision = "f" * 40
-        summary = report(rows, jobs, engine_revision)
-        self.assertEqual(summary["engine_commit"], engine_revision)
+        revisions = {"engine_commit": "f" * 40, "expert_commit": "e" * 40}
+        summary = report(rows, jobs, revisions)
+        self.assertEqual({key: summary[key] for key in revisions}, revisions)
         self.assertEqual(summary["tasks"][task], dict(repetitions=2, completed=1, mean_points=48.5,
                          mean_success_steps=200, mean_quality=0.9, quality_limit={"tray.pos": 1}, stops=1,
                          mean_phase_steps={"carry": 99.0, "hover": 1.0, "settle": 1.0}))
         self.assertIsNone(summary["public_seed_sets"][task]["100–115"]["mean_quality"])
         with self.assertRaisesRegex(ValueError, "do not match"):
-            report(rows[:1], jobs, engine_revision)
+            report(rows[:1], jobs, revisions)
 
     def test_expert_gate_reads_revision_from_imported_engine_bundle(self):
         from .expert_gate import engine_commit
@@ -930,6 +930,24 @@ class EvaluationTest(unittest.TestCase):
             marker.write_text("unknown")
             with self.assertRaisesRegex(ValueError, "Invalid engine commit"):
                 engine_commit(engine)
+
+    def test_expert_gate_resumes_only_matching_revision_rows(self):
+        from .expert_gate import matching_rows
+
+        task = "bolt_to_tray"
+        jobs = [(task, seed) for seed in range(5)]
+        revisions = {"engine_commit": "a" * 40, "expert_commit": "b" * 40, "input_digest": "c" * 64}
+        match = dict(task=task, seed=0, **revisions)
+        rows = [
+            match,
+            dict(task=task, seed=1),
+            dict(match, seed=2, expert_commit="d" * 40),
+            dict(match, seed=3, engine_commit="e" * 40),
+            dict(match, seed=4, input_digest="f" * 64),
+        ]
+        self.assertEqual(matching_rows(map(json.dumps, rows), jobs, revisions), ([match], {jobs[0]}))
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            matching_rows(map(json.dumps, [match, match]), jobs, revisions)
 
     def test_expert_inserts_m24_bolt_with_decoys(self):
         from rc_engine.packs import load_packs

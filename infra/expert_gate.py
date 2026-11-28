@@ -4,12 +4,14 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
 from statistics import mean
+import subprocess
 
-from .suite import MOCK, PACK, PUBLIC
+from .suite import MOCK, PACK, PUBLIC, ROOT
 
 SEED_SETS = {"0–15": range(16), "100–115": range(100, 116), "9000–9031": range(9000, 9032)}
 
@@ -23,6 +25,38 @@ def engine_commit(module_file):
                 raise ValueError(f"Invalid engine commit in {marker}")
             return commit
     raise ValueError(f"No PUBLISHED_FROM alongside the imported engine at {module_file}")
+
+
+def expert_commit(exported_commit):
+    try:
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, stderr=subprocess.DEVNULL,
+        ).strip()
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        commit = exported_commit
+    if not commit or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("Git HEAD is unavailable; pass --expert-commit from the source checkout")
+    if exported_commit and exported_commit != commit:
+        raise ValueError("--expert-commit does not match Git HEAD")
+    return commit
+
+
+def input_digest():
+    digest = sha256()
+    paths = [Path(__file__).resolve(), *(ROOT / "policy").rglob("*.py"), *PACK.rglob("*.json")]
+    for path in sorted(paths):
+        digest.update(str(path.relative_to(ROOT)).encode() + b"\0")
+        digest.update(sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def matching_rows(lines, jobs, revisions):
+    rows = [row for row in map(json.loads, lines)
+            if all(row.get(key) == value for key, value in revisions.items())]
+    seen = {(r["task"], r["seed"]) for r in rows}
+    if len(seen) != len(rows) or not seen <= set(jobs):
+        raise ValueError("Resume data does not match the requested task/seed pairs")
+    return rows, seen
 
 
 def run(job):
@@ -70,7 +104,7 @@ def aggregate(rows):
                 mean_phase_steps={phase: steps / len(rows) for phase, steps in phase_steps.most_common()})
 
 
-def report(rows, jobs, engine_revision):
+def report(rows, jobs, revisions):
     if len(rows) != len(jobs) or {(r["task"], r["seed"]) for r in rows} != set(jobs):
         raise ValueError("The gate rows do not match the requested task/seed pairs")
     tasks, breakdown = {}, {}
@@ -80,7 +114,7 @@ def report(rows, jobs, engine_revision):
         if task in PUBLIC:
             breakdown[task] = {label: aggregate(selected) for label, seeds in SEED_SETS.items()
                                if (selected := [r for r in episodes if r["seed"] in seeds])}
-    return dict(engine_commit=engine_revision, safety_stop_mode="measure", tasks=tasks, public_seed_sets=breakdown)
+    return dict(**revisions, safety_stop_mode="measure", tasks=tasks, public_seed_sets=breakdown)
 
 
 def main():
@@ -90,6 +124,7 @@ def main():
     parser.add_argument("--seed", type=int)
     parser.add_argument("--summary", required=True, type=Path)
     parser.add_argument("--resume", type=Path)
+    parser.add_argument("--expert-commit", help="Source checkout SHA when running without Git metadata")
     args = parser.parse_args()
     public = (*SEED_SETS["0–15"], *SEED_SETS["100–115"])
     jobs = [(task, seed) for task in PUBLIC + MOCK if args.task is None or args.task == task
@@ -100,13 +135,12 @@ def main():
     import rc_engine
 
     try:
-        engine_revision = engine_commit(rc_engine.__file__)
+        revisions = dict(engine_commit=engine_commit(rc_engine.__file__),
+                         expert_commit=expert_commit(args.expert_commit), input_digest=input_digest())
+        lines = args.resume.read_text().splitlines() if args.resume else []
+        rows, seen = matching_rows(lines, jobs, revisions)
     except ValueError as exc:
         parser.error(str(exc))
-    rows = [json.loads(line) for line in args.resume.read_text().splitlines()] if args.resume else []
-    seen = {(r["task"], r["seed"]) for r in rows}
-    if len(seen) != len(rows) or not seen <= set(jobs):
-        parser.error("Resume data does not match the requested task/seed pairs")
     for row in rows:
         print(json.dumps(row), flush=True)
     pending = [job for job in jobs if job not in seen]
@@ -114,9 +148,10 @@ def main():
     for start in range(0, len(pending), batch_size):
         with ProcessPoolExecutor(max_workers=args.workers) as pool:
             for row in pool.map(run, pending[start:start + batch_size], chunksize=3):
+                row.update(revisions)
                 rows.append(row)
                 print(json.dumps(row), flush=True)
-    args.summary.write_text(json.dumps(report(rows, jobs, engine_revision), indent=2) + "\n")
+    args.summary.write_text(json.dumps(report(rows, jobs, revisions), indent=2) + "\n")
 
 
 if __name__ == "__main__":
