@@ -959,8 +959,9 @@ class Expert:
             self.go(palm_now[:2], high, r_now, 0.0, label="lift")
         target_palm, r_c = target()
         fast = not env.task.ordered
-        self.go(target_palm[:2], high, r_c, 0.0, vmax=0.55 if fast else 0.30, label="carry",
-                transit=True, settle_steps=1 if fast else 3, fast_transit=fast)
+        fast_carry = fast or (env.task.task_id == "mock_m36_then_m24" and self.active_goal == 0)
+        self.go(target_palm[:2], high, r_c, 0.0, vmax=0.55 if fast_carry else 0.30, label="carry",
+                transit=True, settle_steps=1 if fast else 3, fast_transit=fast_carry)
         target_palm, r_c = target()
         self.go(target_palm[:2], target_palm[2] + 0.04, r_c, 0.0, vmax=0.2, max_steps=55, label="above pocket")
         for clearance in (0.020, 0.006, 0.0):

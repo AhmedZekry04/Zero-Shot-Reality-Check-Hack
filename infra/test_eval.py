@@ -970,6 +970,29 @@ class EvaluationTest(unittest.TestCase):
         finally:
             expert.env.close()
 
+    def test_expert_speeds_only_the_first_ordered_nut_carry(self):
+        from rc_engine.packs import load_packs
+        from rc_engine.tasks import builtin_catalog
+
+        from policy.skills import Expert
+
+        catalog = builtin_catalog()
+        load_packs(PACK, catalog)
+        expert = Expert("mock_m36_then_m24", 0, False, False, catalog=catalog,
+                        max_steps=1200, headless=True)
+        motion = set()
+        expert.record_command = lambda current, _delta, _grip: motion.add(
+            (current.active_goal, current.phase, current.fast_transit))
+        try:
+            self.assertEqual(expert.run(9000), "success")
+            self.assertEqual({(goal, phase) for goal, phase, fast in motion if fast}, {(0, "carry")})
+            self.assertIn((1, "carry", False), motion)
+            self.assertIn((1, "lower", False), motion)
+            self.assertIn((1, "release", False), motion)
+            self.assertIsNone(expert.protective_stop)
+        finally:
+            expert.env.close()
+
     def test_expert_eval_uses_default_safety_without_an_opt_in_flag(self):
         from contextlib import redirect_stderr, redirect_stdout
         from io import StringIO
