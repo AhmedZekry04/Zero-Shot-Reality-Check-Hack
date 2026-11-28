@@ -71,8 +71,42 @@ class EvaluationTest(unittest.TestCase):
         frames = np.zeros((3, 144, 256, 3), dtype=np.uint8)
         fit = scene.refine_part(frames, ROBOT_HOME_Q, coarse)
         np.testing.assert_allclose(fit.part.position, fixture, atol=1e-7)
+        shifted = points + [0., 0.03, 0.]
+        scene.detector.landmarks.return_value = (np.stack([project(shifted, cam)[0] for cam in rig])[:, None],
+                                                 confidence, None)
+        self.assertIs(scene.refine_part(frames, ROBOT_HOME_Q, coarse), coarse)
+        scene.detector.landmarks.return_value = (xy, confidence, None)
         confidence[1] = 0.
         self.assertIs(scene.refine_part(frames, ROBOT_HOME_Q, coarse), coarse)
+
+    def test_coarse_center_accepts_wrist_and_side_without_endpoints_and_suppresses_duplicate_sku(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.camera_geometry import camera_rig, project
+        from policy.scene_perception import ScenePerception
+        from policy.skills import ROBOT_HOME_Q
+
+        scene = ScenePerception.__new__(ScenePerception)
+        scene.correction = np.zeros((3, 6))
+        scene.detector = Mock(part_ids=["bolt_m16x50", "bolt_m24x70"])
+        point = np.array([0.73, -0.15, -0.17])
+        rig = camera_rig(ROBOT_HOME_Q)
+        xy = np.repeat(np.stack([project(point, cam)[0] for cam in rig])[:, None, None], 2, axis=1)
+        xy = np.repeat(xy, 3, axis=2)
+        confidence = np.zeros((3, 2, 3))
+        confidence[1:, :, 0] = [[0.45, 0.3], [0.18, 0.15]]
+        scene.detector.landmarks.return_value = (xy, confidence, None)
+        frames = np.zeros((3, 144, 256, 3), dtype=np.uint8)
+        estimates = scene.coarse(frames, ROBOT_HOME_Q)
+        self.assertEqual(set(estimates), {"bolt_m16x50"})
+        fit = estimates["bolt_m16x50"]
+        np.testing.assert_allclose(fit.part.position, point, atol=1e-7)
+        self.assertIsNone(fit.axis)
+        self.assertIsNone(fit.yaw_rad)
+        confidence[2] = 0
+        self.assertEqual(scene.coarse(frames, ROBOT_HOME_Q), {})
 
     def test_safety_freeze_rejects_ordinary_and_mixed_receipts(self):
         from infra.collection import committed_dataset

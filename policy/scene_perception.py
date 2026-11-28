@@ -1,5 +1,6 @@
 """Stateful calibration and camera-only coarse/hover scene estimates."""
 from dataclasses import dataclass
+from itertools import combinations
 import os
 from pathlib import Path
 import re
@@ -10,10 +11,9 @@ import numpy as np
 from .camera_geometry import calibrated_rig, project, triangulate
 from .fixture_pose import estimate_fixture, seat_observations
 from .instruction_parser import PartObservation
-from .keypoints import reconstruct
 from .pose_estimator import PoseEstimator, frame_triplet
 from .side_calibration import SIZE, SideCalibrator
-from .skills import ROBOT_HOME_Q
+from .skills import ROBOT_HOME_Q, TABLE_Z
 
 _NUT_DIMENSIONS = {"nut_m24": (0.036, 0.0215), "nut_m30": (0.046, 0.0256), "nut_m36": (0.055, 0.031)}
 _HEX_ANGLES = np.arange(6) * np.pi / 3 + np.pi / 6
@@ -22,7 +22,7 @@ _HEX_ANGLES = np.arange(6) * np.pi / 3 + np.pi / 6
 @dataclass(frozen=True)
 class PartPose:
     part: PartObservation
-    axis: np.ndarray
+    axis: np.ndarray | None
     yaw_rad: float | None
     probability: float
 
@@ -68,11 +68,68 @@ def _nut_yaw(sku, pos, axis, frames, cameras, views):
 
 def _part_pose(sku, position, axis, probability, frames, cameras, views):
     kind, size, length = re.fullmatch(r"(bolt|nut|washer)_m(\d+)(?:x(\d+))?", sku).groups()
-    angle = float(np.arctan2(axis[1], axis[0])) if kind == "bolt" and np.linalg.norm(axis[:2]) > 0.25 else None
-    if kind == "nut":
+    angle = None
+    if axis is not None and kind == "bolt" and np.linalg.norm(axis[:2]) > 0.25:
+        angle = float(np.arctan2(axis[1], axis[0]))
+    if axis is not None and kind == "nut":
         angle = _nut_yaw(sku, position, axis, frames, cameras, views)
     return PartPose(PartObservation(sku, kind, int(size), tuple(position), int(length) if length else None),
                     axis, angle, float(probability))
+
+
+def _error(point, pixels, cameras):
+    return np.array([np.linalg.norm((project(point, cam)[0] - pixel) * SIZE)
+                     for cam, pixel in zip(cameras, pixels, strict=True)])
+
+
+def _center(pixels, confidence, cameras, *, wrist_required=False, prior=None):
+    """Select a geometrically consistent pair, then use any agreeing third view."""
+    best = None
+    weight = confidence * ([1., 4., 1.] if wrist_required else [1., 1.5, 1.])
+    for i, j in combinations(np.flatnonzero(confidence >= 0.08), 2):
+        pair = [i, j]
+        if max(confidence[pair]) < 0.25 or (wrist_required and (1 not in pair or confidence[1] < 0.25)):
+            continue
+        point = triangulate(pixels[pair], cameras[pair], weight[pair])
+        if point is None or not np.isfinite(point).all():
+            continue
+        if not (0.35 < point[0] < 1.02 and -0.53 < point[1] < 0.43 and
+                TABLE_Z - 0.009 < point[2] < TABLE_Z + 0.22):
+            continue
+        errors = _error(point, pixels, cameras)
+        if max(errors[pair]) > 3.25:
+            continue
+        agree = (errors <= 3.25) & (confidence >= 0.08)
+        score = float(weight[agree] @ (1 - errors[agree] / 7))
+        if best is None or score > best[0]:
+            best = score, point, agree
+    if best is None:
+        return None
+    _, point, agree = best
+    if agree.sum() == 3:
+        updated = triangulate(pixels[agree], cameras[agree], weight[agree])
+        if updated is not None and np.linalg.norm(updated - point) <= 0.009:
+            point = updated
+    if prior is not None and np.linalg.norm(point - prior) > 0.012:
+        return None
+    return point, agree
+
+
+def _axis(pixels, confidence, cameras, support, center, sku):
+    endpoints = []
+    for k in (1, 2):
+        use = support & (confidence[:, k] >= 0.15)
+        point = triangulate(pixels[use, k], cameras[use], confidence[use, k])
+        if point is None or max(_error(point, pixels[use, k], cameras[use])) > 5:
+            return None
+        endpoints.append(point)
+    length = float(sku.rsplit("x", 1)[1]) / 1000 if sku.startswith("bolt_") else 0.07
+    direction = endpoints[1] - endpoints[0]
+    span = np.linalg.norm(direction)
+    if not 0.40 * length < span < 1.7 * length or np.linalg.norm(np.mean(endpoints, axis=0) - center) > 0.025:
+        return None
+    axis = direction / span
+    return -axis if not sku.startswith("bolt_") and axis[2] < 0 else axis
 
 
 class ScenePerception:
@@ -96,9 +153,24 @@ class ScenePerception:
     def coarse(self, frames, joints):
         cameras = self.rig(joints)
         xy, confidence, _ = self.detector.landmarks(frames)
-        scores, xyz, axis = reconstruct(xy, confidence, cameras, goal=True)
-        return {sku: _part_pose(sku, p, a, score, frames, cameras, (0, 2)) for sku, p, a, score
-                in zip(self.detector.part_ids, xyz, axis, scores, strict=True) if score >= 0.5}
+        candidates = []
+        for k, sku in enumerate(self.detector.part_ids):
+            fit = _center(xy[:, k, 0], confidence[:, k, 0], cameras)
+            if fit is None:
+                continue
+            p, support = fit
+            weight = confidence[support, k, 0]
+            rank = float(weight.sum() - 0.08 * _error(p, xy[support, k, 0], cameras[support]).sum())
+            candidates.append((rank, sku, k, p, support))
+        result = {}
+        for _, sku, k, p, support in sorted(candidates, key=lambda row: row[0], reverse=True):
+            if any(other.part.kind == sku.split("_", 1)[0] and np.linalg.norm(p - other.part.position) < 0.025
+                   for other in result.values()):
+                continue
+            axis = _axis(xy[:, k], confidence[:, k], cameras, support, p, sku)
+            result[sku] = _part_pose(sku, p, axis, max(confidence[support, k, 0]), frames, cameras,
+                                     tuple(np.flatnonzero(support)))
+        return result
 
     def start(self, obs):
         """Calibrate at HOME; pass each PartPose.part and the returned seats to the parser."""
@@ -116,25 +188,14 @@ class ScenePerception:
         part = self.detector.part_ids.index(sku)
         cameras = self.rig(joints)
         xy, confidences, _ = self.detector.landmarks(frames)
-        points = []
-        for pixels, confidence in zip(xy[:, part].transpose(1, 0, 2), confidences[:, part].T, strict=True):
-            use = confidence >= 0.45
-            if not use[1] or use.sum() < 2:
-                return coarse
-            weights = confidence * [1., 5., 1.]
-            point = triangulate(pixels[use], cameras[use], weights[use])
-            if point is None:
-                return coarse
-            errors = [np.linalg.norm((project(point, c)[0] - pixel) * SIZE)
-                      for c, pixel in zip(cameras[use], pixels[use], strict=True)]
-            if max(errors) > 6:
-                return coarse
-            points.append(point)
-        axis = points[2] - points[1]
-        length = np.linalg.norm(axis)
-        if length < 0.012 or np.linalg.norm(points[0] - coarse.part.position) > 0.065:
+        fit = _center(xy[:, part, 0], confidences[:, part, 0], cameras,
+                      wrist_required=True, prior=coarse.part.position)
+        if fit is None:
             return coarse
-        return _part_pose(sku, points[0], axis / length, coarse.probability, frames, cameras, (1,))
+        point, support = fit
+        axis = _axis(xy[:, part], confidences[:, part], cameras, support, point, sku)
+        return _part_pose(sku, point, axis if axis is not None else coarse.axis,
+                          coarse.probability, frames, cameras, (1,))
 
     def refine_fixture(self, frames, joints):
         """Add a wrist silhouette to the fixed bench cameras while approaching a seat."""

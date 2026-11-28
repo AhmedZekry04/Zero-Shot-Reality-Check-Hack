@@ -1,6 +1,6 @@
 """Cache a4979fc HOME and pre-contact views and benchmark camera-only estimates."""
 import argparse
-from collections import defaultdict
+from collections import Counter, defaultdict
 import json
 from pathlib import Path
 import time
@@ -134,6 +134,7 @@ def fixture_rows(fixture, truth, label, task, seed):
 def evaluate(root, weights):
     model = ScenePerception(weights, device="cpu")
     timings, rows = defaultdict(list), []
+    unmatched = Counter()
     for task in PUBLIC + MOCK:
         paths = sorted((root / task).glob("*.npz"))
         catalog = builtin_catalog()
@@ -155,6 +156,7 @@ def evaluate(root, weights):
                                  for s, a in zip(d["names"], d["axes"], strict=True)]
             timing(model.calibrate, timings, "calibrate_with_fixture", frames, joints)
             coarse = timing(model.coarse, timings, "coarse", frames, joints)
+            unmatched.update(sku.split("_", 1)[0] for sku in set(coarse) - set(d["names"]))
             fixture_refined = (timing(model.refine_fixture, timings, "refine_fixture", d["seat_frame"], d["seat_q"])
                                if d["seat_valid"] else model.fixture)
             rows.extend(fixture_rows(model.fixture, d["fixture"], "coarse", task, seed))
@@ -169,7 +171,7 @@ def evaluate(root, weights):
                                          stage == "wrist" and refined is not fit))
         env.close()
         print(f"Scored {task}: {len(paths)} episodes", flush=True)
-    return dict(rows=rows, timings=timings)
+    return dict(rows=rows, timings=timings, unmatched_task_sku=unmatched)
 
 
 def evaluate_recorder(root, weights):
