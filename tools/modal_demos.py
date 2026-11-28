@@ -5,9 +5,11 @@ from pathlib import Path
 
 import modal
 
+from tools.demo_subset import build_subset
 from tools.generate_demos import DISTRACTORS, ROOT, generate, merge_shards, pick_variants, shard_arguments, verify_merged
 
-ENGINE = Path(os.environ.get("RC_ENGINE_DIR", Path.home() / "data" / "reality-check-practice" / "engine"))
+ENGINE = Path(os.environ.get("RC_ENGINE_DIR", Path.home() / "data" / "rc-pack-a4979fc" /
+                             "reality-check-practice" / "engine"))
 if modal.is_local() and not (ENGINE / "rc_engine").is_dir():
     raise FileNotFoundError(f"RC_ENGINE_DIR must contain rc_engine: {ENGINE}")
 
@@ -67,11 +69,28 @@ def merge(run):
     return report
 
 
+@app.function(image=image, cpu=4, memory=8192, volumes={str(MOUNT): volume}, timeout=14400)
+def subset(run, budget):
+    volume.reload()
+    target = run_path(run)
+    source = target / "merged"
+    out = target / f"subset-{budget}"
+    report = build_subset(source, out, budget, f"modal://zeroshot-lerobot-demos/{run}/merged")
+    volume.commit()
+    return report
+
+
 @app.local_entrypoint()
 def main(run: str, seed_start: int = 0, seed_stop: int = 5, variants: str = "all",
          episodes_per_variant: int = 5, seeds_per_worker: int = 25, noise: float = 0.05,
          combine: bool = False, merge_only: bool = False, report_out: str = "",
-         extra_distractors: bool = False, backend: str = "gpu", successful_per_variant: int = 0):
+         extra_distractors: bool = False, backend: str = "gpu", successful_per_variant: int = 0,
+         subset_budget_bytes: int = 0):
+    if subset_budget_bytes:
+        if subset_budget_bytes < 0 or combine or merge_only:
+            raise ValueError("a subset requires a positive byte budget and an existing merge")
+        print(json.dumps(subset.remote(run, subset_budget_bytes), indent=2))
+        return
     workers = {"gpu": worker, "cpu": cpu_worker}
     if backend not in workers:
         raise ValueError("backend must be gpu or cpu")
@@ -88,6 +107,7 @@ def main(run: str, seed_start: int = 0, seed_stop: int = 5, variants: str = "all
         unit = "GPU" if backend == "gpu" else "CPU worker"
         print(f"{successful}/{attempted} successes; {hours:.4f} active {unit}-hours; "
               f"{successful / hours:.1f} successful episodes/{unit}-hour")
+        print(f"protective stops: {sum(r['protective_stops'] for r in reports)}")
         if report_out:
             Path(report_out).write_text(json.dumps(reports, indent=2) + "\n")
         underfilled = [r["variant"] for r in reports if r["successful"] < successful_per_variant]

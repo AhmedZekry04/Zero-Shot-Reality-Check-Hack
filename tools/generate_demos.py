@@ -80,11 +80,12 @@ def generate(variant, start, stop, limit, out, noise=0.05, profile=PROFILE, *,
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
     from PIL import Image
     from tools.expert import Expert
-    from tools.training_sim import TrainingEnv, load_profile, load_tasks
+    from tools.training_sim import RejectedLayout, TrainingEnv, engine_revision, load_profile, load_tasks
 
     if not (0 <= start < stop and limit >= 0 and success_limit >= 0 and 0 <= noise <= 1):
         raise ValueError("invalid seed range, episode limit, or DART noise fraction")
     tick = time.perf_counter()
+    revision = engine_revision()
     renderer = gl_renderer(require_nvidia=render_backend == "egl") if render_backend else None
     if renderer:
         print(f"{variant}: {render_backend} renderer: {renderer}", flush=True)
@@ -99,11 +100,18 @@ def generate(variant, start, stop, limit, out, noise=0.05, profile=PROFILE, *,
         for seed in range(start, min(stop, start + limit) if limit else stop):
             env.render = False
             expert.record = None
-            status = expert.run(seed)
-            item = {"seed": seed, "success": status == "success", "steps": expert.steps,
+            try:
+                status = expert.run(seed)
+            except RejectedLayout as exc:
+                episodes.append({"seed": seed, "success": False, "status": "rejected_layout", "reason": str(exc)})
+                print(f"{variant} seed={seed} rejected_layout: {exc}", flush=True)
+                continue
+            item = {"seed": seed, "success": status == "success", "status": status, "steps": expert.steps,
                     "score": expert.score, "room": env.episode.room, "instruction": expert.instruction,
                     "dart_joint_limit_rad": 0.05, "dart_sigma_fraction": noise,
                     "dart_seed_sequence": [seed, 7919], "dart_noisy_move_steps_only": True}
+            if status == "protective_stop":
+                item["protective_stop"] = env.protective_stop
             if item["success"]:
                 if ds is None:
                     ds = dataset_at(out / "dataset", LeRobotDataset)
@@ -112,9 +120,6 @@ def generate(variant, start, stop, limit, out, noise=0.05, profile=PROFILE, *,
 
                 def record(obs, action, done, clean, executed):
                     nonlocal n
-                    if n == 0 and not (out / "sample-left.png").exists():
-                        for cam in CAMERAS:
-                            Image.fromarray(obs.images[cam]).save(out / f"sample-{cam}.png")
                     n += 1
                     noise_squares.append(float(np.mean((executed - clean) ** 2)))
                     ds.add_frame({
@@ -126,14 +131,34 @@ def generate(variant, start, stop, limit, out, noise=0.05, profile=PROFILE, *,
                     })
 
                 item["episode_index"] = ds.num_episodes
-                expert.record = record
+                keep_sample = ds.num_episodes == 0
+                sample = {}
+
+                def record_with_sample(obs, *args):
+                    if keep_sample and not sample:
+                        sample.update({cam: obs.images[cam].copy() for cam in CAMERAS})
+                    record(obs, *args)
+
+                expert.record = record_with_sample
                 env.render = True
-                if expert.run(seed) != "success" or n != item["steps"]:
+                replay = expert.run(seed)
+                if replay == "protective_stop":
+                    ds.clear_episode_buffer(delete_images=True)
+                    item.update(success=False, status=replay, protective_stop=env.protective_stop)
+                    del item["episode_index"]
+                elif replay != "success" or n != item["steps"]:
                     raise RuntimeError(f"rendered replay diverged from seed {seed} physics screening")
-                ds.save_episode()
-                item["dart_rms_rad"] = float(np.sqrt(np.mean(noise_squares)))
+                else:
+                    ds.save_episode()
+                    item["dart_rms_rad"] = float(np.sqrt(np.mean(noise_squares)))
+                    item["goal_capture"] = env.episode_goal.capture
+                    if keep_sample:
+                        for cam in CAMERAS:
+                            Image.fromarray(sample[cam]).save(out / f"sample-{cam}.png")
+                        for cam, image in env.episode_goal.frames().items():
+                            Image.fromarray(image).save(out / f"sample-goal-{cam}.png")
             episodes.append(item)
-            print(f"{variant} seed={seed} {status} steps={item['steps']} score={item['score']:.2f}", flush=True)
+            print(f"{variant} seed={seed} {item['status']} steps={item['steps']} score={item['score']:.2f}", flush=True)
             if success_limit and ds is not None and ds.num_episodes >= success_limit:
                 break
     finally:
@@ -142,11 +167,14 @@ def generate(variant, start, stop, limit, out, noise=0.05, profile=PROFILE, *,
             ds.finalize()
     report = {"variant": variant, "seed_start": start, "seed_stop": stop,
               "attempted": len(episodes), "successful": sum(ep["success"] for ep in episodes),
+              "engine_revision": revision,
+              "protective_stops": sum(ep["status"] == "protective_stop" for ep in episodes),
               "worker_seconds": time.perf_counter() - tick, "episodes": episodes,
               "render_backend": render_backend, "renderer": renderer,
               "extra_distractors": distractors is not None}
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    print(f"{variant}: {report['successful']}/{report['attempted']} successes", flush=True)
+    print(f"{variant}: {report['successful']}/{report['attempted']} successes; "
+          f"{report['protective_stops']} protective stops", flush=True)
     return report
 
 
@@ -160,8 +188,10 @@ def merge_shards(shards, out):
     included = []
     provenance = []
     seen = set()
+    revisions = set()
     for shard in sorted(shards):
         report = json.loads((shard / "report.json").read_text())
+        revisions.add(report.get("engine_revision"))
         for ep in report["episodes"]:
             key = report["variant"], ep["seed"]
             if key in seen:
@@ -173,9 +203,12 @@ def merge_shards(shards, out):
             included.append(shard / "dataset")
     if not included:
         raise ValueError("no successful episodes in selected shards")
+    if len(revisions) != 1 or None in revisions:
+        raise ValueError("merge requires shards from the same safety-enabled engine revision")
     aggregate_datasets([f"training/{p.parent.name}" for p in included], "training/merged",
                        roots=included, aggr_root=out)
     (out / "dart_provenance.json").write_text(json.dumps(provenance, indent=2) + "\n")
+    (out / "engine_revision.txt").write_text(revisions.pop() + "\n")
 
 
 def verify_merged(out):

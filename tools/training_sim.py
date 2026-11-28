@@ -1,14 +1,37 @@
 """Training-only adaptation of an unmodified practice engine checkout."""
 from contextlib import contextmanager
 from dataclasses import replace
+from hashlib import sha256
 import json
 from pathlib import Path
 from unittest.mock import patch
 
+import mujoco
+import numpy as np
+
+from rc_engine.arm_limits import JOINT_RANGES, plane_violation
+from rc_engine.embodiment import HOME_Q, TOOL_MOUNT_YAW
 from rc_engine.tasks import variation
 from rc_engine.tasks.tabletop import (
-    FIXTURE_SPEC, SPAWN_REACH, TableTask, TabletopEnv, _load_kit, parse_clutter, seats_for,
+    FIXTURE_SPEC, GOAL_ARM_Q, SPAWN_REACH, SPAWN_X, SPAWN_Y, TableTask, TabletopEnv,
+    _load_kit, parse_clutter, seats_for,
 )
+import rc_engine.arm_limits as arm_limits
+import rc_engine.tasks.tabletop as tabletop
+
+
+class RejectedLayout(Exception):
+    pass
+
+
+def engine_revision():
+    if not (np.array_equal(GOAL_ARM_Q, HOME_Q) and TOOL_MOUNT_YAW == 7 * np.pi / 8
+            and SPAWN_X[1] <= 0.95 and SPAWN_Y[0] >= -0.60):
+        raise RuntimeError("use the a4979fc or newer practice pack with HOME goal views and the narrowed spawn area")
+    digest = sha256()
+    for module in (arm_limits, tabletop):
+        digest.update(Path(module.__file__).read_bytes())
+    return digest.hexdigest()
 
 
 def load_tasks(path, distractors=None):
@@ -51,6 +74,37 @@ class TrainingEnv(TabletopEnv):
     def __init__(self, task, training_profile):
         super().__init__(task)
         self.training_profile = training_profile
+        self._reach_model = None
+
+    def _reachable(self, point):
+        m = self.model
+        if m is not self._reach_model:
+            self._reach_model = m
+            self._reach_data = mujoco.MjData(m)
+            self._reach_jac = np.zeros((3, m.nv))
+        d, jac = self._reach_data, self._reach_jac
+        lo, hi = self.ctrl_range[:6].T.copy()
+        for joint, (minimum, maximum) in JOINT_RANGES.values():
+            lo[joint] = max(lo[joint], minimum)
+            hi[joint] = min(hi[joint], maximum)
+        d.qpos[:6] = HOME_Q
+        for _ in range(60):
+            mujoco.mj_kinematics(m, d)
+            mujoco.mj_comPos(m, d)
+            err = point - d.site_xpos[self.tip]
+            if np.linalg.norm(err) < 0.008:
+                return plane_violation(self._box.points(d)) is None
+            mujoco.mj_jacSite(m, d, jac, None, self.tip)
+            j = jac[:, :6]
+            dq = j.T @ np.linalg.solve(j @ j.T + 1e-3 * np.eye(3), err)
+            d.qpos[:6] = np.clip(d.qpos[:6] + np.clip(dq, -0.15, 0.15), lo, hi)
+        return False
+
+    def _reachable_seats(self, pose):
+        seats = seats_for(self.task.fixture_spec or FIXTURE_SPEC, pose)
+        return all(np.hypot(*seats[g.seat].xy) <= SPAWN_REACH
+                   and self._reachable(np.r_[seats[g.seat].xy, seats[g.seat].top_z + 0.09])
+                   for g in self.task.goals if g.seat)
 
     @contextmanager
     def _training_options(self):
@@ -61,9 +115,7 @@ class TrainingEnv(TabletopEnv):
             def reachable(pose, part_shapes):
                 if not clear_of(pose, part_shapes):
                     return False
-                seats = seats_for(self.task.fixture_spec or FIXTURE_SPEC, pose)
-                return all(seats[g.seat].xy[0] ** 2 + seats[g.seat].xy[1] ** 2 <= SPAWN_REACH ** 2
-                           for g in self.task.goals if g.seat)
+                return self._reachable_seats(pose)
 
             return draw_fixture(ep, selected, shapes, reachable, tries)
 
@@ -76,3 +128,18 @@ class TrainingEnv(TabletopEnv):
     def reset(self, seed, options=None):
         with self._training_options():
             return super().reset(seed, options)
+
+    def _draw_episode(self, seed, profile_name, room=None):
+        ep, layout = super()._draw_episode(seed, profile_name, room)
+        if self.training_profile is not None:
+            if not self._reachable_seats(ep.fixture):
+                raise RejectedLayout("no reachable fixture pose")
+            for name, start in layout.items():
+                if any(not (SPAWN_X[0] + r <= p[0] <= SPAWN_X[1] - r
+                            and SPAWN_Y[0] + r <= p[1] <= SPAWN_Y[1] - r
+                            and np.hypot(*p) <= SPAWN_REACH - r)
+                       for a, b, r in start.shape(self._parts[name].part).caps for p in (a, b)):
+                    raise RejectedLayout(f"{name} outline is outside the spawn area")
+                if not self._reachable(start.pos + [0, 0, 0.06]):
+                    raise RejectedLayout(f"{name} has no reachable approach")
+        return ep, layout

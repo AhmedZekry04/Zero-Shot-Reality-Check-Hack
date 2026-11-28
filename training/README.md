@@ -1,6 +1,6 @@
 # Fastener demo generation
 
-The generator runs privileged MuJoCo physics separately from the policy. Point it at the practice bundle's **engine directory** (the directory containing `rc_engine/`). The organizer's zip is preferred: its gripper mounting differs from the GitHub engine. Do not mix engine versions under the same run name.
+The generator runs privileged MuJoCo physics separately from the policy. Point it at the organizer's **a4979fc practice engine** (the directory containing `rc_engine/`). It requires HOME goal capture, the 7π/8 mount, the new spawn bounds and the always-on SafetyBox. Do not use old demonstrations or mix engine versions under the same run name.
 
 ## Modal
 
@@ -23,11 +23,19 @@ GPU workers try L4, A10, and T4 in order and require an NVIDIA EGL context. Over
 For a balanced baseline, use a fresh run name and a wider seed range:
 
 ```sh
-modal run -m tools.modal_demos --run zip-baseline --seed-start 10000 --seed-stop 10400 \
+modal run -m tools.modal_demos --run zip-a4979fc-baseline --seed-start 10000 --seed-stop 10400 \
   --successful-per-variant 44 --combine
 ```
 
 With a success quota, each variant uses one worker and consumes only as many seeds as needed. This overrides the attempt cap and the shard size; reaching the end of the seed range below quota prevents automatic merge.
+
+After merging, a size-limited LeRobot subset can be built on the Volume without downloading the full dataset:
+
+```sh
+modal run -m tools.modal_demos --run zip-a4979fc-baseline --subset-budget-bytes 1000000000
+```
+
+The subset prioritizes one whole episode per variant, then fills remaining space with the least expensive episodes by encoded video size. Its manifest records the full Modal path and its DART provenance maps each subset episode back to the full dataset.
 
 The pilot's active GPU-hours sum worker generation durations and exclude image build and queueing. Divide an episode target by **successful** episodes/GPU-hour, then multiply by the workspace's hourly GPU, CPU, and memory rates; a task without successes has no scaling estimate. A balanced training set may cost more than the aggregate extrapolation if hard variants are underrepresented.
 
@@ -40,11 +48,18 @@ MUJOCO_GL=osmesa python -m tools.generate_demos --engine-dir /path/to/practice/e
   --variants train_m33w_bore_m16 --seed-start 100 --seed-stop 101 --out /path/to/output
 ```
 
-The 23 training variants cover legal fit pairs for the seven primary kit parts, all seven tray placements, washer stacking and ordered two- and three-part tasks. M12–M20 nuts and washers are clutter, not separate task targets. The wider profile uses the practice engine's collision rejection and rejects seat centers outside its spawn reach. The four room assets vary wall appearance; the tabletop's existing texture is tinted, not replaced.
+The 23 training variants cover legal fit pairs for the seven primary kit parts, all seven tray placements, washer stacking and ordered two- and three-part tasks. M12–M20 nuts and washers are clutter, not separate task targets. The wider profile uses engine collision rejection, checks part outlines against the spawn region, and rejects layouts without a joint- and box-constrained kinematic approach to each required part and seat. The four room assets vary wall appearance; the tabletop's existing texture is tinted, not replaced.
 
-The dataset uses three 640×360 RGB videos at 20 Hz. A failed screening attempt is not recorded. A successful rollout is replayed with the same seed and action noise; the generator rejects a replay that changes the outcome or frame count. The observation is from the noisy trajectory, but the arm label is the predicted next measured absolute joint pose after a clean, one-step MuJoCo servo rollout from the same state. The gripper label is the current command. Shard reports and merged `dart_provenance.json` track the noise configuration and realized RMS.
+The dataset uses three 640×360 RGB videos at 20 Hz. A failed screening attempt is not recorded. A successful rollout is replayed with the same seed and action noise; the generator rejects a replay that changes the outcome or frame count. The observation is from the noisy trajectory, but the arm label is the predicted next measured absolute joint pose after a clean, one-step MuJoCo servo rollout from the same state. The gripper label is the current command. Both clean and DART-perturbed moves are previewed against the SafetyBox, including flange speed at physics substeps. Any engine protective stop is discarded and counted. Shard reports and merged `dart_provenance.json` track the noise configuration, realized RMS and goal-capture pose. Goal sample PNGs stay separate from LeRobot observations so its feature schema matches the real data.
 
-The real LeRobot dataset has the same absolute next-measured target convention; training can use `tools.train_augment.measured_delta` for both sources if it needs deltas. Use `augment_rgb` on decoded frames from either source during training only. Start with 10–20% real samples and evaluate on held-out scenes and task compositions before claiming a benefit from the wider variation.
+The BC trainer in the v13 policy image takes two local datasets:
+
+```sh
+python -m tools.train_bc --data /work/sim --real-data /work/reality-check-dataset \
+  --real-fraction 0.15 --out /work/weights
+```
+
+It allocates 10–20% real samples in each batch, applies JPEG, blur and sensor noise to both sources only during training, and converts both datasets' absolute next-measured arm targets to deltas while retaining absolute gripper targets. Whole episodes are held out for validation. `policy.bc:BCPolicy` can load the resulting checkpoint; the default starter entry point is unchanged. Evaluate on held-out scenes and task compositions before claiming a benefit from the wider variation.
 
 ## Optional extra distractors
 

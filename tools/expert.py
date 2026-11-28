@@ -6,15 +6,17 @@ import math
 import mujoco
 import numpy as np
 
+from rc_engine.arm_limits import JOINT_RANGES, STOP_SPEED, box_margin, joint_violation
 from rc_engine.schema import JointDelta
 from rc_engine.tasks import builtin_catalog
-from rc_engine.tasks.tabletop import CONTROL_DT
+from rc_engine.tasks.tabletop import CONTROL_DT, SUBSTEPS, _ARM_KP, _ARM_KV, _LOOKAHEAD_ALPHA
 from rc_engine.tasks.variation import gap, shape_of
 
 MAXD = np.full(6, 0.05)  # v13 / real arm: every joint clamped to 0.05 rad per 50 ms step
 DOWN, UP = np.array([0.0, 0.0, -1.0]), np.array([0.0, 0.0, 1.0])
 TABLE_Z = 0.0
 MAX_STEPS = 1200
+BOX_MARGIN = 0.015
 
 
 class EpisodeDone(Exception):
@@ -56,7 +58,11 @@ class Expert:
     def _bind_model(self):
         self.m, self.tip = self.env.model, self.env.tip
         self.ikd = mujoco.MjData(self.m)
-        self.label_data = mujoco.MjData(self.m) if self.record else None
+        self.servo_data = mujoco.MjData(self.m)
+        self.safe_lo, self.safe_hi = self.env.ctrl_range[:6].T.copy()
+        for joint, (lo, hi) in JOINT_RANGES.values():
+            self.safe_lo[joint] = max(self.safe_lo[joint], lo + 0.01)
+            self.safe_hi[joint] = min(self.safe_hi[joint], hi - 0.01)
         self.jacp, self.jacr = np.zeros((3, self.m.nv)), np.zeros((3, self.m.nv))
 
     # ------------------------------------------------------------------ kinematics
@@ -68,7 +74,7 @@ class Expert:
 
     def ik(self, q, p_des, r_des, iters=8):
         q = q.copy()
-        lo, hi = self.env.ctrl_range[:6].T
+        lo, hi = self.safe_lo, self.safe_hi
         for _ in range(iters):
             p, r = self.fk(q)
             e_r = rotation_error(r_des, r)
@@ -76,7 +82,16 @@ class Expert:
             jac = np.vstack([self.jacp[:, :6], self.jacr[:, :6]])
             e = np.concatenate([p_des - p, 0.6 * e_r])
             dq = jac.T @ np.linalg.solve(jac @ jac.T + 1e-4 * np.eye(6), e)
-            q = np.clip(q + np.clip(dq, -0.2, 0.2), lo, hi)
+            dq = np.clip(dq, -0.2, 0.2)
+            minimum = min(BOX_MARGIN, box_margin(self.env._box.points(self.ikd)))
+            for scale in (1.0, 0.5, 0.25, 0.125):
+                candidate = np.clip(q + scale * dq, lo, hi)
+                self.fk(candidate)
+                if box_margin(self.env._box.points(self.ikd)) >= minimum:
+                    q = candidate
+                    break
+            else:
+                break
         return q
 
     def palm(self):
@@ -138,27 +153,72 @@ class Expert:
         return top
 
     # ------------------------------------------------------------------ execution + recording
-    def clean_next_joints(self, dq, grip):
-        env, scratch = self.env, self.label_data
-        mujoco.mj_copyData(scratch, self.m, env.data)
+    def servo_inputs(self, dq, grip):
+        env = self.env
+        dq = np.clip(dq, -MAXD, MAXD)
         lo, hi = env.ctrl_range[:6].T
         target = np.clip(env.target + dq, lo, hi)
         scale, _, _ = env._speed.scale_step(env.target, target - env.target)
         target = env.target + scale * (target - env.target)
-        control = env.grip_closed_ctrl + grip * (env.grip_open_ctrl - env.grip_closed_ctrl)
-        env._drive(scratch, target, env.q_cmd, dq * (scale / CONTROL_DT), control)
+        return target, dq * (scale / CONTROL_DT), env.grip_closed_ctrl + grip * (
+            env.grip_open_ctrl - env.grip_closed_ctrl)
+
+    def clean_next_joints(self, dq, grip):
+        env, scratch = self.env, self.servo_data
+        mujoco.mj_copyData(scratch, self.m, env.data)
+        target, velocity, control = self.servo_inputs(dq, grip)
+        env._drive(scratch, target, env.q_cmd, velocity, control)
         return scratch.qpos[:6].copy()
+
+    def preview_step(self, dq, grip, speed_limit, margin):
+        env, scratch = self.env, self.servo_data
+        box = env._box
+        mujoco.mj_copyData(scratch, self.m, env.data)
+        target, velocity, control = self.servo_inputs(dq, grip)
+        q_cmd = env.q_cmd.copy()
+        lo, hi = env.ctrl_range[:6].T
+        scratch.ctrl[env.grip_act] = control
+
+        def safe():
+            return (not joint_violation(scratch.qpos[box.qadr])
+                    and box_margin(box.points(scratch)) >= margin and box.speed(scratch) <= speed_limit)
+
+        for _ in range(SUBSTEPS):
+            q_cmd += _LOOKAHEAD_ALPHA * (target - q_cmd)
+            scratch.ctrl[:6] = np.clip(q_cmd + (_ARM_KV / _ARM_KP) * velocity, lo, hi)
+            mujoco.mj_step(self.m, scratch)
+            if not safe():
+                return None
+        mujoco.mj_kinematics(self.m, scratch)
+        mujoco.mj_comPos(self.m, scratch)
+        mujoco.mj_comVel(self.m, scratch)
+        if safe():
+            return scratch.qpos[:6].copy()
+
+    def safe_step(self, dq, grip):
+        env = self.env
+        dq = np.clip(env.target + dq, self.safe_lo, self.safe_hi) - env.target
+        dq = np.clip(dq, -MAXD, MAXD)
+        brake = np.clip(env.data.qpos[:6] - env.target, -MAXD, MAXD)
+        reverse = np.clip(brake - 0.02 * env.data.qvel[:6], -MAXD, MAXD)
+        candidates = (dq, 0.7 * dq, 0.4 * dq, np.zeros(6), brake, reverse, -0.4 * dq)
+        for speed_limit, margin in ((0.85 * STOP_SPEED, 0.006), (STOP_SPEED, 0.0)):
+            for candidate in candidates:
+                if (joints := self.preview_step(candidate, grip, speed_limit, margin)) is not None:
+                    return candidate, joints
+        self.safety_blocked = True
+        raise EpisodeDone
 
     def step(self, dq, grip, noisy):
         raw = self.raw
-        exe = dq
+        clean, clean_next = self.safe_step(dq, grip)
+        exe = clean
         if noisy and self.noise > 0:
             exe = np.clip(dq + self.rng.normal(0.0, self.noise, 6) * MAXD, -MAXD, MAXD)
-        clean_next = self.clean_next_joints(dq, grip) if self.record and not np.array_equal(dq, exe) else None
+            exe, _ = self.safe_step(exe, grip)
         res = self.env.step(JointDelta(tuple(float(v) for v in exe), float(grip)))
         if self.record:
-            joints = res.obs.joint_pos if clean_next is None else clean_next
-            self.record(raw, np.r_[joints, grip].astype(np.float32), res.done, dq, exe)
+            self.record(raw, np.r_[clean_next, grip].astype(np.float32), res.done, clean, exe)
         self.raw, self.steps, self.score = res.obs, self.steps + 1, res.score
         self.q_tgt = self.env.target.copy()
         if res.success:
@@ -300,13 +360,15 @@ class Expert:
     def orient_for_pick(self):
         palm, orient = self.palm()
         high = max(palm[2], 0.34)
+        xy = np.clip(palm[:2], [0.49, -0.37], [0.66, -0.15])
         self.go(palm[:2], high, orient, 1.0, max_steps=42, label="clear for pick")
+        self.go(xy, high, orient, 1.0, max_steps=42, label="center for pick")
         delta = rotation_error(self.home_r, orient)
         angle = np.linalg.norm(delta)
         if angle > 0.01:
             for fraction in np.linspace(0, 1, math.ceil(angle / 0.30) + 1)[1:]:
                 desired = rotation(delta / angle, fraction * angle) @ orient
-                self.go(palm[:2], high, desired, 1.0, rot_tol=0.08, max_steps=18, label="orient for pick")
+                self.go(xy, high, desired, 1.0, rot_tol=0.08, max_steps=18, label="orient for pick")
 
     def stage_edge_nut(self, name):
         env = self.env
@@ -336,7 +398,7 @@ class Expert:
         axis = np.cross(UP, closing)
         axis /= np.linalg.norm(axis)
         origin = np.array(env.task.part(name).spawn.xy)
-        offsets = [(0, 0), (0, -0.10), (0.10, 0), (-0.10, 0), (0.10, -0.10), (-0.10, -0.10)]
+        offsets = [(0, 0), (0, 0.10), (-0.10, 0), (0.10, 0), (0, -0.10), (-0.10, -0.10)]
         occupied = []
         for other in [*(tp.name for tp in env.task.parts), *env.active_clutter]:
             if other != name:
@@ -474,8 +536,11 @@ class Expert:
         hole = np.array([seat.xy[0], seat.xy[1]])
         palm, r = self.palm()
         pivot = palm.copy()
-        pivot[2] = max(pivot[2], 0.34)
+        pivot[2] = max(pivot[2], 0.37)
         self.go(pivot[:2], pivot[2], r, 0.0, label="bolt clearance")
+        center = np.clip(pivot[:2], [0.49, -0.37], [0.66, -0.15])
+        if np.linalg.norm(center - pivot[:2]) > 0.025:
+            self.go(center, pivot[2], r, 0.0, label="center for bolt tilt")
         pivot, r = self.palm()
         tip, head = (env.bolt_points(name)[key] for key in ("tip", "head"))
         u = (tip - head) / np.linalg.norm(tip - head)
@@ -568,6 +633,7 @@ class Expert:
         self.q_tgt = env.target.copy()
         self.setp = self.fk(self.q_tgt)[0]
         self.steps, self.success, self.score = 0, False, 0.0
+        self.safety_blocked = False
         self.pad_tip = self.pad_tip_offset()
         self.c_loc = self.closing_axis_local()
         self.home_r = self.palm()[1]
@@ -595,4 +661,8 @@ class Expert:
             self.go(p[:2], p[2], r, 1.0, hold=30)
         except EpisodeDone:
             pass
+        if env.protective_stop is not None:
+            return "protective_stop"
+        if self.safety_blocked:
+            return "safety_blocked"
         return "success" if self.success else "fail"

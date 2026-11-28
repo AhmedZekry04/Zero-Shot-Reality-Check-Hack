@@ -2,7 +2,10 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
+from rc_engine.arm_limits import STOP_SPEED
+from rc_engine.embodiment import HOME_Q
 from rc_engine.schema import JointDelta
+from rc_engine.tasks.tabletop import GOAL_ARM_Q
 
 from tools.expert import Expert
 from tools.generate_demos import DISTRACTORS, FEATURES, PROFILE, TASKS, pick_variants, shard_arguments
@@ -21,6 +24,7 @@ class TrainingGenerationTest(unittest.TestCase):
         self.assertEqual(profile.clutter_max, 4)
         self.assertEqual(len(profile.rooms), 4)
         task = tasks["train_nut_bolt_then_tray"]
+        self.assertEqual(GOAL_ARM_Q, HOME_Q)
         self.assertTrue(task.ordered)
         self.assertEqual([g.seat for g in task.goals], ["hex_m30", "bore_m16", "tray"])
         env = TrainingEnv(task, profile)
@@ -72,6 +76,23 @@ class TrainingGenerationTest(unittest.TestCase):
                 clean = expert.clean_next_joints(delta, 0.25)
                 real = env.step(JointDelta(tuple(delta), 0.25)).obs.joint_pos
             np.testing.assert_allclose(clean, real, atol=1e-9, rtol=0)
+        finally:
+            env.close()
+
+    def test_safety_preview_limits_noisy_executed_flange_speed(self):
+        name = "train_m33w_bore_m16"
+        env = TrainingEnv(load_tasks(TASKS)[name], None)
+        env.render = False
+        try:
+            env.reset(100)
+            expert = Expert(name, 0.05, env=env)
+            expert._bind_model()
+            delta = np.array([0.05, 0.05, 0.05, 0.05, 0.05, 0])
+            self.assertIsNone(expert.preview_step(delta, 1.0, STOP_SPEED, 0.0))
+            safe, prediction = expert.safe_step(delta, 1.0)
+            step = env.step(JointDelta(tuple(safe), 1.0))
+            self.assertNotIn("protective_stop", step.limits)
+            np.testing.assert_allclose(prediction, step.obs.joint_pos, atol=1e-9, rtol=0)
         finally:
             env.close()
 
