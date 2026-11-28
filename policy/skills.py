@@ -796,7 +796,8 @@ class Expert:
         if angle > 0.01:
             for fraction in np.linspace(0, 1, math.ceil(angle / 0.30) + 1)[1:]:
                 desired = rotate(delta / angle, fraction * angle) @ orient
-                self.go(xy, high, desired, 1.0, rot_tol=0.08, max_steps=18, label="orient for pick")
+                self.go(xy, high, desired, 1.0, rot_tol=0.08, max_steps=18, label="orient for pick",
+                        settle_steps=3 if fraction == 1.0 else 2)
 
     def stage_edge_nut(self, name):
         env = self.env

@@ -829,6 +829,24 @@ class EvaluationTest(unittest.TestCase):
         expert.go.assert_not_called()
         expert.release.assert_not_called()
 
+    def test_expert_settles_only_the_final_pick_orientation_for_three_steps(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.skills import Expert, rotate
+
+        expert = Expert.__new__(Expert)
+        expert.home_r = np.eye(3)
+        expert.palm = Mock(return_value=(np.array([0.55, -0.25, 0.35]), rotate(np.array([1., 0., 0.]), 0.8)))
+        expert.go = Mock()
+
+        expert.orient_for_pick()
+
+        turns = [call for call in expert.go.call_args_list if call.kwargs["label"] == "orient for pick"]
+        self.assertEqual([call.kwargs["settle_steps"] for call in turns], [2, 2, 3])
+        np.testing.assert_allclose(turns[-1].args[2], expert.home_r, atol=1e-12)
+
     def test_expert_retries_a_missed_washer_pickup(self):
         from types import SimpleNamespace
         from unittest.mock import Mock, call
