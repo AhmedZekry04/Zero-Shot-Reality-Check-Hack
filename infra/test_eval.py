@@ -960,6 +960,23 @@ class EvaluationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not match"):
             matching_rows(map(json.dumps, [match, match]), jobs, revisions)
 
+    def test_expert_gate_ignores_git_head_of_enclosing_checkout(self):
+        from unittest.mock import patch
+
+        from . import expert_gate
+
+        checkout = Path("/checkout")
+        parent_commit, exported_commit = "a" * 40, "b" * 40
+        with patch.object(expert_gate.subprocess, "check_output", return_value=f"{checkout}\n{parent_commit}\n"):
+            with patch.object(expert_gate, "ROOT", checkout / "export"):
+                self.assertEqual(expert_gate.expert_commit(exported_commit), exported_commit)
+                with self.assertRaisesRegex(ValueError, "pass --expert-commit"):
+                    expert_gate.expert_commit(None)
+            with patch.object(expert_gate, "ROOT", checkout):
+                self.assertEqual(expert_gate.expert_commit(None), parent_commit)
+                with self.assertRaisesRegex(ValueError, "does not match Git HEAD"):
+                    expert_gate.expert_commit(exported_commit)
+
     def test_expert_inserts_m24_bolt_with_decoys(self):
         from rc_engine.packs import load_packs
         from rc_engine.tasks import builtin_catalog

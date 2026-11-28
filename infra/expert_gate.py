@@ -32,11 +32,16 @@ def engine_commit(module_file, exported_revision=None):
 
 
 def expert_commit(exported_commit):
+    commit = None
     try:
-        commit = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, stderr=subprocess.DEVNULL,
-        ).strip()
+        top, head = subprocess.check_output(
+            ["git", "rev-parse", "--show-toplevel", "HEAD"], cwd=ROOT, text=True, stderr=subprocess.DEVNULL,
+        ).splitlines()
+        if Path(top).resolve() == ROOT.resolve():
+            commit = head
     except (FileNotFoundError, subprocess.CalledProcessError):
+        pass
+    if commit is None:
         commit = exported_commit
     if not commit or not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("Git HEAD is unavailable; pass --expert-commit from the source checkout")
