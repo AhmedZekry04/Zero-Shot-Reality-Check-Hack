@@ -49,18 +49,29 @@ def _boundary(rgb):
 
 
 def _silhouette(fixture, camera):
-    projected = project(_base(_BOXES, fixture), camera)[0] * SIZE - 0.5
-    hulls = [cv2.convexHull(a.astype(np.float32), returnPoints=False).ravel() for a in projected]
+    world = _base(_BOXES, fixture)
+    forward_depth = -(world - camera[:3]) @ camera[3:12].reshape(3, 3)[:, 2]
+    projected = project(world, camera)[0] * SIZE - 0.5
+    visible = forward_depth > 0.01
+    hulls = []
+    for image, front in zip(projected, visible, strict=True):
+        indices = np.flatnonzero(front)
+        hull = cv2.convexHull(image[indices].astype(np.float32), returnPoints=False) if len(indices) >= 3 else None
+        hulls.append(indices[hull.ravel()] if hull is not None else indices)
     local, pixels = [], []
     for i in range(2):
+        if len(hulls[i]) < 3:
+            continue
         other = projected[1 - i, hulls[1 - i]].astype(np.float32)
         for a, b in zip(hulls[i], np.roll(hulls[i], 1), strict=True):
             pa, pb = projected[i, a], projected[i, b]
-            count = max(2, int(np.linalg.norm(pa - pb) / 3))
+            count = min(SIZE, max(2, int(np.linalg.norm(pa - pb) / 3)))
             line = np.linspace(_BOXES[i, a], _BOXES[i, b], count)
-            xy = project(_base(line, fixture), camera)[0] * SIZE - 0.5
-            keep = [np.all(p > 2) and np.all(p < SIZE - 3) and
-                    cv2.pointPolygonTest(other, tuple(p), True) < -0.35 for p in xy]
+            xy, in_frame = project(_base(line, fixture), camera)
+            xy = xy * SIZE - 0.5
+            keep = [valid and np.all(p > 2) and np.all(p < SIZE - 3) and
+                    (len(other) < 3 or cv2.pointPolygonTest(other, tuple(p), True) < -0.35)
+                    for p, valid in zip(xy, in_frame, strict=True)]
             local.extend(line[keep])
             pixels.extend(xy[keep])
     return np.asarray(local).reshape(-1, 3), np.asarray(pixels).reshape(-1, 2)

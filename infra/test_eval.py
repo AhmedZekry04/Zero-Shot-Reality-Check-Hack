@@ -114,6 +114,29 @@ class EvaluationTest(unittest.TestCase):
         cameras = camera_rig(ROBOT_HOME_Q)
         self.assertIsNone(estimate_fixture(np.zeros((3, 144, 256, 3), dtype=np.uint8), cameras))
 
+    def test_fixture_silhouette_bounds_sampling_at_the_camera_plane(self):
+        from unittest.mock import patch
+
+        import numpy as np
+
+        from policy.fixture_pose import SIZE, _base, _silhouette
+
+        fixture = np.array([0.59, 0., 0.])
+        rotation = np.array([[0, 0, -1], [1, 0, 0], [0, -1, 0]])
+        camera = np.r_[0.59, 0., -0.08, rotation.ravel(), 55.]
+        linspace = np.linspace
+
+        def bounded(start, end, count):
+            self.assertLessEqual(count, SIZE)
+            return linspace(start, end, count)
+
+        with patch("policy.fixture_pose.np.linspace", side_effect=bounded) as sample:
+            corners, _ = _silhouette(fixture, camera)
+            self.assertGreater(sample.call_count, 0)
+        self.assertTrue((_base(corners, fixture)[:, 0] - camera[0] > 0.01).all())
+        camera[0] += 1
+        self.assertEqual(_silhouette(fixture, camera)[0].shape, (0, 3))
+
     def test_hover_rays_refine_target_only_with_a_consistent_visible_wrist(self):
         from unittest.mock import Mock
 
