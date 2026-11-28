@@ -1192,6 +1192,40 @@ class EvaluationTest(unittest.TestCase):
                         self.assertIsNotNone(expert.grasp)
                     self.assertEqual(go.call_args_list[0].kwargs["label"], "approach bore")
 
+    def test_observed_bore_front_clearance_blocks_near_plane_before_sending_action(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.shadow_expert import BoreFrontClearanceLost, ObservedExpert
+
+        expert = ObservedExpert.__new__(ObservedExpert)
+        joints, action = np.zeros(6), np.full(6, .01)
+        expert.obs = {"proprio": {"joint_pos": joints}}
+        expert.exchange = Mock(return_value=(expert.obs, joints))
+        expert.mirror = Mock()
+        expert.grasp = None
+        expert.steps = 0
+
+        for phase, front, blocked in (("approach bore", .924, False),
+                                      ("approach bore", .926, True),
+                                      ("carry", .926, False)):
+            with self.subTest(phase=phase, front=front):
+                expert.phase = phase
+                with patch("policy.shadow_expert.arm_box_points", return_value=np.array([[front, 0., 0.]])) as points:
+                    if blocked:
+                        with self.assertRaises(BoreFrontClearanceLost):
+                            expert.step(action, 0., True)
+                        expert.exchange.assert_not_called()
+                    else:
+                        expert.step(action, 0., True)
+                        expert.exchange.assert_called_once_with(action, 0.)
+                    if phase == "approach bore":
+                        points.assert_called_once_with(joints)
+                    else:
+                        points.assert_not_called()
+                expert.exchange.reset_mock()
+
     def test_wrist_position_refinement_preserves_available_coarse_yaw(self):
         from unittest.mock import Mock, patch
 

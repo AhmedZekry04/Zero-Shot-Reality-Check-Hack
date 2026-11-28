@@ -15,16 +15,22 @@ from .instruction_parser import PartObservation, parse_instruction
 from .pose_estimator import frame_triplet
 from .scene_model import BORES, PARTS, POCKETS, WORLD_FROM_BASE, quaternion
 from .scene_perception import PartPose
-from .skills import DOWN, UP, EpisodeDone, Expert, ROBOT_HOME_Q, rotation_error, safe_branch_ik, yaw
+from .skills import (DOWN, UP, EpisodeDone, Expert, ROBOT_HOME_Q, SAFETY_BOX_HI, arm_box_points, rotation_error,
+                     safe_branch_ik, yaw)
 
 MIN_CONFIDENCE = .50
 SURVEY_CENTERS = ((.70, -.27), (.70, -.46))
 SURVEY_HEIGHT = .35
 HELD_SEARCH_RADIUS = .10
 HELD_SLIP_DISTANCE = .035
+BORE_FRONT_CLEARANCE = .025
 
 
 class HeldPartDropped(Exception):
+    pass
+
+
+class BoreFrontClearanceLost(Exception):
     pass
 
 
@@ -270,6 +276,9 @@ class ObservedExpert(Expert):
             mujoco.mj_kinematics(self.m, self.env.data)
 
     def step(self, dq, grip, noisy):
+        if (self.phase == "approach bore" and
+                arm_box_points(self.obs["proprio"]["joint_pos"])[:, 0].max() >= SAFETY_BOX_HI[0] - BORE_FRONT_CLEARANCE):
+            raise BoreFrontClearanceLost
         if grip >= .5 and self.grasp is not None:
             self.grasp = None
             self.measured_release = False
@@ -503,6 +512,8 @@ class ObservedExpert(Expert):
             return self._execute_goals(pending)
         except HeldPartDropped:
             return "held_part_dropped"
+        except BoreFrontClearanceLost:
+            return "bore_front_clearance"
 
     def _execute_goals(self, pending):
         for self.active_goal, goal in enumerate(self.env.goals):
