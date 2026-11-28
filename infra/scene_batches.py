@@ -48,7 +48,8 @@ class SceneBatches:
                 break
         if not shards:
             raise ValueError(f"No matching scene rows for evaluation={self.evaluation}")
-        return {field: np.concatenate([shard[field] for shard in shards]) for field in self.fields}
+        counts = np.array([len(next(iter(shard.values()))) for shard in shards])
+        return shards, counts / counts.sum()
 
     def sample(self, size):
         if self.used == self.reuse:
@@ -56,6 +57,8 @@ class SceneBatches:
             self.pending = self.executor.submit(self._load_block)
             self.used = 0
         self.used += 1
-        n = len(next(iter(self.block.values())))
+        shards, weights = self.block
+        shard = shards[self.rng.choice(len(shards), p=weights)]
+        n = len(next(iter(shard.values())))
         indices = self.rng.choice(n, size=min(size, n), replace=False)
-        return {field: value[indices] for field, value in self.block.items()}
+        return {field: value[indices] for field, value in shard.items()}

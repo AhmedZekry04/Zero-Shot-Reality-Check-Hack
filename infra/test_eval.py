@@ -25,7 +25,7 @@ class EvaluationTest(unittest.TestCase):
             rows = []
             for i, values in enumerate(np.array_split(episodes, 2)):
                 filename = f"{i}.npz"
-                np.savez_compressed(directory / filename, eps=values, frame=np.arange(len(values)))
+                np.savez_compressed(directory / filename, eps=values, frame=np.full((len(values), 4 + i), i))
                 rows.append({"seed_range": [int(values.min()), int(values.max() + 1)], "file": filename})
             training = SceneBatches(directory, rows, fields, np.random.default_rng(4), executor,
                                     reuse=2, block_shards=1)
@@ -35,9 +35,13 @@ class EvaluationTest(unittest.TestCase):
             np.testing.assert_array_equal(np.sort(first), np.sort(second))
             self.assertFalse(set(first) & set(third))
             self.assertFalse(heldout(np.r_[first, second, third]).any())
-            valid = validation.sample(300)["eps"]
-            np.testing.assert_array_equal(np.sort(valid), episodes[heldout(episodes)])
-            self.assertFalse(set(valid) & set(np.r_[first, third]))
+            widths = set()
+            for _ in range(16):
+                valid = validation.sample(300)
+                widths.add(valid["frame"].shape[1])
+                self.assertTrue(heldout(valid["eps"]).all())
+                self.assertFalse(set(valid["eps"]) & set(np.r_[first, third]))
+            self.assertEqual(widths, {4, 5})
 
     def test_scene_batches_rejects_empty_card_and_card_with_no_matching_episode_rows(self):
         from concurrent.futures import ThreadPoolExecutor
