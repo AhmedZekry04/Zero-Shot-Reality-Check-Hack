@@ -887,6 +887,21 @@ class EvaluationTest(unittest.TestCase):
             expert_eval.Expert.assert_any_call("bolt_to_tray", noise=0, record=False, debug=False,
                                                catalog=catalog, max_steps=1200, headless=True)
 
+    def test_expert_inserts_m24_bolt_with_decoys(self):
+        from rc_engine.packs import load_packs
+        from rc_engine.tasks import builtin_catalog
+
+        from tools.expert import Expert
+
+        catalog = builtin_catalog()
+        load_packs(PACK, catalog)
+        expert = Expert("mock_m24_hole_decoy", 0, False, False, catalog=catalog, max_steps=1200, headless=True)
+        try:
+            self.assertEqual(expert.run(9001), "success")
+            self.assertIsNone(expert.protective_stop)
+        finally:
+            expert.env.close()
+
     def test_expert_threads_bolt_through_washer(self):
         from rc_engine.packs import load_packs
         from rc_engine.tasks import builtin_catalog

@@ -977,6 +977,9 @@ class Expert:
         protected = {g.part for g in env.task.goals if g.part != name and env._goal_ok(g)}
         protected_geoms = [g for g, part in env._geom_part.items() if part in protected]
         robot_geoms = [g for g in np.flatnonzero(env._robot_geom) if self.m.geom_contype[g] or self.m.geom_conaffinity[g]]
+        forearm, wrist = (mujoco.mj_name2id(self.m, mujoco.mjtObj.mjOBJ_GEOM, geom)
+                          for geom in ("forearm_collision", "wrist_3_collision"))
+        wrist_clearance = 0.006
         check_data = mujoco.MjData(self.m) if protected_geoms else None
         if check_data is not None:
             mujoco.mj_copyData(check_data, self.m, env.data)
@@ -995,6 +998,9 @@ class Expert:
                 next_q = self.ik(q, point, orient, iters=35)
                 actual, actual_r = self.fk(next_q)
                 if np.linalg.norm(actual - point) > 0.005 or np.linalg.norm(rotation_error(orient, actual_r)) > 0.04:
+                    break
+                if min(forearm, wrist) >= 0 and mujoco.mj_geomDistance(
+                        self.m, self.ikd, forearm, wrist, wrist_clearance, None) < wrist_clearance:
                     break
                 if check_data is not None and orient is desired:
                     check_data.qpos[:6] = next_q
