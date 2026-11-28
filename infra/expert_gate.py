@@ -16,15 +16,19 @@ from .suite import MOCK, PACK, PUBLIC, ROOT
 SEED_SETS = {"0–15": range(16), "100–115": range(100, 116), "9000–9031": range(9000, 9032)}
 
 
-def engine_commit(module_file):
+def engine_commit(module_file, exported_revision=None):
     for parent in Path(module_file).resolve().parents:
         marker = parent / "PUBLISHED_FROM"
         if marker.is_file():
             commit = marker.read_text().strip()
             if not re.fullmatch(r"[0-9a-f]{40}", commit):
                 raise ValueError(f"Invalid engine commit in {marker}")
+            if exported_revision and exported_revision != commit:
+                raise ValueError("--engine-commit does not match PUBLISHED_FROM")
             return commit
-    raise ValueError(f"No PUBLISHED_FROM alongside the imported engine at {module_file}")
+    if exported_revision and not re.fullmatch(r"(?:[0-9a-f]{40}|sha256:[0-9a-f]{64})", exported_revision):
+        raise ValueError("--engine-commit must be a full Git SHA or sha256 image digest")
+    return exported_revision or "unknown"
 
 
 def expert_commit(exported_commit):
@@ -51,6 +55,8 @@ def input_digest():
 
 
 def matching_rows(lines, jobs, revisions):
+    if revisions["engine_commit"] == "unknown":
+        return [], set()
     rows = [row for row in map(json.loads, lines)
             if all(row.get(key) == value for key, value in revisions.items())]
     seen = {(r["task"], r["seed"]) for r in rows}
@@ -124,6 +130,7 @@ def main():
     parser.add_argument("--seed", type=int)
     parser.add_argument("--summary", required=True, type=Path)
     parser.add_argument("--resume", type=Path)
+    parser.add_argument("--engine-commit", help="Engine SHA or sha256 image digest if PUBLISHED_FROM is absent")
     parser.add_argument("--expert-commit", help="Source checkout SHA when running without Git metadata")
     args = parser.parse_args()
     public = (*SEED_SETS["0–15"], *SEED_SETS["100–115"])
@@ -135,7 +142,7 @@ def main():
     import rc_engine
 
     try:
-        revisions = dict(engine_commit=engine_commit(rc_engine.__file__),
+        revisions = dict(engine_commit=engine_commit(rc_engine.__file__, args.engine_commit),
                          expert_commit=expert_commit(args.expert_commit), input_digest=input_digest())
         lines = args.resume.read_text().splitlines() if args.resume else []
         rows, seen = matching_rows(lines, jobs, revisions)

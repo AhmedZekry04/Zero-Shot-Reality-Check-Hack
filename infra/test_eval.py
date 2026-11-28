@@ -927,9 +927,17 @@ class EvaluationTest(unittest.TestCase):
             marker = root / "practice" / "PUBLISHED_FROM"
             marker.write_text("a" * 40 + "\n")
             self.assertEqual(engine_commit(engine), "a" * 40)
+            with self.assertRaisesRegex(ValueError, "does not match PUBLISHED_FROM"):
+                engine_commit(engine, "b" * 40)
             marker.write_text("unknown")
             with self.assertRaisesRegex(ValueError, "Invalid engine commit"):
                 engine_commit(engine)
+            marker.unlink()
+            (root / "PUBLISHED_FROM").unlink()
+            self.assertEqual(engine_commit(engine), "unknown")
+            self.assertEqual(engine_commit(engine, "b" * 40), "b" * 40)
+            digest = "sha256:" + "c" * 64
+            self.assertEqual(engine_commit(engine, digest), digest)
 
     def test_expert_gate_resumes_only_matching_revision_rows(self):
         from .expert_gate import matching_rows
@@ -946,6 +954,9 @@ class EvaluationTest(unittest.TestCase):
             dict(match, seed=4, input_digest="f" * 64),
         ]
         self.assertEqual(matching_rows(map(json.dumps, rows), jobs, revisions), ([match], {jobs[0]}))
+        unknown = dict(revisions, engine_commit="unknown")
+        self.assertEqual(matching_rows([json.dumps(dict(match, **{"engine_commit": "unknown"}))], jobs, unknown),
+                         ([], set()))
         with self.assertRaisesRegex(ValueError, "does not match"):
             matching_rows(map(json.dumps, [match, match]), jobs, revisions)
 
