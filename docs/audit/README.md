@@ -1,5 +1,7 @@
 # Dataset QA
 
+- [Dataset acceptance checklist](DATASET_ACCEPTANCE.md)
+- [Pickup diagnosis](PICKUP_DIAGNOSIS.md)
 - [Real dataset coverage and quality](REPORT.md)
 - [Action semantics and controller contract](ACTION_SEMANTICS.md), [numeric audit](action_audit_results.md), and [ROS bag inventory](mcap_inventory.md)
 - [Historical expert validation and BC pilots](expert/EXPERT_VALIDATION.md)

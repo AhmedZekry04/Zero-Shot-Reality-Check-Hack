@@ -30,12 +30,16 @@ def stop(process: subprocess.Popen) -> None:
             process.wait()
 
 
-def policy_env(repo: Path, weights: Path) -> dict:
+def policy_env(repo: Path, weights: Path, scratch: Path | None = None) -> dict:
     env = {k: v for k, v in os.environ.items() if k in {"PATH", "LD_LIBRARY_PATH", "LANG", "TZ", "MUJOCO_GL",
                                                         "OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"}
            or k.startswith(("NVIDIA_", "CUDA_"))}
     env.update(POLICY_ENV)
     env.update(RC_SUBMISSION_DIR=str(repo.resolve()), RC_WEIGHTS_DIR=str(weights.resolve()))
+    if scratch is not None:
+        for name, value in env.items():
+            if value == "/scratch" or value.startswith("/scratch/"):
+                env[name] = str(scratch.resolve()) + value[len("/scratch"):]
     for name in (env["HOME"], env["TMPDIR"]):
         Path(name).mkdir(parents=True, exist_ok=True)
     return env
@@ -62,13 +66,15 @@ def example_policy(work: Path) -> tuple[Path, Path]:
 
 
 def evaluate(engine_url: str, repo: Path, weights: Path, tasks: list[str], seeds: list[int],
-             log_dir: Path, max_steps: int | None = None, *, timing_samples: bool = False) -> dict:
+             log_dir: Path, max_steps: int | None = None, *, timing_samples: bool = False,
+             engine_factory=None, policy_command: list[str] | None = None, policy_factory=None,
+             policy_port: int = 8080) -> dict:
     if not weights.is_dir():
         raise ValueError(f"weights directory not found: {weights}")
     if len(tasks) != len(set(tasks)) or not set(tasks).issubset(PUBLIC + MOCK):
         raise ValueError(f"select distinct tasks from: {','.join(PUBLIC + MOCK)}")
     log_dir.mkdir(parents=True, exist_ok=True)
-    engine = EngineClient(engine_url)
+    engine = (engine_factory or EngineClient)(engine_url)
     wait_for_engine(engine, 180, engine_url)
     require_engine_scorer(engine.readyz())
     schema_version, engine_tasks = engine.tasks()
@@ -78,7 +84,7 @@ def evaluate(engine_url: str, repo: Path, weights: Path, tasks: list[str], seeds
     step_cap = max_steps if max_steps is not None else 1200
     settings = EpisodeSettings(judged=True, episode_timeout=90, max_steps=max_steps, final_hold=0)
     startup, rows, act_ms, failures = {}, [], [], {}
-    env = policy_env(repo, weights)
+    env = policy_env(repo, weights, log_dir / "scratch" if policy_command is not None else None)
     for task in tasks:
         log_path = log_dir / f"{task}.policy.log"
         print(f"policy start for {task}: {log_path}", file=sys.stderr, flush=True)
@@ -89,8 +95,10 @@ def evaluate(engine_url: str, repo: Path, weights: Path, tasks: list[str], seeds
                 for ordinal, seed in enumerate(seeds, 1):
                     if process is None:
                         started = time.monotonic()
-                        policy = PolicyClient("http://127.0.0.1:8080", act_timeout=90, connect_timeout=5, retries=0)
-                        process = subprocess.Popen([sys.executable, "-I", "-m", "rc_runtime"],
+                        policy = (policy_factory or PolicyClient)(f"http://127.0.0.1:{policy_port}", act_timeout=90,
+                                                                 connect_timeout=5, retries=0)
+                        command = policy_command or [sys.executable, "-I", "-m", "rc_runtime"]
+                        process = subprocess.Popen([*command, "--port", str(policy_port)],
                                                    cwd=repo, env=env, stdout=log, stderr=subprocess.STDOUT)
                         launch = startup_and_warmup(engine, policy, task_id=task, seed=seed,
                                                     alive=lambda: process.poll() is None, started=started)

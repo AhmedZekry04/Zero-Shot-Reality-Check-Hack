@@ -1,0 +1,18 @@
+# Dataset acceptance checklist
+
+Use this gate for BC, SmolVLA, or any other learner. A good aggregate score or a structurally valid archive is not a substitute for provenance and command replay.
+
+## Before accepting a dataset
+
+- **Pin what produced it.** Record the engine source revision/content digest, runtime image, MuJoCo and rendering versions, profile, safety mode, task pack, recorder revision, camera and image preprocessing, episode options, and seed ranges. Keep read-only source data, and derive a versioned artifact with a manifest and per-shard hashes. Set aside held-out seeds (shared public/mock suite: 9000–9003) and split entire episodes, not frames or overlapping action chunks.
+- **Name the supervision.** Preserve clean intended action, exact submitted action, applied target delta, and measured displacement separately. A measured next angle is not an issued command. For real data use a clearly named proxy unless the policy/controller mapping, clocks, and time alignment are verified.
+- **Check the wire contract.** Require finite six-joint deltas within ±0.05 rad and an absolute gripper target in [0, 1] (0 closed, 1 open). Validate both clean and submitted labels; require binary grip only if claimed by the recorder. Compare submitted values at the engine boundary and account for runner clamp/hold, engine scaling, and target-range clipping. Check target accumulation against the previous target, not measured joint positions.
+- **Check boundaries and alignment.** Retain task, seed, episode ID, step, terminal flag, and separate success/partial/failure/stop outcomes. Proprioception and all camera images at step t must precede action t. Compare sampled decoded contract images to the recorder’s preprocessing, check pre-state(t+1) against post-state(t), and preserve sample timing when images are subsampled. A terminal protective stop must not turn into a successful row or drop silently; log the triggering action and stop reason even when the learning shard filters it out.
+- **Replay before scaling.** On the pinned engine, return the recorded submitted actions through the BC `/act` adapter using the shared harness. Require exact action echo/routing without unintended clamp/hold; verify applied target, measured state, trajectory hash, terminal flag, success, and score. Document how successful termination is represented by recorder and runner. Verify each accepted task and important pose/gripper configuration, not only a single easy episode.
+- **Check coverage and training fit.** Report episodes and frames by task, start pose, phase and outcome (including filtered failures), clean/submitted disagreement, grasp/lift transitions, and validation errors by phase. Check the dataset loader’s action ordering, normalization, action masks and image transform. Do not use privileged simulator state as judged-policy input. Require a small, matched held-out rollout before more collection/training.
+
+## Disposition: `v13-transit-dart-r3`
+
+**Not accepted for new training on `a4979fc`. Diagnostic reference only.** Read-only inspection of `zeroshot-eval-artifacts`: `v13-transit-dart-r3-full1000/dataset.json` reports **1,035 episodes / 290,030 frames** and 355 shard files. The inspected dataset manifest, collection receipt and shard receipt carry collection/task/frame information and, in the shard receipt, `render_backend: osmesa`, but no engine source revision/hash or safety mode. The supplied history places collection before `a4979fc`; unchanged action units do not establish engine equivalence. No writes were made to the volume.
+
+See [pickup diagnosis](PICKUP_DIAGNOSIS.md) for the source diff and recorder/replay checks.

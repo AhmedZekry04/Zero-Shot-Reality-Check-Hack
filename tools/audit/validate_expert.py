@@ -6,9 +6,10 @@ from pathlib import Path
 import traceback
 
 import numpy as np
+from rc_engine.schema import parse_action
 
 from tools.expert import Expert
-from rc_engine.schema import parse_action
+from tools.audit.phase_eval import PhaseTrace, sample
 
 
 def supported_seed(env, seed):
@@ -18,8 +19,9 @@ def supported_seed(env, seed):
 
 
 class Probe(Expert):
-    def __init__(self, task, noise, render):
-        super().__init__(task, noise, record=render, debug=False, headless=not render, audit_trace=True)
+    def __init__(self, task, noise, render, safe_motion=False, max_steps=900):
+        super().__init__(task, noise, record=render, debug=False, headless=not render, audit_trace=True,
+                         safe_motion=safe_motion, max_steps=max_steps)
         self.reset = self.env.reset
         self.env.reset = self.observe_reset
 
@@ -32,7 +34,18 @@ class Probe(Expert):
             for g in self.env.task.goals
         }
         self.grasps = {}
+        self.phases = PhaseTrace(sample(self.env))
+        self.phase_labels = []
         return raw
+
+    def step(self, dq, grip, noisy):
+        step = self.steps
+        try:
+            return super().step(dq, grip, noisy)
+        finally:
+            if self.steps == step + 1:
+                self.phase_labels.append(self.phases.phase or "approach")
+                self.phases.observe(sample(self.env), {"protective_stop": self.protective_stop})
 
     def pick(self, name, **kwargs):
         before = self.env.part_pose(name)[0]
@@ -95,10 +108,14 @@ def main():
     ap.add_argument("--seeds", type=int, nargs="+", required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--replay", type=Path, help="render a sweep and compare its nonimage traces")
+    ap.add_argument("--render", action="store_true", help="include pre-action camera frames")
     ap.add_argument("--supported-only", action="store_true", help="omit leaning bolts and edge-standing nuts")
+    ap.add_argument("--safe-motion", action="store_true")
+    ap.add_argument("--max-steps", type=int, default=900)
     args = ap.parse_args()
     args.out.mkdir(exist_ok=True, parents=True)
-    ex = Probe(args.task, args.noise, args.replay is not None)
+    render = args.render or args.replay is not None
+    ex = Probe(args.task, args.noise, render, args.safe_motion, args.max_steps)
     noise_tag = f"{args.noise:.2f}"
     stem = f"{args.task}_{noise_tag}"
     rows = []
@@ -108,13 +125,14 @@ def main():
             continue
         name = f"{stem}_{seed}"
         row = dict(task=args.task, noise=args.noise, seed=seed, outcome="", steps=0, score="",
-                   counted="", end_reason="", initial="", grasps="", final_goals="",
+                   counted="", end_reason="", stop_limit="", initial="", grasps="", final_goals="",
                    decoys_clear="", execution_error="", validation_error="", data_file="")
         try:
             ex.run(seed)
             evaluation = ex.env.last_eval
             row.update(outcome=ex.outcome, steps=ex.steps, score=ex.score, counted=evaluation.counted,
-                       end_reason=ex.end_reason, initial=json.dumps(ex.initial),
+                       end_reason=ex.end_reason, stop_limit=(ex.protective_stop or {}).get("limit", ""),
+                       initial=json.dumps(ex.initial),
                        grasps=json.dumps(ex.grasps),
                        final_goals=json.dumps({g.goal.part: {
                            "met": g.met, "pose_ok": g.pose_ok, "released": g.released, "at_rest": g.at_rest,
@@ -126,7 +144,8 @@ def main():
         else:
             try:
                 data = ex.episode_data()
-                validate(data, args.replay is not None)
+                data["phase"] = np.asarray(ex.phase_labels)
+                validate(data, render)
                 if args.replay:
                     with np.load(args.replay / f"{name}.npz") as original:
                         for key in original.files:

@@ -141,7 +141,8 @@ class Expert:
         out = []
         for cam in CAMS:
             buf = io.BytesIO()
-            Image.fromarray(images[cam]).save(buf, format="JPEG", quality=90)
+            Image.fromarray(images[cam]).save(buf, format="JPEG", quality=90, subsampling=0,
+                                             optimize=False, progressive=False)
             img = Image.open(io.BytesIO(buf.getvalue())).convert("RGB")
             img = square_rgb(img, self.square_frames) if self.square_frames else img.resize((IMG_W, IMG_H), Image.BILINEAR)
             out.append(np.asarray(img))
@@ -182,6 +183,7 @@ class Expert:
                     acts=clean, submitted_actions=submitted, pre_state=pre, post_state=post,
                     target_before=target, applied_target_delta=self.q_tgt - target,
                     measured_joint_delta=post[:6] - pre[:6], protective_stop=bool(self.protective_stop),
+                    state_hash=self.env.state_hash(), score=self.score,
                 ))
 
     def advance(self, dq, grip):
@@ -212,6 +214,7 @@ class Expert:
             seed=np.full(n, self.seed), noise=np.full(n, self.noise), step=np.arange(n),
             terminal=np.arange(n) == n - 1, outcome=np.full(n, self.outcome),
             end_reason=np.full(n, self.end_reason),
+            stop_limit=np.full(n, (self.protective_stop or {}).get("limit", "")),
         )
         if include_images and self.buf_img:
             data["imgs"] = np.stack(self.buf_img)
