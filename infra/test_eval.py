@@ -135,6 +135,21 @@ class EvaluationTest(unittest.TestCase):
         np.testing.assert_array_equal(targets[0, 1:, 6], 1)
         np.testing.assert_array_equal(targets[2, 1:, 6], 0)
 
+    def test_one_cycle_accepts_short_training_runs(self):
+        import math
+        import torch
+
+        from tools.train_bc import schedule
+
+        for steps in (1, 2, 3, 20, 40):
+            with self.subTest(steps=steps):
+                opt = torch.optim.AdamW([torch.nn.Parameter(torch.zeros(1))], lr=1e-3)
+                scheduler = schedule(opt, steps)
+                for _ in range(steps):
+                    opt.step()
+                    scheduler.step()
+                    self.assertTrue(math.isfinite(scheduler.get_last_lr()[0]))
+
     @unittest.skipUnless(os.getenv("RC_TEST_ENGINE"), "live engine not configured")
     def test_schema_v3_http_path_all_tasks(self):
         from .eval import evaluate, example_policy

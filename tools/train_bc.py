@@ -55,6 +55,13 @@ def chunk_targets(acts, eps):
     return targets
 
 
+def schedule(opt, steps):
+    if steps < 3:
+        return torch.optim.lr_scheduler.ConstantLR(opt, factor=1)
+    warmup_steps = max(2, round(steps * 0.05))
+    return torch.optim.lr_scheduler.OneCycleLR(opt, 1e-3, total_steps=steps, pct_start=warmup_steps / steps)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", required=True, help="directory of expert .npz files")
@@ -66,6 +73,8 @@ def main():
     ap.add_argument("--device-data", action="store_true", help="keep decoded uint8 data on CUDA")
     ap.add_argument("--tf32", action="store_true")
     a = ap.parse_args()
+    if a.steps < 1:
+        ap.error("--steps must be positive")
     np.random.seed(0)
     torch.manual_seed(0)
     files = sorted(glob.glob(f"{a.data}/*.npz"))
@@ -118,7 +127,7 @@ def main():
 
     net = make_network(a.arch).to(dev)
     opt = torch.optim.AdamW(net.parameters(), lr=1e-3, weight_decay=1e-4, fused=a.device_data)
-    sched = torch.optim.lr_scheduler.OneCycleLR(opt, 1e-3, total_steps=a.steps, pct_start=0.05)
+    sched = schedule(opt, a.steps)
     use_bf16 = dev == "cuda" and torch.cuda.is_bf16_supported()
     t0 = time.monotonic()
     for it in range(1, a.steps + 1):
