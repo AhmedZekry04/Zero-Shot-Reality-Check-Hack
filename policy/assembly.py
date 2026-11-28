@@ -1,6 +1,5 @@
 """Camera-only assembly using the in-policy manipulation skills."""
 from dataclasses import replace
-from pathlib import Path
 from threading import Lock
 from time import perf_counter
 
@@ -221,7 +220,7 @@ class Policy(BasePolicy):
 
         cv2.setNumThreads(1)
         torch.set_num_threads(2)
-        self._initialize(ScenePerception(Path("/weights"), device="cpu"))
+        self._initialize(ScenePerception(device="cpu"))
 
     def _initialize(self, perception):
         self.planner = AssemblyPlanner(perception)

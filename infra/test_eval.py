@@ -11,6 +11,26 @@ from .suite import DEFAULT_SEEDS, MOCK, PACK, PUBLIC, suite_mean, summarize
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_assembly_load_uses_evaluator_weights_or_judged_default(self):
+        from unittest.mock import patch
+
+        from infra.eval import policy_env
+        from policy.assembly import Policy
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            policy_paths = (("HOME", str(root / "home")), ("TMPDIR", str(root / "tmp")))
+            with patch("infra.eval.POLICY_ENV", policy_paths):
+                env = policy_env(root, root / "provided-weights")
+            cases = ((env, root / "provided-weights"), ({}, Path("/weights")))
+            for environ, expected in cases:
+                with (self.subTest(expected=expected), patch.dict(os.environ, environ, clear=True),
+                      patch("policy.scene_perception.SideCalibrator") as calibrator,
+                      patch("policy.scene_perception.PoseEstimator") as detector):
+                    Policy().load()
+                    calibrator.assert_called_once_with(expected)
+                    detector.assert_called_once_with(expected, device="cpu")
+
     def test_assembly_holds_on_uncertain_perception_and_resets_episode_budget(self):
         from unittest.mock import Mock
 
