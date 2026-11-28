@@ -378,6 +378,16 @@ Counts of unique approach/acquisition/carry/release queries were **338/31/636/24
 
 **Expert-to-policy handoffs (diagnostic only).** With the same phase-balanced checkpoint, production adapter and enforced stops, I replayed submitted expert commands to a query boundary, then switched to closed-loop SmolVLA, initialized with the actual commanded target. Handing over after an expert pickup yielded **0/2 placements, 1 TCP-force stop** (61000 stopped at step 875; 61001 reached the step limit still holding). Handing over just before the expert opening command yielded **2/2 placements, 0 stops** (61000: steps 984 → 997; 61001: 816 → 829). The final reports cover two H100 workers and **80.4 worker seconds** (about **$0.10** at the rollout rate, excluding the partial release-worker attempt aborted by the runner and retried). Traces are at `smolvla-overfit-diagnostics:/pilot-feedback-tray8-stage-handoffs-r1-expert-{lift,release}-prefix`. This shows the checkpoint can finish a release from these two expert arrival states, but supplying an expert pickup alone is insufficient. It points to improving transport before modifying the release logic. Neither handoff uses only policy observations end to end; neither counts toward the gate or qualifies as a candidate.
 
+### Candidate-v0: enforced official comparison (9000–9003)
+
+The phase-balanced tracking-error checkpoint was the fallback because it tied the uniform fit on pickups and had fewer protective stops in the eight-setup gate. The original 43-demo checkpoint was not available in the personal workspace. The official comparison used the unchanged production adapter and verified `safety_stop: enforce` on all eight task receipts.
+
+| Repetitions | Public points | Mock points | Estimated weighted proxy | Sustained pickups | Placements | Completions | Protective stops |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 32 | 0.000 | 0.000 | 0.000 | 0 | 0 | 0 | 18 (2 public, 16 mock) |
+
+Mean/p95 official /act latency was **270.9/320.7 ms**. The comparison used **1,648.3 scored A10/A10G worker seconds** (about **$0.65**, excluding self-test and packaging). The unchanged `e28cf54` policy code and checkpoint are privately packaged at `smolvla-ur12e-models-1795877809:/candidate-v0` in `oparaugunna`. It contains separate `repo/` and `weights/` directories (mount the latter at `/weights`), the enforced benchmark receipt, offline self-test ending `ALL PASS`, and file checksums. This is an integration-tested fallback, not a reliable or recommended submission. No publication or submission was made.
+
 ### Baseline reproduction
 
 Create a separate SmolVLA worktree (pin `5ded73f` to reproduce the original adapter results) and a detached reference worktree at `46885d9`. Set `RC_BUNDLE` to the extracted pack at `a4979fc`, and `RC_REFERENCE` to the reference worktree. Provision the team's Modal credentials through the environment. In the SmolVLA worktree:
