@@ -920,6 +920,36 @@ class EvaluationTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "does not match the collection card"):
                 archive_paths(root)
 
+    def test_current_only_pose_checkpoint_cannot_drive_camera_policy(self):
+        from unittest.mock import patch
+
+        import torch
+
+        from policy.camera import CameraPolicy
+        from policy.pose_estimator import PoseEstimator
+        from tools import train_pose
+
+        data = dict(images=torch.zeros((1, 3, 32, 32, 3), dtype=torch.uint8), joints=torch.zeros(1, 6),
+                    goal=torch.tensor([False]), mode=torch.tensor([0]), xyz=torch.zeros(1, 1, 3),
+                    axis=torch.tensor([[[0., 0., 1.]]]), seen=torch.tensor([[True]]),
+                    ignore=torch.tensor([[False]]))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            out = root / "weights"
+            argv = ["train_pose", "--train", str(root / "train"), "--heldout", str(root / "heldout"),
+                    "--out", str(out), "--steps", "1", "--batch", "1"]
+            with (patch("sys.argv", argv), patch.object(train_pose, "parts_for", return_value=["nut_m24"]),
+                  patch.object(train_pose, "read_split", return_value=(data, {})),
+                  patch.object(train_pose, "metrics", return_value={})):
+                train_pose.main()
+            self.assertIs(json.loads((out / "pose.json").read_text())["supports_goal"], False)
+            estimator = PoseEstimator(out, device="cpu")
+            with self.assertRaisesRegex(ValueError, "not trained on goal views"):
+                estimator.estimate({}, goal=True)
+            with patch.dict(os.environ, {"RC_WEIGHTS_DIR": str(out)}):
+                with self.assertRaisesRegex(ValueError, "requires a pose checkpoint trained on goal views"):
+                    CameraPolicy().load()
+
     def test_one_cycle_accepts_short_training_runs(self):
         import math
         import torch

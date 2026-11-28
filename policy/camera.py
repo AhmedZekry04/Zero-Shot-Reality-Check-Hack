@@ -202,7 +202,10 @@ def next_waypoint(plan, obs):
 class CameraPolicy(Policy):
     def load(self):
         root = Path(os.environ.get("RC_WEIGHTS_DIR") or "/weights")
-        self.planner = CameraPlanner(PoseEstimator(root).estimate)
+        estimator = PoseEstimator(root)
+        if not estimator.supports_goal:
+            raise ValueError("CameraPolicy requires a pose checkpoint trained on goal views")
+        self.planner = CameraPlanner(estimator.estimate)
         self.lock = Lock()
 
     def act(self, obs):

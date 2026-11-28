@@ -182,9 +182,11 @@ def main():
     is_bolt = torch.tensor([name.startswith("bolt_") for name in vocab], device=dev)
     n = len(data["images"])
     scenes = int((data["mode"] == 0).sum())
+    supports_goal = False
     print(f"Pose training: {scenes} scenes, {n} triplets, {len(vocab)} SKUs, {dev}", flush=True)
     for step in range(1, args.steps + 1):
         idx = torch.randint(n, (args.batch,))
+        supports_goal = supports_goal or bool(data["goal"][idx].any())
         xyz, axis, seen = (data[key][idx].to(dev) for key in ("xyz", "axis", "seen"))
         labeled = ~data["ignore"][idx].to(dev)
         opt.zero_grad(set_to_none=True)
@@ -203,7 +205,8 @@ def main():
     del data
     heldout, unsupported = read_split(args.heldout, vocab)
     scored = metrics(model, heldout, vocab, unsupported, dev)
-    result = {"parts": vocab, "train_scenes": scenes, "heldout_scenes": int((heldout["mode"] == 0).sum()),
+    result = {"parts": vocab, "supports_goal": supports_goal,
+              "train_scenes": scenes, "heldout_scenes": int((heldout["mode"] == 0).sum()),
               "train_s": train_s, "steps": args.steps, "batch": args.batch,
               "gpu": torch.cuda.get_device_name() if dev == "cuda" else None, "metrics": scored}
     args.out.mkdir(parents=True, exist_ok=True)
