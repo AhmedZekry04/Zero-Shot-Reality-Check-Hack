@@ -1,15 +1,14 @@
 """Train the a4979fc keypoint and side-calibration heads from perception-only scene shards."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+from time import perf_counter
 
 from infra.modal_eval import app, artifacts
+from infra.scene_batches import SceneBatches
 
 ROOT = Path("/eval-data/perception-v1")
 SCENES = ROOT / "a4979fc-scenes-01aea73"
-
-
-def heldout(episodes):
-    return (episodes.astype("int64") * 2654435761 % 4294967296) % 20 == 0
 
 
 def visible_labels(data, view, parts):
@@ -34,7 +33,11 @@ def visible_labels(data, view, parts):
 @app.function(gpu=["L4", "A10G", "T4"], cpu=6, memory=18000, timeout=10000,
               volumes={"/eval-data": artifacts}, include_source=False)
 def train_scenes(output: str, steps: int) -> dict:
-    from functools import lru_cache
+    with ThreadPoolExecutor(max_workers=2) as loader:
+        return _train_scenes(output, steps, loader)
+
+
+def _train_scenes(output, steps, loader):
     import numpy as np
     from safetensors.torch import load_file, save_file
     import torch
@@ -61,6 +64,7 @@ def train_scenes(output: str, steps: int) -> dict:
     rng = np.random.default_rng(14)
     torch.set_num_threads(2)
     model = KeypointNet(len(parts)).cuda()
+    print(f"GPU: {torch.cuda.get_device_name()}", flush=True)
     model.load_state_dict(load_file(str(prior / "pose.safetensors")))
     opt = torch.optim.AdamW(model.parameters(), lr=4e-4, fused=True)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(opt, steps, eta_min=3e-5)
@@ -70,23 +74,8 @@ def train_scenes(output: str, steps: int) -> dict:
             "keypoint_visible", "keypoint_in_frame", "part_id", "part_name", "visible_pixels"),
     }
 
-    @lru_cache(maxsize=10)
-    def load(filename, version):
-        with np.load(SCENES / filename, allow_pickle=False) as archive:
-            return {key: archive[key] for key in fields[version]}
-
-    def sample(version, evaluation, size):
-        for _ in range(200):
-            row = versions[version][rng.integers(len(versions[version]))]
-            lo, hi = row["seed_range"]
-            if not np.any(heldout(np.arange(lo, hi)) == evaluation):
-                continue
-            data = load(row["file"], version)
-            indices = np.flatnonzero(heldout(data["eps"]) == evaluation)
-            if len(indices):
-                indices = rng.choice(indices, size=min(size, len(indices)), replace=False)
-                return {key: value[indices] for key, value in data.items()}
-        raise ValueError(f"No matching v{version} rows for evaluation={evaluation}")
+    train = {version: SceneBatches(SCENES, rows, fields[version], rng, loader)
+             for version, rows in versions.items()}
 
     def gpu(array):
         return torch.from_numpy(np.ascontiguousarray(array)).cuda()
@@ -103,11 +92,15 @@ def train_scenes(output: str, steps: int) -> dict:
         xy, visible = map(gpu, visible_labels(data, view, parts))
         return maps[:, 0], logits[:, 0], xy, visible
 
+    started = last_log = perf_counter()
+    last_step, data_seconds = 0, 0.
     for step in range(1, steps + 1):
         view = step % 3
         version = 1 + step % 2
-        data = sample(2, False, 24)
-        cal = sample(version, False, 24)
+        before_data = perf_counter()
+        data = train[2].sample(24)
+        cal = data if version == 2 else train[1].sample(24)
+        data_seconds += perf_counter() - before_data
         opt.zero_grad(set_to_none=True)
         maps, logits, xy, visible = keypoints(data, view)
         loss = keypoint_loss(maps, logits, xy, visible, torch.zeros_like(visible))
@@ -117,16 +110,28 @@ def train_scenes(output: str, steps: int) -> dict:
         loss.backward()
         opt.step()
         scheduler.step()
-        if step == 1 or step % 250 == 0 or step == steps:
-            print(f"step {step}/{steps}: loss={loss.item():.4f}", flush=True)
+        if step == 1 or step % 25 == 0 or step == steps:
+            value = loss.item()
+            now = perf_counter()
+            elapsed = now - last_log
+            rate = (step - last_step) / elapsed
+            print(f"step {step}/{steps}: loss={value:.4f}, {rate:.2f} step/s, "
+                  f"data_wait={data_seconds / elapsed:.1%}, elapsed={now - started:.1f}s, "
+                  f"train_eta={(steps - step) / rate:.1f}s", flush=True)
+            last_step, last_log, data_seconds = step, now, 0.
 
+    print("Training complete; running held-out validation", flush=True)
+    train.clear()
+    validation = {version: SceneBatches(SCENES, rows, fields[version], rng, loader,
+                                        evaluation=True, reuse=2, block_shards=2)
+                  for version, rows in versions.items()}
     model.eval()
     localization, offset_errors = [], []
     with torch.inference_mode():
         for view in range(3):
             errors, kept, all_labels = [], 0, 0
             for _ in range(40):
-                maps, logits, xy, visible = keypoints(sample(2, True, 24), view)
+                maps, logits, xy, visible = keypoints(validation[2].sample(24), view)
                 predicted = decode(maps)
                 scale = xy.new_tensor([512, 288] if view == 0 else [256, 144])
                 error = ((predicted - xy) * scale).norm(dim=-1)
@@ -139,7 +144,7 @@ def train_scenes(output: str, steps: int) -> dict:
         for version in (1, 2):
             errors = []
             for _ in range(30):
-                data = sample(version, True, 24)
+                data = validation[version].sample(24)
                 _, _, offsets = model(gpu(side_images(data, version)))
                 errors.append((offsets - gpu(data["side_tripod_offset"])).cpu().numpy())
             error = np.concatenate(errors)
@@ -149,6 +154,7 @@ def train_scenes(output: str, steps: int) -> dict:
     result = {"method": "keypoints-v2", "parts": parts, "train_samples": {"goal": 0},
               "collection": card["schema"], "v2_scenes": card["v2_scenes"], "holdout": "episode hash mod 20 = 0",
               "wrist_resolution": [512, 288], "metrics": localization, "side_calibration": offset_errors}
+    print(f"Validation complete; writing checkpoint to {destination}", flush=True)
     destination.mkdir(parents=True)
     save_file({k: value.detach().cpu() for k, value in model.state_dict().items()}, str(destination / "pose.safetensors"))
     (destination / "pose.json").write_text(json.dumps(result, indent=2))

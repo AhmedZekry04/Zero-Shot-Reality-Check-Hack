@@ -11,6 +11,53 @@ from .suite import DEFAULT_SEEDS, MOCK, PACK, PUBLIC, suite_mean, summarize
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_scene_batch_prefetch_reuses_one_block_and_keeps_episodes_disjoint(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        import numpy as np
+
+        from infra.scene_batches import SceneBatches, heldout
+
+        with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(max_workers=2) as executor:
+            directory = Path(directory)
+            episodes = np.arange(70000, 70100).repeat(3)
+            fields = ("eps", "frame")
+            rows = []
+            for i, values in enumerate(np.array_split(episodes, 2)):
+                filename = f"{i}.npz"
+                np.savez_compressed(directory / filename, eps=values, frame=np.arange(len(values)))
+                rows.append({"seed_range": [int(values.min()), int(values.max() + 1)], "file": filename})
+            training = SceneBatches(directory, rows, fields, np.random.default_rng(4), executor,
+                                    reuse=2, block_shards=1)
+            validation = SceneBatches(directory, rows, fields, np.random.default_rng(4), executor,
+                                      evaluation=True, block_shards=2)
+            first, second, third = (training.sample(300)["eps"] for _ in range(3))
+            np.testing.assert_array_equal(np.sort(first), np.sort(second))
+            self.assertFalse(set(first) & set(third))
+            self.assertFalse(heldout(np.r_[first, second, third]).any())
+            valid = validation.sample(300)["eps"]
+            np.testing.assert_array_equal(np.sort(valid), episodes[heldout(episodes)])
+            self.assertFalse(set(valid) & set(np.r_[first, third]))
+
+    def test_scene_batches_rejects_empty_card_and_card_with_no_matching_episode_rows(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        import numpy as np
+
+        from infra.scene_batches import SceneBatches, heldout
+
+        rng = np.random.default_rng(4)
+        with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(max_workers=1) as executor:
+            directory = Path(directory)
+            with self.assertRaisesRegex(ValueError, "No shards eligible"):
+                SceneBatches(directory, [], ("eps",), rng, executor)
+            episodes = np.arange(70000, 70100)
+            np.savez_compressed(directory / "only-heldout.npz", eps=episodes[heldout(episodes)])
+            rows = [{"seed_range": [70000, 70100], "file": "only-heldout.npz"}]
+            batches = SceneBatches(directory, rows, ("eps",), rng, executor)
+            with self.assertRaisesRegex(ValueError, "No matching scene rows"):
+                batches.sample(24)
+
     def test_goal_difference_resolves_ambiguous_part_without_overriding_language(self):
         import numpy as np
 
