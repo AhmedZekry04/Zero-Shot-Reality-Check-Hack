@@ -12,6 +12,7 @@ from safetensors.torch import save_file
 import torch
 from torch.nn import functional as F
 
+from infra.recording_schema import PHASES, archive_paths
 from policy.camera_geometry import calibrated_rig, project, side_corrections
 from policy.keypoints import KeypointNet, decode, keypoint_loss, reconstruct
 from tools.train_pose import parts_for
@@ -21,6 +22,8 @@ MODES = ("home", "held", "preinsert", "goal")
 
 def labels(path, parts):
     with np.load(path) as shard:
+        if "part_pose" in shard:
+            return recorder_labels(shard, parts)
         names = shard["part_id"]
         scenes = len(names)
         poses = np.concatenate((shard["current_pose"], shard["goal_pose"][:, None]), axis=1)
@@ -68,8 +71,54 @@ def labels(path, parts):
             "mode": np.tile(np.arange(4), scenes)[valid], "unsupported": misses}
 
 
+def recorder_labels(shard, parts):
+    import mujoco
+    from rc_engine.cell import BASE_Z
+
+    names, poses, clutter = (shard[key] for key in ("part_id", "part_pose", "part_clutter"))
+    images = np.stack(np.split(shard["imgs"], 3, axis=-1), axis=1)[:, [1, 0, 2]]
+    cameras = shard["camera"][:, [1, 0, 2]]
+    cameras[..., 2] -= BASE_Z
+    n = len(names)
+    xyz = np.zeros((n, len(parts), 3), dtype=np.float32)
+    axis = np.zeros_like(xyz)
+    present = np.zeros(xyz.shape[:-1], dtype=bool)
+    ignore = np.zeros_like(present)
+    dist = np.full(len(parts), 0.035, dtype=np.float32)
+    for k, name in enumerate(parts):
+        batch, slot = np.where((names == name) & ~clutter)
+        if len(np.unique(batch)) != len(batch):
+            raise ValueError(f"multiple target instances of {name} in a single recorder frame")
+        xyz[batch, k] = poses[batch, slot, :3] - [0, 0, BASE_Z]
+        bolt = name.startswith("bolt_")
+        for b, s in zip(batch, slot, strict=True):
+            rot = np.zeros(9)
+            mujoco.mju_quat2Mat(rot, poses[b, s, 3:].astype(float))
+            direction = rot.reshape(3, 3)[:, 0 if bolt else 2]
+            axis[b, k] = -direction if not bolt and direction[2] < 0 else direction
+        if bolt:
+            dist[k] = int(name.rsplit("x", 1)[1]) / 2000
+        present[batch, k] = True
+        ignore[:, k] = np.any((names == name) & clutter, axis=1) & ~present[:, k]
+    anchors = np.stack((xyz, xyz - dist[None, :, None] * axis, xyz + dist[None, :, None] * axis), axis=-2)
+    pixels = np.empty((n, 3, len(parts), 3, 2), dtype=np.float32)
+    visible = np.empty(pixels.shape[:-1], dtype=bool)
+    for b in range(n):
+        for c in range(3):
+            pixels[b, c], inside = project(anchors[b], cameras[b, c])
+            visible[b, c] = inside & present[b, :, None]
+    phase = np.asarray(PHASES)[shard["phase"]]
+    mode = np.where(np.isin(phase, ("lower", "insert")), 2, np.isin(phase, ("lift", "carry")).astype(int))
+    unknown = ~np.isin(names, parts) & ~clutter
+    unsupported = np.stack([(unknown & np.char.startswith(names, shape + "_")).sum(axis=1)
+                            for shape in ("bolt", "nut", "washer")], axis=-1)
+    return dict(images=images, joints=shard["props"][:, :6], xyz=xyz, axis=axis, present=present,
+                xy=pixels, visible=visible, ignore=np.broadcast_to(ignore[:, None, :, None], visible.shape).copy(),
+                corrections=side_corrections(cameras).astype(np.float32), mode=mode, unsupported=unsupported)
+
+
 def read_split(root, parts):
-    samples = [labels(shard, parts) for shard in sorted(root.glob("*.npz"))]
+    samples = [labels(shard, parts) for shard in archive_paths(root)]
     if not samples:
         raise ValueError(f"no keypoint shards in {root}")
     return {k: torch.from_numpy(np.concatenate([d[k] for d in samples])) for k in samples[0]}
