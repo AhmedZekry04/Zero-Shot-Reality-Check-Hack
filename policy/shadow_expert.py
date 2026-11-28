@@ -15,6 +15,7 @@ from .instruction_parser import PartObservation, parse_instruction
 from .pose_estimator import frame_triplet
 from .scene_model import BORES, PARTS, POCKETS, WORLD_FROM_BASE, quaternion
 from .scene_perception import PartPose
+from .wrist_alignment import wrist_offset
 from .skills import (DOWN, UP, EpisodeDone, Expert, ROBOT_HOME_Q, SAFETY_BOX_HI, arm_box_points, rotation_error,
                      safe_branch_ik, yaw)
 
@@ -324,6 +325,26 @@ class ObservedExpert(Expert):
             if self.env.part(name).part.shape == "washer":
                 self.orient_for_pick()
         return super()._grasp_part(name, adjustment, near_head=near_head)
+
+    def grasp_hover(self, name, xy, height, rotation, kind):
+        super().grasp_hover(name, xy, height, rotation, kind)
+        if getattr(self.perception, "native_wrist", False) is not True:
+            return xy
+        position, part_rotation = self.env.part_pose(name)
+        camera = self.perception.rig(self.obs["proprio"]["joint_pos"])[1]
+        offset = wrist_offset(self.m, name, position - WORLD_FROM_BASE, part_rotation,
+                              camera, self.obs["images"]["wrist"])
+        if offset is None or np.linalg.norm(offset) < .0015:
+            return xy
+        corrected = xy + offset
+        self.go(corrected, height, rotation, 1., vmax=.10, tol=.004, rot_tol=.08,
+                max_steps=20, label="align grasp")
+        palm, orientation = self.palm()
+        if (np.linalg.norm(palm - np.r_[corrected, height]) > .005
+                or np.linalg.norm(rotation_error(rotation, orientation)) > .08):
+            return None
+        self.env.set_pose(name, position + np.r_[offset, 0.], part_rotation)
+        return corrected
 
     def _resolve_part(self, sku, pending):
         if sku in self.env.poses:

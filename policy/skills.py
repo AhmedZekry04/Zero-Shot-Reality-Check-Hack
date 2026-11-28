@@ -809,12 +809,18 @@ class Expert:
             if env.task.ordered and abs(rot[2, 2]) < 0.2:
                 r_g = self.r_closing(rot[:, 2], r_now)
                 z = pos[2] + 0.5 * part.across_flats + pad - 0.012 + adjustment
-        self.go(g[:2], z + 0.10, r_g, 1.0, label=f"hover {kind}", transit=True)
-        self.go(g[:2], z, r_g, 1.0, vmax=0.15, label="descend")
+        xy = self.grasp_hover(name, g[:2], z + 0.10, r_g, kind)
+        if xy is None:
+            return False
+        self.go(xy, z, r_g, 1.0, vmax=0.15, label="descend")
         close_complete = self.close_monitor(name) if self.env.task.task_id == "bolt_to_tray" else None
-        self.go(g[:2], z, r_g, 0.0, hold=15, label="close", hold_complete=close_complete)
-        self.go(g[:2], max(z, EXPERT_TABLE_Z) + 0.18, r_g, 0.0, label="lift", transit=True)
+        self.go(xy, z, r_g, 0.0, hold=15, label="close", hold_complete=close_complete)
+        self.go(xy, max(z, EXPERT_TABLE_Z) + 0.18, r_g, 0.0, label="lift", transit=True)
         return True
+
+    def grasp_hover(self, name, xy, height, rotation, kind):
+        self.go(xy, height, rotation, 1.0, label=f"hover {kind}", transit=True)
+        return xy
 
     def orient_for_pick(self):
         palm, orient = self.palm()
