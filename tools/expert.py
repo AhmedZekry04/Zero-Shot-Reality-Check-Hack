@@ -194,7 +194,7 @@ class Expert:
                   f"grip {self.raw.gripper:.2f}", flush=True)
 
     # ------------------------------------------------------------------ skills
-    def pick(self, name, *, flatten_nut=True):
+    def pick(self, name, *, flatten_nut=True, near_head=False):
         """Top-down grasp of `name` from its current pose, then lift. Returns False if the pose is unsupported."""
         env = self.env
         part = env._parts[name].part
@@ -206,12 +206,13 @@ class Expert:
             u = bp["tip"] - bp["head"]
             u /= np.linalg.norm(u)
             if abs(u[2]) < 0.25:                      # lying: grasp the middle of the shank, across it
-                g = 0.5 * (bp["under_head"] + bp["tip"])
+                g = (0.8 * bp["under_head"] + 0.2 * bp["tip"] if near_head
+                     else 0.5 * (bp["under_head"] + bp["tip"]))
                 r_g = self.r_closing(np.cross(UP, u), r_now)
                 z = TABLE_Z + pad + 0.004
                 kind = "lying"
             elif u[2] > 0:
-                g = bp["under_head"] + 0.45 * (bp["tip"] - bp["under_head"])
+                g = bp["under_head"] + (0.2 if near_head else 0.45) * (bp["tip"] - bp["under_head"])
                 horiz = u.copy()
                 horiz[2] = 0.0
                 closing = np.cross(UP, horiz) if np.linalg.norm(horiz) > 0.05 else self.closing_world()
@@ -465,10 +466,12 @@ class Expert:
             for goal in goals:
                 name = goal.part
                 kind = env.seats[goal.seat].kind if goal.seat else ""
+                part = env.task.part(name).part
+                near_head = kind == "hole_vertical" and part.shape == "bolt" and part.length <= 0.05
                 for _ in range(2):
                     if env._goal_ok(goal):
                         break
-                    if not self.pick(name):
+                    if not self.pick(name, near_head=near_head):
                         continue
                     if goal.pose == "standing":
                         self.place_vertical_bolt(name, goal)

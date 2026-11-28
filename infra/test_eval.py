@@ -138,6 +138,15 @@ class EvaluationTest(unittest.TestCase):
         finally:
             expert.env.close()
 
+    def test_expert_seats_short_bolt_and_nut(self):
+        from tools.expert import Expert
+
+        expert = Expert("bolt_and_nut_to_fixture", 0, False, False, max_steps=1200, headless=True)
+        try:
+            self.assertEqual(expert.run(9000), "success")
+        finally:
+            expert.env.close()
+
     def test_chunk_networks_accept_noncontiguous_batches(self):
         import torch
 

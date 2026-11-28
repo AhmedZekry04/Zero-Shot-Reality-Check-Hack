@@ -94,7 +94,7 @@ There is no policy wall time or latency measurement for this row.
 | Task | Pilot completed / mean points | Round 2 completed / mean points |
 |---|---:|---:|
 | `bolt_to_tray` | 4/4 · 104.13 | 4/4 · 104.19 |
-| `bolt_and_nut_to_fixture` | 1/4 · 26.58 | 1/4 · 24.11 |
+| `bolt_and_nut_to_fixture` | 1/4 · 26.58 | 2/4 · 42.00 |
 | `mock_m24_hole_decoy` | 0/4 · 3.63 | 3/4 · 65.36 |
 | `mock_m36_then_m24` | 3/4 · 66.26 | 4/4 · 82.25 |
 | `mock_washer_over_hole` | 0/4 · 0.00 | 4/4 · 100.28 |
@@ -102,10 +102,12 @@ There is no policy wall time or latency measurement for this row.
 | `mock_bolt_on_washer` | 0/4 · 0.00 | 1/4 · 20.22 |
 | `mock_bolt_standing_tray` | 0/4 · 0.00 | 4/4 · 91.75 |
 
-Round 2 public mean **64.15** (5/8 completions), mock mean **76.59** (20/24, versus 3/24).
+Round 2 public mean **73.09** (6/8 completions), mock mean **76.59** (20/24, versus 3/24).
 The washer-bore approach added one completion (seed 9001); edge-nut recovery added another
-on `mock_m36_then_m24` (seed 9000). Bolt-through-washer and the public bolt-and-nut task
-both remain unreliable. These are privileged physics-only results, not submission scores.
+on `mock_m36_then_m24` (seed 9000). A near-head grasp for short insertion bolts added
+one completion on `bolt_and_nut_to_fixture` (seed 9000). Bolt-through-washer and the public
+bolt-and-nut task both remain unreliable. These are privileged physics-only results,
+not submission scores.
 
 | Candidate | Data size | Train time / GPU | Public points | Mock points | Completion % | `/act` p95 | Load seconds | Peak memory |
 |---|---|---|---:|---:|---:|---:|---:|---:|
