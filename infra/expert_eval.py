@@ -15,15 +15,13 @@ from .suite import DEFAULT_SEEDS, MOCK, PACK, PUBLIC, suite_mean, summarize
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--seeds", default=DEFAULT_SEEDS, help="inclusive range FIRST-LAST")
-    parser.add_argument("--a4979fc-guard", action="store_true")
     args = parser.parse_args()
     seeds = list(parse_range(args.seeds))
     catalog = builtin_catalog()
     load_packs(PACK, catalog)
     rows = []
     for task in PUBLIC + MOCK:
-        expert = Expert(task, noise=0, record=False, debug=False, catalog=catalog, max_steps=1200,
-                        headless=True, a4979fc_guard=args.a4979fc_guard)
+        expert = Expert(task, noise=0, record=False, debug=False, catalog=catalog, max_steps=1200, headless=True)
         try:
             for seed in seeds:
                 expert.run(seed)

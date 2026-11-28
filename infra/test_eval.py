@@ -859,6 +859,34 @@ class EvaluationTest(unittest.TestCase):
         self.assertEqual(len(grasp_heights), 4)
         np.testing.assert_allclose(grasp_heights, EXPERT_TABLE_Z + expert.pad_tip + 0.001)
 
+    def test_expert_eval_uses_default_safety_without_an_opt_in_flag(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from unittest.mock import Mock, patch
+
+        from . import expert_eval
+
+        env = Mock()
+        expert_type = expert_eval.Expert
+        expert = expert_type("bolt_to_tray", 0, env=env)
+        self.assertTrue(expert.safe_path_ik)
+        with patch("sys.argv", ["expert_eval", "--help"]), redirect_stdout(StringIO()) as output:
+            with self.assertRaises(SystemExit) as error:
+                expert_eval.main()
+        self.assertEqual(error.exception.code, 0)
+        self.assertNotIn("--a4979fc-guard", output.getvalue())
+
+        expert.success, expert.score, expert.steps, expert.protective_stop = True, 42.0, 100, None
+        expert.run = Mock()
+        catalog = Mock()
+        with patch("sys.argv", ["expert_eval", "--seeds", "0-0"]), patch.multiple(
+            expert_eval, Expert=Mock(return_value=expert), PUBLIC=("bolt_to_tray",),
+            MOCK=("mock",), builtin_catalog=Mock(return_value=catalog), load_packs=Mock(),
+        ), redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            expert_eval.main()
+            expert_eval.Expert.assert_any_call("bolt_to_tray", noise=0, record=False, debug=False,
+                                               catalog=catalog, max_steps=1200, headless=True)
+
     def test_expert_threads_bolt_through_washer(self):
         from rc_engine.packs import load_packs
         from rc_engine.tasks import builtin_catalog
