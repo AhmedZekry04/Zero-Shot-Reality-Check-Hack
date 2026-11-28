@@ -1044,6 +1044,7 @@ class EvaluationTest(unittest.TestCase):
             self.assertEqual(expert.go.call_count, 2)
             for call in expert.go.call_args_list:
                 np.testing.assert_array_equal(np.r_[call.args[0], call.args[1]], start)
+            self.assertEqual([call.kwargs["settle_steps"] for call in expert.go.call_args_list], [2, 3])
 
             expert.go.reset_mock()
             expert.go.side_effect = lambda *args, **kwargs: setattr(expert.raw, "gripper", 0.7)

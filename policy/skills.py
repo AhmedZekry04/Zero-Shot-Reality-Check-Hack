@@ -637,7 +637,8 @@ class Expert:
         if res.done or self.success or self.steps >= self.max_steps:
             raise EpisodeDone
 
-    def go(self, xy, z, r_des, grip, hold=0, vmax=0.30, tol=0.010, max_steps=180, label="", rot_tol=None, *, transit=False):
+    def go(self, xy, z, r_des, grip, hold=0, vmax=0.30, tol=0.010, max_steps=180, label="", rot_tol=None, *,
+           transit=False, settle_steps=3):
         """Move the palm site to (xy, z) with orientation r_des; or hold still for `hold` steps."""
         self.phase = label or "carry"
         self.holding = bool(hold)
@@ -659,7 +660,7 @@ class Expert:
             elif (at_setp and (np.linalg.norm(pos - wp) < tol or (rot_tol is None and still >= 8))
                   and (rot_tol is None or np.linalg.norm(rotation_error(r_des, rot)) < rot_tol)):
                 done += 1
-                if done >= 3:
+                if done >= settle_steps:
                     break
             if n >= max_steps:
                 break
@@ -1161,9 +1162,9 @@ class Expert:
                           + 4 * np.linalg.norm(q - np.clip(q, lo, hi)))
             ranked.append((score, waypoints))
         _, waypoints = min(ranked, key=lambda candidate: candidate[0])
-        for p, orient in waypoints:
+        for index, (p, orient) in enumerate(waypoints):
             self.go(p[:2], p[2], orient, 0.0, vmax=0.20, tol=0.003, max_steps=24, label="approach bore",
-                    transit=True)
+                    transit=True, settle_steps=3 if index == len(waypoints) - 1 else 2)
             palm, r = self.palm()
             relative = r.T @ (self.env.part_pose(name)[0] - palm)
             if grasp_lost(held_local, grip_at_pickup, relative, self.raw.gripper, name in self.env._contact_parts()):
