@@ -65,12 +65,12 @@ def reconstruct(pixels, confidence, cameras, goal=False):
             residual = [np.linalg.norm(project(point, cam)[0] - pixel)
                         for cam, pixel in zip(cameras[use], pixels[use, part, k], strict=True)]
             if max(residual) > 0.06 and use[1] and use.sum() == 3:
-                pair = eligible & (np.arange(3) != 1)
-                point = triangulate(pixels[pair, part, k], cameras[pair], weights[pair])
+                use[1] = False
+                point = triangulate(pixels[use, part, k], cameras[use], weights[use])
                 if point is None:
                     break
                 residual = [np.linalg.norm(project(point, cam)[0] - pixel)
-                            for cam, pixel in zip(cameras[pair], pixels[pair, part, k], strict=True)]
+                            for cam, pixel in zip(cameras[use], pixels[use, part, k], strict=True)]
             if max(residual) > 0.06:
                 break
             points.append(point)

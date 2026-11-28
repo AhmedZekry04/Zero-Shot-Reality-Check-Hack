@@ -133,6 +133,23 @@ class EvaluationTest(unittest.TestCase):
             loss.backward()
             self.assertTrue(loss.isfinite())
 
+    def test_keypoint_confidence_excludes_rejected_wrist(self):
+        import numpy as np
+
+        from policy.camera_geometry import calibration, project
+        from policy.keypoints import reconstruct
+
+        cameras = np.stack([calibration(position, np.eye(3), 55) for position in
+                            ((-0.2, 0., 1.), (0., 0.2, 1.), (0.2, 0., 1.))])
+        anchors = np.array([[0., 0., 0.], [-0.02, 0., 0.], [0.02, 0., 0.]])
+        pixels = np.stack([project(anchors, camera)[0] for camera in cameras])[:, None]
+        pixels[1, :, :, 0] += 0.22
+        confidence = np.broadcast_to(np.array([0.4, 0.99, 0.7])[:, None, None], pixels.shape[:-1])
+        score, xyz, axis = reconstruct(pixels, confidence, cameras)
+        np.testing.assert_allclose(xyz[0], anchors[0], atol=1e-6)
+        np.testing.assert_allclose(axis[0], [1., 0., 0.], atol=1e-6)
+        self.assertAlmostEqual(score[0], 0.4)
+
     def test_pose_shard_pairs_goal_and_current_cameras_with_labeled_parts(self):
         import base64
         from io import BytesIO
