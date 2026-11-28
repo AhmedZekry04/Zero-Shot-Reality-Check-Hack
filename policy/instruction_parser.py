@@ -65,12 +65,12 @@ def _parts(subject, context, parts, tray):
         parts = [p for p in parts if p.size_mm == int(size[1]) and
                  (not size[2] or p.length_mm == int(size[2]))]
     if _TRAY_REF.search(context):
-        return _best(parts, lambda p: dist(p.position[:2], tray.position[:2])) if tray else []
+        return _best(parts, lambda p: dist(p.position[:2], tray.position[:2])) if tray and len(parts) >= 2 else []
     if re.search(r"\b(?:shorter|shortest|longer|longest)\b", subject):
         measured = [p for p in parts if p.length_mm is not None]
-        return _best(measured, lambda p: p.length_mm, largest="long" in subject)
+        return _best(measured, lambda p: p.length_mm, largest="long" in subject) if len(measured) >= 2 else []
     if re.search(r"\b(?:smaller|smallest|larger|largest)\b", subject):
-        return _best(parts, lambda p: p.size_mm, largest="larg" in subject)
+        return _best(parts, lambda p: p.size_mm, largest="larg" in subject) if len(parts) >= 2 else []
     return list(parts)
 
 

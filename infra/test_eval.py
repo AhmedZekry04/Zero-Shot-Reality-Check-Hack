@@ -1902,3 +1902,16 @@ class InstructionParserTest(unittest.TestCase):
         self.assertEqual(parse_instruction("Insert the bolt into a hole.", current, seats, current), [])
         self.assertEqual(parse_instruction("Leave the smaller bolt alone.", current, seats, goal), [])
         self.assertEqual(parse_instruction("", current, seats, goal), [])
+
+    def test_comparative_does_not_promote_the_only_detected_nut(self):
+        from policy.instruction_parser import PartObservation, SeatObservation, parse_instruction
+
+        small = PartObservation("nut_m24", "nut", 24, (0.7, -0.2, 0.))
+        large = PartObservation("nut_m36", "nut", 36, (0.6, -0.2, 0.))
+        seats = [SeatObservation(f"hex_m{size}", "hex_pocket", size, (0.5, 0., 0.))
+                 for size in (24, 36)]
+        text = "Seat the larger nut in its matching pocket before seating the smaller nut in its own pocket."
+        self.assertEqual(parse_instruction(text, [small], seats), [])
+        self.assertEqual(parse_instruction(text, [large], seats), [])
+        self.assertEqual([step.pair for step in parse_instruction(text, [small, large], seats)],
+                         [("nut_m36", "hex_m36"), ("nut_m24", "hex_m24")])
