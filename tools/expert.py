@@ -437,6 +437,18 @@ class Expert:
         self.release()
 
     # ------------------------------------------------------------------ episode
+    def place(self, name, goal, kind):
+        if goal.pose == "standing":
+            self.place_vertical_bolt(name, goal)
+        elif goal.seat == "tray":
+            self.place_tray(name, goal)
+        elif kind == "hex_pocket":
+            self.place_hex(name, goal)
+        elif self.env.task.part(name).part.shape == "washer":
+            self.place_washer(name, goal)
+        else:
+            self.place_vertical_bolt(name, goal)
+
     def run(self, seed):
         env = self.env
         self.rng = np.random.default_rng(seed)
@@ -463,16 +475,7 @@ class Expert:
                         break
                     if not self.pick(name, near_head=near_head):
                         continue
-                    if goal.pose == "standing":
-                        self.place_vertical_bolt(name, goal)
-                    elif goal.seat == "tray":
-                        self.place_tray(name, goal)
-                    elif kind == "hex_pocket":
-                        self.place_hex(name, goal)
-                    elif env.task.part(name).part.shape == "washer":
-                        self.place_washer(name, goal)
-                    else:
-                        self.place_vertical_bolt(name, goal)
+                    self.place(name, goal, kind)
                 if env.task.ordered and not env._goal_ok(goal):
                     break
             p, r = self.palm()

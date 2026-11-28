@@ -52,6 +52,39 @@ class EvaluationTest(unittest.TestCase):
         finally:
             expert.env.close()
 
+    def test_dagger_restarts_pickup_after_learner_drops_the_tray_bolt(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+        from rc_engine.tasks import builtin_catalog
+
+        from tools.dagger import MixedExpert
+
+        class DropOnFirstCarry(MixedExpert):
+            def place(self, name, goal, kind):
+                self.beta = 0.0 if self.stats.pickup_attempts == 1 else 1.0
+                return super().place(name, goal, kind)
+
+            def pick(self, name, **kwargs):
+                self.beta = 1.0
+                return super().pick(name, **kwargs)
+
+        learner = Mock()
+        learner.predict.return_value = [{"type": "joint_delta", "values": [0.0] * 6, "gripper": 1.0}] * 4
+        expert = DropOnFirstCarry("bolt_to_tray", builtin_catalog(), learner, beta=1.0, max_steps=650)
+        try:
+            with patch.object(expert.env, "_grab", return_value=np.zeros((54, 96, 3), dtype=np.uint8)):
+                expert.run(25000)
+            self.assertEqual(expert.stats.drops, 1)
+            self.assertEqual(expert.stats.pickup_attempts, 2)
+            first_learner = expert.buf_expert.index(False)
+            pickup_restart = next(i for i in range(first_learner + 1, len(expert.buf_act))
+                                  if expert.buf_act[i][6] == 1.0)
+            self.assertLess(pickup_restart - first_learner, 12)
+            self.assertTrue(expert.buf_expert[pickup_restart])
+        finally:
+            expert.env.close()
+
     def test_camera_planner_uses_goal_order_and_refreshes_wrist_before_contact(self):
         from unittest.mock import Mock
 

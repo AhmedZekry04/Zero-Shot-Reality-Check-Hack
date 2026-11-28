@@ -55,7 +55,7 @@ def freeze_dagger(tag: str, shards: list[dict]) -> dict:
     files = [p for shard in shards for p in shard["files"]]
     if len(files) != len(set(files)) or not all(Path(p).is_file() for p in files):
         raise ValueError("DAgger shards must be distinct and committed")
-    keys = ("frames", "learner_steps", "expert_steps", "recoveries", "pickup_attempts", "pickups")
+    keys = ("frames", "learner_steps", "expert_steps", "recoveries", "pickup_attempts", "pickups", "drops")
     counts = {}
     for task in PUBLIC + MOCK:
         rows = [row for shard in shards if shard["settings"]["task"] == task for row in shard["rows"]]

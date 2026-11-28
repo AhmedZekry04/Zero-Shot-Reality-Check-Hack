@@ -12,6 +12,7 @@ import numpy as np
 from infra.suite import MOCK, PACK, PUBLIC
 from infra.training_pack import FIRST_SEED, LAST_SEED
 from policy.bc import BCPolicy
+from policy.skills import grasp_lost
 from tools.expert import Expert, parse_range
 
 
@@ -22,6 +23,11 @@ class EpisodeStats:
     recoveries: int = 0
     pickup_attempts: int = 0
     pickups: int = 0
+    drops: int = 0
+
+
+class LostGrasp(Exception):
+    pass
 
 
 class MixedExpert(Expert):
@@ -38,6 +44,7 @@ class MixedExpert(Expert):
         self.buf_expert = []
         self.recovery_steps = 0
         self.holding = False
+        self.grasp = None
         return super().run(seed)
 
     def go(self, *args, hold=0, **kwargs):
@@ -52,9 +59,38 @@ class MixedExpert(Expert):
         self.stats.pickups += int(lifted)
         return lifted
 
+    def place(self, name, goal, kind):
+        self.grasp = (name, self._relative_part(name), self.raw.gripper)
+        try:
+            super().place(name, goal, kind)
+        except LostGrasp:
+            self.stats.drops += 1
+            self.pending.clear()
+            self.setp = self.fk(self.q_tgt)[0]
+        finally:
+            self.grasp = None
+
+    def _relative_part(self, name):
+        palm, rotation = self.palm()
+        return rotation.T @ (self.env.part_pose(name)[0] - palm)
+
+    def _check_grasp(self):
+        if self.grasp is None:
+            return
+        name, anchor, grip_at_pickup = self.grasp
+        env = self.env
+        gripper = env._safety.gripper_geom
+        touching = any((gripper[c.geom1] and env._geom_part.get(c.geom2) == name)
+                       or (gripper[c.geom2] and env._geom_part.get(c.geom1) == name)
+                       for c in env.data.contact[:env.data.ncon])
+        if grasp_lost(anchor, grip_at_pickup, self._relative_part(name), self.raw.gripper, touching):
+            raise LostGrasp
+
     def step(self, dq, grip, noisy):
         from rc_runner.motion import clamp_action
 
+        if grip >= 0.5:
+            self.grasp = None
         raw = self.raw
         frames = None
         if self.record or not (self.holding or self.recovery_steps or self.pending or self.beta == 1):
@@ -78,11 +114,13 @@ class MixedExpert(Expert):
             self.stats.expert_steps += 1
             self.recovery_steps = max(0, self.recovery_steps - 1)
             self.advance(dq, grip)
+            self._check_grasp()
             return
 
         self.stats.learner_steps += 1
         action, _, _ = clamp_action(self.pending.popleft(), self.q_tgt.tolist())
         self.advance(action["values"], action["gripper"])
+        self._check_grasp()
         if np.linalg.norm(self.palm()[0] - self.setp) > self.drift:
             self.stats.recoveries += 1
             self.recovery_steps = 8

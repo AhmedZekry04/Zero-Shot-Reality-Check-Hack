@@ -124,3 +124,7 @@ def waypoint_action(ik, joints, origin, waypoint, rotation, speed, limit):
     setpoint = waypoint if distance <= stride else origin + delta * (stride / distance)
     action = np.clip(ik(joints, setpoint, rotation) - joints, -limit, limit)
     return action, setpoint, distance <= stride
+
+
+def grasp_lost(anchor, grip_at_pickup, relative, grip, touching):
+    return not touching and (np.linalg.norm(relative - anchor) > 0.025 or grip > grip_at_pickup + 0.2)
