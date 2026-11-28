@@ -401,6 +401,19 @@ The tray fit returned a destination on 8/8 setups. The handoff fired on seven se
 
 The rollout used **322.2 GPU worker seconds** across two A100 and two H100 workers (about **$0.32** estimated scored-worker compute). Maximum cumulative direct policy time was **29.7 s** before HTTP overhead; the comparison was not fully hardware-matched. Traces are at `smolvla-overfit-diagnostics:/pilot-feedback-tray8-hybrid-r1-{0,1,2,3}`. The hybrid did not pass the gate, so it was not benchmarked or substituted for candidate-v0. The production entry point is unchanged.
 
+### Unchanged hybrid: enforced 9000–9003 comparison
+
+The official evaluator ran the unchanged hybrid from `6b5fb85` on all eight public/mock tasks and seeds 9000–9003 with the phase-balanced checkpoint at prefix 8. All eight engine receipts reported `safety_stop: enforce`.
+
+| Policy | Public points | Mock points | Estimated weighted proxy | Pickups | Placements | Completions | Stops |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Candidate-v0 | 0 | 0 | 0 | 0/32 | 0/32 | 0/32 | 18/32 |
+| Unchanged hybrid | 0.005736 | 0 | 0.001434 | 0/32 | 0/32 | 0/32 | 21/32 |
+
+The entire score came from bolt-to-tray seed 9000 (0.045887 points; no sustained pickup). The hybrid beat candidate-v0 and do-nothing on score only; it triggered three more protective stops than candidate-v0 and 21 more than do-nothing. This is not a reliable submission. Mean/p95 official `/act` latency was **227.0/267.0 ms**, with **39.38 s** maximum cumulative call time. The comparison took **1,386.1 scored worker-seconds**, about **$0.55** excluding self-test and packaging. The full receipt is `/home/ubuntu/smolvla-abs-shared-audit/hybrid-enforced-9000-9003.json`.
+
+The exact scoring code and weights were preserved privately at `smolvla-ur12e-models-1795877809:/candidate-v1` in `oparaugunna`, with `weights/` mountable at `/weights`, the receipt, checksums, and offline self-test ending `ALL PASS`. Candidate-v0 was preserved. Nothing was published or submitted.
+
 ### Baseline reproduction
 
 Create a separate SmolVLA worktree (pin `5ded73f` to reproduce the original adapter results) and a detached reference worktree at `46885d9`. Set `RC_BUNDLE` to the extracted pack at `a4979fc`, and `RC_REFERENCE` to the reference worktree. Provision the team's Modal credentials through the environment. In the SmolVLA worktree:
