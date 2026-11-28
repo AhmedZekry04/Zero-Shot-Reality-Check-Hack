@@ -1,5 +1,5 @@
 """Stateful calibration and camera-only coarse/hover scene estimates."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import combinations
 import os
 from pathlib import Path
@@ -194,8 +194,9 @@ class ScenePerception:
             return coarse
         point, support = fit
         axis = _axis(xy[:, part], confidences[:, part], cameras, support, point, sku)
-        return _part_pose(sku, point, axis if axis is not None else coarse.axis,
-                          coarse.probability, frames, cameras, (1,))
+        refined = _part_pose(sku, point, axis if axis is not None else coarse.axis,
+                             coarse.probability, frames, cameras, (1,))
+        return replace(refined, yaw_rad=coarse.yaw_rad) if refined.yaw_rad is None else refined
 
     def refine_fixture(self, frames, joints):
         """Add a wrist silhouette to the fixed bench cameras while approaching a seat."""

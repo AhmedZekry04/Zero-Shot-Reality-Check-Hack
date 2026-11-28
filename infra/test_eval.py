@@ -169,6 +169,29 @@ class EvaluationTest(unittest.TestCase):
         confidence[1] = 0.
         self.assertIs(scene.refine_part(frames, ROBOT_HOME_Q, coarse), coarse)
 
+    def test_wrist_position_refinement_preserves_available_coarse_yaw(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.instruction_parser import PartObservation
+        from policy.scene_perception import PartPose, ScenePerception
+
+        scene = ScenePerception.__new__(ScenePerception)
+        scene.rig = Mock()
+        scene.detector = Mock(part_ids=["nut_m24"])
+        scene.detector.landmarks.return_value = (np.zeros((3, 1, 3, 2)), np.zeros((3, 1, 3)), None)
+        coarse = PartPose(PartObservation("nut_m24", "nut", 24, (0.7, -0.1, -0.17)),
+                          np.array([0., 0., 1.]), 0.3, 1.0)
+        point = np.array([0.703, -0.1, -0.17])
+        with (patch("policy.scene_perception._center", return_value=(point, None)),
+              patch("policy.scene_perception._axis", return_value=None),
+              patch("policy.scene_perception._nut_yaw", side_effect=[None, 0.2])):
+            fallback = scene.refine_part(None, None, coarse)
+            np.testing.assert_array_equal(fallback.part.position, point)
+            self.assertEqual(fallback.yaw_rad, 0.3)
+            self.assertEqual(scene.refine_part(None, None, coarse).yaw_rad, 0.2)
+
     def test_coarse_center_accepts_wrist_and_side_without_endpoints_and_suppresses_duplicate_sku(self):
         from unittest.mock import Mock
 
