@@ -18,14 +18,16 @@ def v2(root, examples):
     card = json.loads((root / "dataset.json").read_text())
     phases, starts, values, gaps, closes = Counter(), Counter(), [], [], []
     xyz = []
-    for path in sorted(root.glob("shards/*/*.npz")):
+    for receipt in sorted(card["tasks"], key=lambda row: row["task"]):
+        if not receipt["kept"]:
+            continue
+        if not receipt["files"]:
+            raise ValueError(f"{receipt['task']}: missing sample path in receipt")
+        path = root / receipt["files"][0]
         with np.load(path) as d:
             tick, acts, phase = d["step"], d["acts"], d["phase"]
             expected = np.r_[True, np.diff(tick) != 1]
             np.testing.assert_array_equal(expected, d["chunk_start"])
-            receipt = next(r for r in card["tasks"] if r["task"] == path.parent.name)
-            if path.relative_to(root).as_posix() != receipt["files"][0]:
-                raise ValueError("expected first listed shard per sampled task")
             phases.update(card["phase_ids"][i] for i in phase)
             starts.update(d["part_state"][0][~d["part_clutter"][0]].tolist())
             xyz.extend(d["part_pose"][0][~d["part_clutter"][0], :3])
