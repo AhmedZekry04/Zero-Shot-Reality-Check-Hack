@@ -1104,6 +1104,7 @@ class EvaluationTest(unittest.TestCase):
         expert.palm = Mock(return_value=(start, frame))
         expert.m = SimpleNamespace(jnt_range=np.tile([-2, 2], (6, 1)))
         expert.q_tgt = np.zeros(6)
+        expert.steps = 0
         expert.ikd = SimpleNamespace(qpos=expert.q_tgt)
         expert.forearm_wrist_geoms = Mock(return_value=(0, 1))
         expert.go = Mock()
@@ -1129,6 +1130,37 @@ class EvaluationTest(unittest.TestCase):
             expert.go.side_effect = lambda *args, **kwargs: setattr(expert.raw, "gripper", 0.7)
             self.assertFalse(expert.approach_washer_bore("bolt", target, above))
             expert.go.assert_called_once()
+
+    def test_expert_blends_clear_bore_waypoints_but_settles_at_entry(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.skills import Expert
+
+        expert = Expert.__new__(Expert)
+        start, above, frame = np.zeros(3), np.array([0.15, 0, 0]), np.eye(3)
+        expert.env = Mock()
+        expert.env.part_pose.return_value = start, frame
+        expert.env._contact_parts.return_value = set()
+        expert.raw = SimpleNamespace(gripper=0.4)
+        expert.palm = Mock(return_value=(start, frame))
+        expert.m = SimpleNamespace(jnt_range=np.tile([-2, 2], (6, 1)))
+        expert.q_tgt = np.zeros(6)
+        expert.steps = 0
+        expert.ikd = Mock()
+        expert.forearm_wrist_geoms = Mock(return_value=(0, 1))
+        expert.go = Mock()
+        expert.ik = lambda q, p, r, *, iters: np.r_[p, 0.0, 0.0, 0.0]
+        expert.fk = lambda q: (q[:3], frame)
+
+        with patch("mujoco.mj_geomDistance", return_value=0.006):
+            self.assertTrue(expert.approach_washer_bore("bolt", above, above))
+
+        calls = expert.go.call_args_list
+        np.testing.assert_allclose([call.args[0][0] for call in calls], [0.0, 0.03, 0.09, 0.12, 0.15])
+        self.assertEqual([call.kwargs["settle_steps"] for call in calls], [2, 2, 2, 2, 3])
 
     def test_expert_threads_bolt_through_washer(self):
         from rc_engine.packs import load_packs

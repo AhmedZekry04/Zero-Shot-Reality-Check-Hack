@@ -1171,23 +1171,37 @@ class Expert:
             count = max(1, math.ceil(abs(angle) / 0.15), math.ceil(np.linalg.norm(above - start) / 0.03))
             waypoints = [(start + f * (above - start) + yaw(angle * f) @ offset, yaw(angle * f) @ r)
                          for f in np.linspace(0, 1, count + 1)]
+            blendable = []
             for index, (p, orient) in enumerate((*waypoints, (target + yaw(angle) @ offset, yaw(angle) @ r))):
                 next_q = self.ik(q, p, orient, iters=20)
                 actual, frame = self.fk(next_q)
+                clear = True
                 if min(forearm, wrist) >= 0 and mujoco.mj_geomDistance(
                         self.m, self.ikd, forearm, wrist, wrist_clearance, None) < wrist_clearance:
+                    clear = False
                     actual, frame = self.fk(q)
                     if index < len(waypoints):
                         waypoints[index] = (actual, frame)
                 else:
                     q = next_q
+                blendable.append(clear and np.linalg.norm(actual - p) <= 0.003
+                                 and np.linalg.norm(rotation_error(orient, frame)) <= 0.08)
                 score += (20 * np.linalg.norm(actual - p) + np.linalg.norm(frame - orient)
                           + 4 * np.linalg.norm(q - np.clip(q, lo, hi)))
-            ranked.append((score, waypoints))
-        _, waypoints = min(ranked, key=lambda candidate: candidate[0])
+            ranked.append((score, waypoints, blendable))
+        _, waypoints, blendable = min(ranked, key=lambda candidate: candidate[0])
+        tracking = True
+        next_blend = 2
         for index, (p, orient) in enumerate(waypoints):
+            if (tracking and next_blend <= index < len(waypoints) - 2
+                    and all(blendable[index - 1:index + 2])):
+                next_blend = index + 2
+                continue
+            steps_before = self.steps
             self.go(p[:2], p[2], orient, 0.0, vmax=0.20, tol=0.003, max_steps=24, label="approach bore",
                     transit=True, settle_steps=3 if index == len(waypoints) - 1 else 2)
+            tracking_budget = 16 if index > 2 and index == next_blend - 1 else 10
+            tracking = tracking and self.steps - steps_before <= tracking_budget
             palm, r = self.palm()
             relative = r.T @ (self.env.part_pose(name)[0] - palm)
             if grasp_lost(held_local, grip_at_pickup, relative, self.raw.gripper, name in self.env._contact_parts()):
