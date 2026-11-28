@@ -158,10 +158,8 @@ class Expert:
         res = self.env.step(JointDelta(tuple(float(v) for v in exe), float(grip)))
         self.raw, self.steps, self.score = res.obs, self.steps + 1, res.score
         self.q_tgt = self.env.target.copy()
-        if res.success:
-            self.success = True
-            raise EpisodeDone
-        if self.steps >= self.max_steps:
+        self.success = bool(res.success)
+        if res.done or self.success or self.steps >= self.max_steps:
             raise EpisodeDone
 
     def go(self, xy, z, r_des, grip, hold=0, vmax=0.30, tol=0.010, max_steps=180, label=""):

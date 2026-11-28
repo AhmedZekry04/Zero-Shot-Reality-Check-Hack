@@ -49,6 +49,23 @@ class EvaluationTest(unittest.TestCase):
         self.assertEqual([call.kwargs["policy"] for call in events.run_episode.call_args_list], policies)
         self.assertEqual([row["score"] for row in result["episodes"]], [2.5, 0.0])
 
+    def test_expert_stops_when_engine_ends_unsuccessfully(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from tools.expert import EpisodeDone, Expert
+
+        expert = Expert.__new__(Expert)
+        expert.raw, expert.steps, expert.record, expert.max_steps = None, 0, False, 1200
+        expert.env = Mock()
+        expert.env.step.return_value = SimpleNamespace(obs=None, score=2.5, done=True, success=False)
+        with self.assertRaises(EpisodeDone):
+            expert.step(np.zeros(6), 1.0, noisy=False)
+        self.assertEqual((expert.steps, expert.score, expert.success), (1, 2.5, False))
+        expert.env.step.assert_called_once()
+
     def test_chunk_networks_accept_noncontiguous_batches(self):
         import torch
 
