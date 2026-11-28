@@ -5,11 +5,21 @@ from pathlib import Path
 
 import numpy as np
 
-from smolvla.data import FPS, GOAL_KEYS, LIVE_KEYS, PACK_REVISION, REPO_ID, SIZE, convert, shard_episodes
+from smolvla.data import (FPS, GOAL_KEYS, LIVE_KEYS, PACK_REVISION, REPO_ID, SIZE, conversion_name,
+                          convert, shard_episodes)
 from smolvla.real_data import achieved_commands
 
 
 class ShardTest(unittest.TestCase):
+    def test_conversion_cache_name_tracks_shard_set_and_limit(self):
+        first = "train_stand_0_25000-25000_part00.npz"
+        second = "train_stand_0_25001-25001_part00.npz"
+        original = conversion_name([first], 0)
+        expanded = conversion_name([first, second], 0)
+        self.assertNotEqual(original, expanded)
+        self.assertEqual(expanded, conversion_name([second, first], 0))
+        self.assertNotEqual(expanded, conversion_name([first, second], 8))
+
     def test_real_actions_use_clipped_same_episode_motion_and_recorded_gripper(self):
         states = np.zeros((4, 7), dtype=np.float32)
         states[:, 0] = [0, 0.08, 1.5, 1.48]
@@ -65,7 +75,8 @@ class ShardTest(unittest.TestCase):
             action = np.full((3, 7), 0.01, dtype=np.float32)
             np.savez(root / f"{stem}_part00.npz", props=state, acts=action, eps=[25000] * 3,
                      imgs=images, instr=["stand the bolt"] * 3, goals=goals, goal_eps=[25000])
-            convert(root, root / "dataset")
+            report = convert(root, root / "dataset")
+            self.assertEqual(report["source_shards"], [f"{stem}_part00.npz"])
             dataset = LeRobotDataset(REPO_ID, root=root / "dataset", video_backend="pyav",
                                      return_uint8=True, delta_timestamps={"action": [0, 1 / FPS]})
             sample = dataset[0]

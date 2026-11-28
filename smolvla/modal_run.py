@@ -170,17 +170,27 @@ def prepare(tag: str = "a4979fc-exact-r2", first: int = 25000, last: int = 25000
 @app.function(cpu=8, memory=24576, timeout=2700, block_network=True,
               volumes={str(ARTIFACTS): data_volume})
 def convert_data(tag: str, episode_limit: int) -> str:
+    from smolvla.data import conversion_name, demo_shards
+
+    data_volume.reload()
     data = ARTIFACTS / valid_tag(tag)
-    name = f"lerobot-{episode_limit}" if episode_limit else "lerobot"
+    demos = data / "demos"
+    shards = [shard.name for shard in demo_shards(demos)]
+    name = conversion_name(shards, episode_limit)
     target = data / name
     receipt = target / "conversion.json"
     if receipt.is_file():
-        if json.loads(receipt.read_text()).get("contestant_pack") != PACK_REVISION:
-            raise ValueError(f"stale dataset receipt: {receipt}; use a new tag")
+        report = json.loads(receipt.read_text())
+        if report.get("contestant_pack") != PACK_REVISION or report.get("source_shards") != shards:
+            raise ValueError(f"dataset receipt does not match source shards: {receipt}")
         return name
-    scratch = Path("/scratch/smolvla-convert") / name
-    run_python("-m", "smolvla.data", str(data / "demos"), str(scratch), "--limit", str(episode_limit))
-    shutil.copytree(scratch, target)
+    with TemporaryDirectory(prefix="smolvla-convert-", dir="/scratch") as work:
+        scratch = Path(work) / name
+        run_python("-m", "smolvla.data", str(demos), str(scratch), "--limit", str(episode_limit))
+        report = json.loads((scratch / "conversion.json").read_text())
+        if report["source_shards"] != shards:
+            raise ValueError(f"source shards changed during conversion: {demos}")
+        shutil.copytree(scratch, target)
     data_volume.commit()
     return name
 

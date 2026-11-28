@@ -1,6 +1,7 @@
 """Convert pinned expert shards to an offline UR12e LeRobot v3 dataset."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 
@@ -14,6 +15,18 @@ GOAL_KEYS = tuple(f"observation.images.goal_camera{i}" for i in range(1, 4))
 SIZE = 224
 PACK_REVISION = "a4979fcf6edbb147c6e76ac9f7c1f22112e00589"
 JOINTS = ("shoulder_pan", "shoulder_lift", "elbow", "wrist_1", "wrist_2", "wrist_3")
+
+
+def demo_shards(source: Path) -> list[Path]:
+    return sorted(source.glob("*_part*.npz"))
+
+
+def conversion_name(shards: list[str], limit: int) -> str:
+    if limit < 0:
+        raise ValueError("episode limit must not be negative")
+    key = json.dumps([PACK_REVISION, sorted(shards)])
+    digest = hashlib.sha256(key.encode()).hexdigest()[:16]
+    return f"lerobot-{limit}-{digest}" if limit else f"lerobot-{digest}"
 
 
 def shard_episodes(path: Path):
@@ -51,7 +64,7 @@ def convert(source: Path, output: Path, limit: int = 0) -> dict:
     if limit < 0:
         raise ValueError("episode limit must not be negative")
     valid_tasks = {spec["task_id"] for spec in pack()["tasks"]}
-    paths = sorted(source.glob("*_part*.npz"))
+    paths = demo_shards(source)
     if not paths:
         raise ValueError(f"no demonstration shards in {source}")
     tasks: dict[str, list[tuple[Path, dict]]] = {}
@@ -121,7 +134,8 @@ def convert(source: Path, output: Path, limit: int = 0) -> dict:
     if not provenance:
         raise ValueError("no eligible episodes to convert")
     result = {"episodes": len(provenance), "frames": sum(row["frames"] for row in provenance),
-              "fps": FPS, "source": str(source), "contestant_pack": PACK_REVISION, "records": provenance}
+              "fps": FPS, "source": str(source), "contestant_pack": PACK_REVISION,
+              "source_shards": [path.name for path in paths], "records": provenance}
     (output / "conversion.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
 
