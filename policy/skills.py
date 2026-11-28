@@ -142,6 +142,9 @@ class MotionLimiter:
             self.targets.append(target)
         return guarded
 
+    def guard_step(self, joints, velocity, target, delta, speed_cap=0.50):
+        return self._guard_action(joints, velocity, target, delta, speed_cap)[0]
+
 
 def branch_ik(joints, target, rotation, kinematics, jacobian, *, iters=8):
     q = joints.copy()

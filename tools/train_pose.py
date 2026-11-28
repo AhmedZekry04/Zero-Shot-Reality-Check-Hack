@@ -61,7 +61,8 @@ def parts_for(root):
     parts = set()
     for path in sorted(root.glob("*.npz")):
         with np.load(path) as shard:
-            parts.update(shard["part_id"].ravel())
+            names = shard["part_id"]
+            parts.update(names[~shard["part_clutter"]] if "part_clutter" in shard else names.ravel())
     return sorted(parts - {""})
 
 

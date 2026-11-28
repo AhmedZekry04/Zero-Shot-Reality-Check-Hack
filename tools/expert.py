@@ -58,10 +58,13 @@ def rotate(axis, angle):
 
 class Expert:
     motion = None
+    a4979fc_guard = False
+    recorder = None
 
     def __init__(self, task: str, noise: float, record: bool, debug: bool, *,
                  catalog=None, max_steps: int = MAX_STEPS, headless: bool = False,
-                 render_width: int | None = None, square_frames: int = 0, safe_motion: bool = False):
+                 render_width: int | None = None, square_frames: int = 0, safe_motion: bool = False,
+                 a4979fc_guard: bool = False, recorder=None):
         self.env = (builtin_catalog() if catalog is None else catalog).make(task)
         self.env.configure_episode("three_view", 1200, None)
         self.env.render = not headless and render_width is None
@@ -69,6 +72,8 @@ class Expert:
         self.square_frames = square_frames
         self.max_steps = max_steps
         self.safe_motion = safe_motion
+        self.a4979fc_guard = a4979fc_guard
+        self.recorder = recorder
         self.noise, self.record, self.debug = noise, record, debug
 
     def bind_model(self):
@@ -142,7 +147,12 @@ class Expert:
 
     def step(self, dq, grip, noisy):
         raw = self.raw
-        nominal = dq if self.motion is None else self.motion.step(self.q_tgt, dq, commit=False)
+        if self.a4979fc_guard:
+            nominal = self.motion.guard_step(raw.joint_pos, raw.joint_vel, self.q_tgt, dq)
+        else:
+            nominal = dq if self.motion is None else self.motion.step(self.q_tgt, dq, commit=False)
+        if self.recorder is not None:
+            self.recorder.capture(self, nominal, grip)
         if self.record:
             images = raw.images
             if self.render_width:
@@ -156,7 +166,9 @@ class Expert:
         exe = dq
         if noisy and self.noise > 0:
             exe = np.clip(dq + self.rng.normal(0.0, self.noise, 6) * MAXD, -MAXD, MAXD)
-        if self.motion is not None:
+        if self.a4979fc_guard:
+            exe = self.motion.guard_step(raw.joint_pos, raw.joint_vel, self.q_tgt, exe) if exe is not dq else nominal
+        elif self.motion is not None:
             exe = self.motion.step(self.q_tgt, exe)
         self.advance(exe, grip)
 
@@ -172,6 +184,7 @@ class Expert:
     def go(self, xy, z, r_des, grip, hold=0, vmax=0.30, tol=0.010, max_steps=180, label="", *, transit=False):
         """Move the palm site to (xy, z) with orientation r_des; or hold still for `hold` steps."""
         wp = np.array([xy[0], xy[1], z])
+        self.phase = label
         still, done, n = 0, 0, 0
         last = self.palm()[0]
         while True:
@@ -349,10 +362,10 @@ class Expert:
             p = anchor + delta @ (palm - anchor)
             self.go(p[:2], p[2], delta @ r, 0.0, tol=0.005, max_steps=32, label=label)
 
-    def move_part(self, name, pos, *, speed=0.1, hold=0, transit=False):
+    def move_part(self, name, pos, *, speed=0.1, hold=0, transit=False, label="carry"):
         palm, r = self.palm()
         p = palm + pos - self.env.part_pose(name)[0]
-        self.go(p[:2], p[2], r, 0.0, vmax=speed, tol=0.0015, hold=hold, label="position part", transit=transit)
+        self.go(p[:2], p[2], r, 0.0, vmax=speed, tol=0.0015, hold=hold, label=label, transit=transit)
 
     def release(self):
         palm, r = self.palm()
@@ -421,8 +434,8 @@ class Expert:
         if goal.on:
             engage = target.copy()
             engage[2] = above[2] - 0.042
-            self.move_part(name, engage, speed=0.035)
-        self.move_part(name, target + 0.0005 * UP, speed=0.035, hold=60)
+            self.move_part(name, engage, speed=0.035, label="insert")
+        self.move_part(name, target + 0.0005 * UP, speed=0.035, hold=60, label="insert" if goal.on else "lower")
         self.release()
 
     def place_vertical_bolt(self, name, goal):
@@ -445,8 +458,8 @@ class Expert:
         self.move_part(name, above, speed=0.15 if standing else 0.22, transit=not (standing or goal.on))
         self.move_part(name, above, speed=0.11, hold=8)
         if not standing:
-            self.move_part(name, target + (env.task.part(name).part.length - 0.014) * UP, speed=0.045)
-        self.move_part(name, target + 0.001 * UP, speed=0.04, hold=65)
+            self.move_part(name, target + (env.task.part(name).part.length - 0.014) * UP, speed=0.045, label="insert")
+        self.move_part(name, target + 0.001 * UP, speed=0.04, hold=65, label="lower" if standing else "insert")
         self.release()
 
     # ------------------------------------------------------------------ episode
@@ -466,7 +479,7 @@ class Expert:
         env = self.env
         self.rng = np.random.default_rng(seed)
         self.raw = env.reset(seed, {"profile": "public"})
-        self.motion = MotionLimiter() if self.safe_motion else None
+        self.motion = MotionLimiter() if self.safe_motion or self.a4979fc_guard else None
         self.protective_stop = None
         self.bind_model()
         self.q_tgt = env.target.copy()
@@ -476,11 +489,15 @@ class Expert:
         self.pad_tip = self.pad_tip_offset()
         self.c_loc = self.closing_axis_local()
         self.instruction = env.spec.instruction or ""
+        self.active_goal = -1
+        if self.recorder is not None:
+            self.recorder.reset()
         goals = env.task.goals
         if not env.task.ordered and not any(goal.on for goal in goals):
             goals = sorted(goals, key=lambda g: g.seat in env.seats and env.seats[g.seat].kind == "hole_vertical")
         try:
             for goal in goals:
+                self.active_goal = env.task.goals.index(goal)
                 name = goal.part
                 kind = env.seats[goal.seat].kind if goal.seat else ""
                 part = env.task.part(name).part
@@ -494,7 +511,8 @@ class Expert:
                 if env.task.ordered and not env._goal_ok(goal):
                     break
             p, r = self.palm()
-            self.go(p[:2], p[2], r, 1.0, hold=40, max_steps=40)
+            self.active_goal = -1
+            self.go(p[:2], p[2], r, 1.0, hold=40, max_steps=40, label="settle")
         except EpisodeDone:
             pass
         return "success" if self.success else "fail"

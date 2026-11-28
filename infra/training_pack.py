@@ -12,7 +12,7 @@ LENGTH = {16: 50, 24: 70, 30: 100}
 STARTS = ((0.70, -0.14), (0.70, -0.37), (0.92, -0.25), (0.92, -0.46))
 
 
-def pack() -> dict:
+def pack(*, official_instructions: bool = False) -> dict:
     rng = Random(217)
     tasks = []
     for family in ("stand", "washer_hole", "washer_bolt", "stack", "insert_decoy", "multi_nut"):
@@ -75,7 +75,33 @@ def pack() -> dict:
                 else:
                     goals.reverse()
                     phrases.reverse()
-            joins = ("; then ", ". Next, ") if ordered else (" and ", "; also ")
+            if official_instructions:
+                phrases = []
+                for target in goals:
+                    name = target["part"]
+                    seat = target.get("seat")
+                    if name == "bolt":
+                        which = ("shorter" if variant != 1 else "longer") + " bolt" if family == "insert_decoy" else "bolt"
+                    elif name in ("other", "nut") and family == "multi_nut":
+                        which = ("larger" if (name == "nut") == (nut > 30) else "smaller") + " nut"
+                    else:
+                        which = name
+                    if seat == "tray":
+                        phrase = f"stand the {which} on its head in the tray" if target.get("pose") == "standing" else (
+                            f"put the {which} in the tray")
+                    elif seat and seat.startswith("hex_"):
+                        phrase = f"seat the {which} in the hex pocket that matches its size"
+                    elif target.get("on") == "bolt":
+                        phrase = "slide the washer down the upright bolt onto its head"
+                    elif target.get("on") == "washer":
+                        phrase = "insert the bolt through the washer and into the matching hole"
+                    elif name == "washer":
+                        hole = "largest hole" if seat == "bore_m30" else "middle-sized hole"
+                        phrase = f"center the washer over the {hole}"
+                    else:
+                        phrase = f"insert the {which} into the hole that matches its size"
+                    phrases.append(phrase)
+            joins = (("; then ", ", then ") if official_instructions else ("; then ", ". Next, ")) if ordered else (" and ", "; also ")
             tasks.append({
                 "task_id": f"train_{family}_{variant}", "kind": "tabletop", "visibility": "public",
                 "instructions": [phrases[0][0].upper() + join.join(phrases)[1:] + "." for join in joins],
@@ -83,10 +109,10 @@ def pack() -> dict:
                 "spawn_swap": variant % 2 == 1 and family != "stand",
                 "clutter": [{"part": rng.choice(("washer_m12", "washer_m16", "nut_m16"))}],
             })
-    return {"pack": "zeroshot-training-v1", "tasks": tasks}
+    return {"pack": "zeroshot-training-v2" if official_instructions else "zeroshot-training-v1", "tasks": tasks}
 
 
-def write_pack(directory: Path) -> Path:
+def write_pack(directory: Path, *, official_instructions: bool = False) -> Path:
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / "train.json").write_text(json.dumps(pack(), indent=2))
+    (directory / "train.json").write_text(json.dumps(pack(official_instructions=official_instructions), indent=2))
     return directory

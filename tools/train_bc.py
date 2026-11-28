@@ -16,17 +16,28 @@ import time
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 import torch
 import torch.nn.functional as F
 from safetensors.torch import save_file
 
 from policy.goal_net import GOAL_ARCHES, make_network
-from policy.net import CHUNK, HOME_Q, MAX_STEP, instruction_features
+from policy.net import CHUNK, HOME_Q, IMG_H, IMG_W, MAX_STEP, instruction_features
+
+
+def resize_frames(frames):
+    if frames.shape[1:3] == (IMG_H, IMG_W):
+        return frames
+    return np.asarray([
+        np.concatenate([np.asarray(Image.fromarray(row[..., i:i + 3]).resize((IMG_W, IMG_H), Image.BILINEAR))
+                        for i in range(0, row.shape[-1], 3)], axis=-1)
+        for row in frames
+    ])
 
 
 def load(paths, drop=None, *, uses_goal=False, dagger=False):
     """Concatenate expert shards, optionally excluding seeds by shard stem."""
-    columns = {k: [] for k in ("imgs", "props", "acts", "eps", "instr")}
+    columns = {k: [] for k in ("imgs", "props", "acts", "eps", "instr", "chunk_start")}
     goals = []
     expert_used = []
     offset = 0
@@ -39,8 +50,17 @@ def load(paths, drop=None, *, uses_goal=False, dagger=False):
                 continue
             seeds, local_ids = np.unique(episodes[keep], return_inverse=True)
             for k in ("imgs", "props", "acts", "instr"):
-                columns[k].append(data[k][keep] if not np.all(keep) else data[k])
+                value = data[k][keep] if not np.all(keep) else data[k]
+                columns[k].append(resize_frames(value) if k == "imgs" else value)
             columns["eps"].append(offset + local_ids)
+            boundaries = np.r_[True, local_ids[1:] != local_ids[:-1]]
+            if "step" in data or "chunk_start" in data:
+                steps, stored = data["step"][keep], data["chunk_start"][keep]
+                expected = boundaries | np.r_[True, np.diff(steps) != 1]
+                if not np.array_equal(stored, expected):
+                    raise ValueError(f"{path}: chunk boundaries do not match episode and original-step discontinuities")
+                boundaries = expected
+            columns["chunk_start"].append(boundaries)
             if dagger:
                 expert_used.append(data["expert_used"][keep] if "expert_used" in data
                                    else np.ones(len(local_ids), dtype=bool))
@@ -48,7 +68,7 @@ def load(paths, drop=None, *, uses_goal=False, dagger=False):
                 if "goals" not in data or "goal_eps" not in data:
                     raise ValueError(f"{path}: rerecord with --goal-views")
                 by_seed = dict(zip(data["goal_eps"], data["goals"], strict=True))
-                goals.append(np.stack([by_seed[seed] for seed in seeds]))
+                goals.append(resize_frames(np.stack([by_seed[seed] for seed in seeds])))
             offset += len(seeds)
     if offset == 0:
         raise ValueError("no demonstrations remain after filtering")
@@ -123,7 +143,8 @@ def main():
              uses_goal=uses_goal, dagger=bool(corrective))
     imgs, props, acts, eps, instr = d["imgs"], d["props"], d["acts"], d["eps"], d["instr"]
     n = len(acts)
-    targets = chunk_targets(acts, eps)
+    segments = np.cumsum(d["chunk_start"])
+    targets = chunk_targets(acts, segments)
     feats = {s: instruction_features(s) for s in set(instr.tolist())}
     prop = np.concatenate([props[:, :6] - np.asarray(HOME_Q, np.float32), props[:, 6:7],
                            np.asarray([feats[s] for s in instr], np.float32)], 1).astype(np.float32)
@@ -144,7 +165,9 @@ def main():
     index_device = dev if a.device_data else "cpu"
     x_img = torch.from_numpy(imgs).to(index_device)
     x_prop, y = (torch.from_numpy(item).to(index_device) for item in (prop, targets))
-    x_mask = torch.from_numpy(chunk_label_mask(d["expert_used"], eps)).to(index_device) if corrective else None
+    bounded = np.unique(segments).size != len(uniq)
+    x_mask = (torch.from_numpy(chunk_label_mask(d.get("expert_used", np.ones(n, dtype=bool)), segments)).to(index_device)
+              if corrective or bounded else None)
     x_goal = torch.from_numpy(d["goals"]).to(index_device) if uses_goal else None
     x_episode = torch.from_numpy(eps).to(index_device)
     del d, imgs, props, acts, eps, instr, targets, prop
