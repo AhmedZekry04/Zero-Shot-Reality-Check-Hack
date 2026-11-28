@@ -11,6 +11,1273 @@ from .suite import DEFAULT_SEEDS, MOCK, PACK, PUBLIC, suite_mean, summarize
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_observed_expert_requires_visual_release_before_supported_goal(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.fixture_pose import seat_observations
+        from policy.instruction_parser import PartObservation
+        from policy.scene_model import load_scene_model
+        from policy.scene_perception import PartPose
+        from policy.shadow_expert import HeldPartDropped, ObservedExpert, ShadowScene
+        from policy.skills import ROBOT_HOME_Q
+
+        fixture = np.array([.59, 0., 0.])
+        bolt = PartPose(PartObservation("bolt_m30x100", "bolt", 30, (.72, -.24, -.15), 100),
+                        np.array([1., 0., 0.]), None, .9)
+        washer = PartPose(PartObservation("washer_m33", "washer", 33, (.7, -.13, -.18)),
+                          np.array([0., 0., 1.]), None, .9)
+        obs = dict(instruction="Center the washer over the largest hole, then insert the M30 bolt through it.",
+                   proprio=dict(joint_pos=ROBOT_HOME_Q, joint_vel=[0.] * 6, gripper=1.))
+        for observed, reobserved, outcome in ((True, False, "placed"), (False, True, "placed"),
+                                               (False, False, "placed"), (False, False, "dropped"),
+                                               (False, False, "failed")):
+            with self.subTest(observed=observed, reobserved=reobserved, outcome=outcome):
+                perception = Mock(fixture=fixture, native_wrist=False, goal_motion=None)
+                perception.start.return_value = ([bolt, washer], seat_observations(fixture), [])
+                expert = ObservedExpert(ShadowScene(load_scene_model()), perception, Mock())
+                expert.pick = Mock(return_value=True)
+                expert._confirm_release = Mock(return_value=reobserved)
+                expert._refine = Mock(return_value=False)
+                goal_indices = []
+
+                def place(name, goal, kind):
+                    goal_indices.append(expert.active_goal)
+                    if outcome == "dropped":
+                        raise HeldPartDropped
+                    target, _ = expert.env.seated_pose(goal)
+                    rotation = np.eye(3) if name == "washer_m33" else np.array([[0, 0, -1], [0, 1, 0], [1, 0, 0]])
+                    expert.env.set_pose(name, target, rotation)
+                    expert.measured_release = observed
+                    return outcome == "placed"
+
+                expert.place = place
+                completed = observed or reobserved
+                want = {"dropped": "held_part_dropped", "failed": "unconfirmed_retry"}.get(
+                    outcome, "plan_complete" if completed else "unconfirmed_release")
+                self.assertEqual(expert.run_observed(obs, ROBOT_HOME_Q), want)
+                self.assertEqual(expert.pick.call_count, 2 if completed else 1)
+                self.assertTrue(expert.env.ordered)
+                self.assertEqual(goal_indices, [0, 1] if completed else [0])
+                self.assertEqual(expert._confirm_release.call_count,
+                                 0 if observed or outcome != "placed" else 2 if completed else 1)
+
+    def test_observed_release_uses_no_engine_hold_or_contact_state(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.scene_model import load_scene_model
+        from policy.shadow_expert import ObservedExpert, ShadowScene
+
+        expert = ObservedExpert(ShadowScene(load_scene_model()), Mock(), Mock())
+        expert.palm = Mock(return_value=(np.array([.6, -.2, .25]), np.eye(3)))
+        expert.go = Mock()
+        self.assertIsNone(expert.env.task.task_id)
+        self.assertFalse(expert.env.ordered)
+        self.assertEqual(expert.env._contact_parts(), ())
+        with patch.dict("sys.modules", {"rc_engine.tasks.tabletop": None}):
+            for final in (False, True):
+                with self.subTest(final=final):
+                    expert.release(final=final)
+                    self.assertEqual([call.kwargs["label"] for call in expert.go.call_args_list],
+                                     ["release", "back off", "retreat"])
+                    self.assertEqual(expert.go.call_args_list[0].kwargs["hold"], 15)
+                    expert.go.reset_mock()
+
+    def test_release_confirmation_refines_only_from_a_reached_hover(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.scene_model import load_scene_model
+        from policy.shadow_expert import ObservedExpert, ShadowScene
+
+        expert = ObservedExpert(ShadowScene(load_scene_model()), Mock(), Mock())
+        goal = Mock()
+        expected = np.array([.6, .1, .12])
+        expert._release_position = Mock(return_value=expected)
+        expert._wrist_down = Mock(side_effect=[False, True])
+        expert._refine = Mock(return_value=True)
+        expert.grasp = (np.zeros(3), np.eye(3))
+        self.assertFalse(expert._confirm_release(goal))
+        expert._wrist_down.assert_not_called()
+        expert.grasp = None
+        self.assertFalse(expert._confirm_release(goal))
+        expert._refine.assert_not_called()
+        self.assertTrue(expert._confirm_release(goal))
+        expert._refine.assert_called_once_with(held=False, expected_position=expected)
+
+    def test_position_only_bolt_reaches_hover_but_needs_axis_to_pick(self):
+        from dataclasses import replace
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.fixture_pose import seat_observations
+        from policy.instruction_parser import PartObservation
+        from policy.scene_model import load_scene_model
+        from policy.scene_perception import PartPose
+        from policy.shadow_expert import ObservedExpert, ShadowScene
+        from policy.skills import ROBOT_HOME_Q
+
+        pose = PartPose(PartObservation("bolt_m24x70", "bolt", 24, (.7, -.24, -.16), 70), None, None, .9)
+        obs = dict(images={}, instruction="Put the bolt in the tray.",
+                   proprio=dict(joint_pos=ROBOT_HOME_Q, joint_vel=[0.] * 6, gripper=1.))
+        fixture = np.array([.59, 0., 0.])
+        for refined, ready, reason in (
+            (replace(pose, axis=np.array([1., 0., 0.])), True, "unconfirmed_release"),
+            (pose, True, "missing_target_or_support"),
+            (ValueError("invalid image"), True, "missing_target_or_support"),
+            (pose, False, "missing_target_or_support"),
+        ):
+            with self.subTest(ready=ready, reason=reason, refined=type(refined).__name__):
+                perception = Mock(fixture=fixture, native_wrist=True, goal_motion=None)
+                perception.start.return_value = ([pose], seat_observations(fixture), [])
+                perception.refine_part.side_effect = [refined]
+                expert = ObservedExpert(ShadowScene(load_scene_model()), perception, Mock())
+                expert._survey = Mock(return_value=[pose])
+                expert._wrist_down = Mock(return_value=ready)
+                expert._refine_fixture = Mock()
+                expert.pick = Mock(return_value=True)
+                expert.place = Mock(return_value=True)
+                expert._confirm_release = Mock(return_value=False)
+                with patch("policy.shadow_expert.frame_triplet", return_value="wrist"):
+                    self.assertEqual(expert.run_observed(obs, ROBOT_HOME_Q), reason)
+                expert._wrist_down.assert_called_once()
+                self.assertEqual(expert.pick.call_count, int(reason == "unconfirmed_release"))
+
+    def test_observed_fixture_uses_wrist_fit_and_keeps_home_on_missing_fit(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.fixture_pose import seat_observations
+        from policy.scene_model import load_scene_model
+        from policy.shadow_expert import ObservedExpert, ShadowScene
+
+        perception = Mock()
+        expert = ObservedExpert(ShadowScene(load_scene_model()), perception, Mock())
+        home = np.array([.594, .009, -np.pi / 2])
+        fitted = home + [.003, -.008, .02]
+        expert.env.observe_fixture(home, seat_observations(home))
+        expert._wrist_down = Mock(return_value=True)
+        expert.obs = {"images": {}, "proprio": {"joint_pos": [0.] * 6}}
+        perception.refine_fixture.side_effect = [None, ValueError("invalid image"), fitted]
+        with patch("policy.shadow_expert.frame_triplet", return_value="wrist"):
+            for expected in (home, home, fitted):
+                expert._refine_fixture()
+                np.testing.assert_allclose(expert.env.fixture, expected)
+                tray, = [seat for seat in seat_observations(expected) if seat.kind == "tray"]
+                np.testing.assert_allclose(expert.env.seats["tray"].xy, tray.position[:2])
+
+    def test_observed_washer_grasp_restores_pick_orientation_after_wrist_motion(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.scene_model import load_scene_model
+        from policy.shadow_expert import ObservedExpert, Part, ShadowScene
+
+        expert = ObservedExpert(ShadowScene(load_scene_model()), Mock(native_wrist=True), Mock())
+        name = "washer_m33"
+        expert.env._parts[name] = SimpleNamespace(part=Part.from_sku(name))
+        expert.env.set_pose(name, np.array([.65, -.3, .003]), np.eye(3))
+        calls = Mock()
+        expert._wrist_down = calls.hover
+        expert._refine = calls.refine
+        expert.orient_for_pick = calls.orient
+        with patch("policy.skills.Expert._grasp_part", side_effect=calls.grasp):
+            calls.hover.return_value = True
+            expert._grasp_part(name)
+            self.assertEqual([call[0] for call in calls.mock_calls], ["hover", "refine", "orient", "grasp"])
+            calls.reset_mock()
+            calls.hover.return_value = False
+            expert._grasp_part(name)
+            self.assertEqual([call[0] for call in calls.mock_calls], ["hover", "orient", "grasp"])
+            calls.reset_mock()
+            expert.perception.native_wrist = False
+            expert._grasp_part(name)
+            self.assertEqual([call[0] for call in calls.mock_calls], ["grasp"])
+
+    def test_observed_expert_does_not_seat_nut_at_unmeasured_yaw(self):
+        from dataclasses import replace
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.fixture_pose import seat_observations
+        from policy.instruction_parser import PartObservation
+        from policy.scene_model import load_scene_model
+        from policy.scene_perception import PartPose
+        from policy.shadow_expert import ObservedExpert, ShadowScene
+        from policy.skills import ROBOT_HOME_Q
+
+        fixture = np.array([.59, 0., 0.])
+        pose = PartPose(PartObservation("nut_m24", "nut", 24, (.73, -.24, -.176)),
+                        np.array([0., 0., 1.]), None, .9)
+        obs = dict(images={}, instruction="Seat the M24 nut in its matching pocket.",
+                   proprio=dict(joint_pos=ROBOT_HOME_Q, joint_vel=[0.] * 6, gripper=1.))
+        for measured in (None, 0.):
+            with self.subTest(measured=measured):
+                perception = Mock(fixture=fixture, native_wrist=False, goal_motion=None)
+                perception.start.return_value = ([pose], seat_observations(fixture), [])
+                perception.refine_part.side_effect = lambda _, __, guess, **kw: replace(guess, yaw_rad=measured)
+                expert = ObservedExpert(ShadowScene(load_scene_model()), perception, Mock())
+                expert.pick = Mock(side_effect=lambda *args, **kw: expert._refine(held=False))
+                expert.place = Mock()
+                expert._confirm_release = Mock(return_value=False)
+                with patch("policy.shadow_expert.frame_triplet", return_value="wrist"):
+                    want = "unconfirmed_nut_yaw" if measured is None else "unconfirmed_release"
+                    self.assertEqual(expert.run_observed(obs, ROBOT_HOME_Q), want)
+                self.assertIsNone(perception.refine_part.call_args.args[2].yaw_rad)
+                self.assertEqual(expert.place.call_count, int(measured is not None))
+
+    def test_survey_triangulates_a_new_part_only_with_wrist_support(self):
+        import numpy as np
+
+        from policy.camera_geometry import calibration, project
+        from policy.scene_perception import _survey_center
+
+        target = np.array([.70, -.35, -.16])
+        cameras = np.stack([calibration([.70, y, .163], np.eye(3), 61.1)
+                            for y in (-.25, -.43, -.33)])
+        pixels = np.stack([project(target, cam)[0] for cam in cameras])
+        wrist = np.array([True, True, False])
+        fit = _survey_center(pixels, np.array([.8, .9, .1]), cameras, wrist, None)
+        np.testing.assert_allclose(fit[1], target)
+        self.assertIsNone(_survey_center(pixels, np.zeros(3), cameras, wrist, None))
+        self.assertIsNone(_survey_center(pixels, np.ones(3), cameras, ~np.ones(3, dtype=bool), None))
+
+    def test_survey_uses_only_reached_poses_and_preserves_empty_fallback(self):
+        from unittest.mock import Mock, patch
+
+        from policy.scene_perception import ScenePerception
+        from policy.shadow_expert import ObservedExpert
+
+        current, goal = [], []
+        scene = ScenePerception.__new__(ScenePerception)
+        self.assertIs(scene.survey([], current, goal), current)
+
+        expert = ObservedExpert.__new__(ObservedExpert)
+        expert._wrist_down = Mock(side_effect=(False, True))
+        expert.obs = {"images": {"wrist": "frame"}, "proprio": {"joint_pos": [1.] * 6}}
+        expert.perception = Mock()
+        with patch("policy.shadow_expert.frame_triplet", return_value="measured") as frames:
+            expert._survey(current, goal)
+        frames.assert_called_once_with(expert.obs["images"], native_wrist=True)
+        expert.perception.survey.assert_called_once_with([("measured", [1.] * 6)], current, goal)
+
+    def test_survey_preserves_home_goal_vote_until_side_views_contradict_it(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.instruction_parser import PartObservation
+        from policy.scene_perception import PartPose, ScenePerception
+
+        sku = "washer_m33"
+        pose = PartPose(PartObservation(sku, "washer", 33, (.7, -.2, -.18)), None, None, .9)
+        goal = PartPose(PartObservation(sku, "washer", 33, (.6, 0., -.1)), None, None, .9)
+        scene = ScenePerception.__new__(ScenePerception)
+        scene.detector = Mock(part_ids=[sku])
+        scene.detector.landmarks.return_value = (np.zeros((3, 1, 3, 2)), np.zeros((3, 1, 3)), None)
+        scene.rig = Mock(return_value=np.zeros((3, 13)))
+        frames = np.zeros((3, 144, 256, 3), dtype=np.uint8)
+        scene._home_views = frames, frames, scene.rig([])
+        scene.goal_motion = {sku: True}
+        with patch("policy.scene_perception.goal_differences", side_effect=[{}, {sku: False}]):
+            self.assertIs(scene.survey([(frames, [])], [pose], [goal])[0], pose)
+            self.assertEqual(scene.goal_motion, {sku: True})
+            self.assertIs(scene.survey([(frames, [])], [pose], [goal])[0], pose)
+            self.assertEqual(scene.goal_motion, {sku: False})
+
+    def test_scene_loader_uses_weights_before_fallback(self):
+        from unittest.mock import patch
+
+        from policy.scene_model import _primitive_model, load_scene_model
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"RC_WEIGHTS_DIR": directory}):
+            with patch("builtins.print") as log:
+                model = load_scene_model()
+            self.assertIn("independent primitive scene", log.call_args.args[0])
+            scene = Path(directory) / "scene" / "scene.xml"
+            scene.parent.mkdir()
+            scene.write_text("not MJCF")
+            with self.assertRaises(ValueError):
+                load_scene_model()
+            with patch("policy.scene_model.mujoco.MjModel") as loader, patch("builtins.print") as log:
+                loader.from_xml_path.return_value = model
+                self.assertIs(load_scene_model(), model)
+            loader.from_xml_path.assert_called_once_with(str(scene))
+            self.assertIn("weights organizer scene", log.call_args.args[0])
+
+    def test_independent_scene_mirrors_ur12e_and_updates_mocap_parts(self):
+        import mujoco
+        import numpy as np
+
+        from policy.instruction_parser import PartObservation
+        from policy.scene_model import WORLD_FROM_BASE, load_scene_model
+        from policy.scene_perception import PartPose
+        from policy.shadow_expert import ShadowScene
+        from policy.skills import JOINT_LIMITS, ROBOT_HOME_Q, palm_kinematics
+
+        model = load_scene_model()
+        scene = ShadowScene(model)
+        np.testing.assert_allclose(model.jnt_range[:6, 1], JOINT_LIMITS)
+        np.testing.assert_array_equal(WORLD_FROM_BASE, [0., 0., .187])
+        for q in (ROBOT_HOME_Q, ROBOT_HOME_Q + [.2, .15, .2, .1, -.15, .2]):
+            scene.update_arm({"joint_pos": q, "joint_vel": [-.1] * 6})
+            p, r, _ = palm_kinematics(q)
+            np.testing.assert_allclose(scene.data.site_xpos[scene.tip], p + WORLD_FROM_BASE, atol=1e-8)
+            np.testing.assert_allclose(scene.data.site_xmat[scene.tip].reshape(3, 3), r, atol=1e-8)
+        part = PartObservation("bolt_m24x70", "bolt", 24, (.70, -.18, -.16), 70)
+        self.assertFalse(scene.observe_part(PartPose(part, None, None, .9)))
+        self.assertFalse(scene.observe_part(PartPose(part, np.array([1., 0., 0.]), None, .4)))
+        self.assertTrue(scene.observe_part(PartPose(part, np.array([1., 0., 0.]), None, .9)))
+        mujoco.mj_kinematics(model, scene.data)
+        np.testing.assert_allclose(scene.data.xpos[scene.part_body[part.part_id]], [.70, -.18, .027])
+        self.assertAlmostEqual(scene.bolt_points(part.part_id)["tip"][0], .6575)
+
+    def test_observed_expert_mirrors_grasp_transform_without_replaying_actions(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.scene_model import load_scene_model
+        from policy.shadow_expert import ObservedExpert, ShadowScene
+        from policy.skills import ROBOT_HOME_Q
+
+        scene = ShadowScene(load_scene_model())
+        expert = ObservedExpert(scene, Mock(), Mock())
+        expert.active = "nut_m24"
+        offset = np.array([0., 0., .12])
+        expert.grasp = (offset, np.eye(3))
+        q = ROBOT_HOME_Q + [.02, .01, .04, 0., 0., 0.]
+        expert.mirror({"proprio": {"joint_pos": q, "joint_vel": [0.] * 6, "gripper": .4}}, q)
+        palm, orient = expert.palm()
+        np.testing.assert_allclose(scene.part_pose("nut_m24")[0], palm + orient @ offset)
+        np.testing.assert_allclose(scene.part_pose("nut_m24")[1], orient)
+
+    def test_served_expert_commands_and_holds_across_episode_resets(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.assembly import Policy
+        from policy.fixture_pose import seat_observations
+        from policy.instruction_parser import PartObservation
+        from policy.scene_model import load_scene_model
+        from policy.scene_perception import PartPose
+        from policy.skills import ROBOT_HOME_Q
+
+        perception = Mock(fixture=np.array([.68, -.04, 0.]), goal_motion=None)
+        seats = seat_observations(perception.fixture)
+        part = PartObservation("bolt_m24x70", "bolt", 24, (.70, -.22, -.16), 70)
+        pose = PartPose(part, np.array([1., 0., 0.]), None, .9)
+        perception.start.return_value = ([pose], seats, [])
+        policy = Policy()
+        policy._initialize(perception, load_scene_model())
+        obs = dict(episode_id="pick", step=0, instruction="Put the bolt in the tray.",
+                   proprio=dict(joint_pos=ROBOT_HOME_Q, joint_vel=[0.] * 6, gripper=1.))
+        result = policy.act(obs)
+        self.assertIsNone(policy.planner.stop_reason)
+        action, = result["actions"]
+        self.assertGreater(np.linalg.norm(action["values"]), 0.)
+        self.assertIs(policy.act(obs), result)
+        pick_session = policy.expert
+
+        perception.start.return_value = ([], seats, [])
+        result = policy.act(dict(obs, episode_id="empty"))
+        self.assertTrue(pick_session.cancelled.is_set())
+        self.assertEqual(policy.planner.stop_reason, "no_reliable_plan")
+        self.assertEqual(len(result["actions"]), 16)
+        self.assertTrue(all(not any(action["values"]) for action in result["actions"]))
+
+        perception.start.side_effect = ValueError("invalid frame")
+        result = policy.act(dict(obs, episode_id="invalid"))
+        self.assertEqual(policy.planner.stop_reason, "invalid_images_or_perception")
+        self.assertTrue(all(not any(action["values"]) for action in result["actions"]))
+
+    def test_recall_requires_three_weak_rays_or_a_strong_geometric_anchor(self):
+        import numpy as np
+
+        from policy.camera_geometry import calibration, project
+        from policy.scene_perception import _center, _recall_center
+
+        cameras = np.stack([calibration(position, np.eye(3), 60.) for position in
+                            ([.4, -.1, .5], [.7, -.3, .55], [1., -.1, .55])])
+        truth = np.array([.7, -.1, -.16])
+        pixels = np.stack([project(truth, camera)[0] for camera in cameras])
+        weak = np.array([.14, .04, .035])
+        self.assertIsNone(_center(pixels, weak, cameras))
+        point, support = _recall_center(pixels, weak, cameras)
+        self.assertTrue(support.all())
+        np.testing.assert_allclose(point, truth, atol=1e-8)
+        self.assertIsNone(_recall_center(pixels, np.array([.14, .04, 0]), cameras))
+        point, support = _recall_center(pixels, np.array([.60, .04, 0]), cameras)
+        self.assertEqual(support.tolist(), [True, True, False])
+        np.testing.assert_allclose(point, truth, atol=1e-8)
+        pixels[1, 1] += .20
+        self.assertIsNone(_recall_center(pixels, np.array([.60, .04, 0]), cameras))
+
+    def test_recall_candidate_does_not_replace_same_kind_standard_detection(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.camera_geometry import calibration, project
+        from policy.scene_perception import ScenePerception
+
+        cameras = np.stack([calibration(position, np.eye(3), 60.) for position in
+                            ([.4, -.1, .5], [.7, -.3, .55], [1., -.1, .55])])
+        points = np.array([[.7, -.1, -.16], [.707, -.1, -.16]])
+        xy = np.tile(np.stack([project(points, camera)[0] for camera in cameras])[:, :, None], (1, 1, 3, 1))
+        prob = np.zeros((3, 2, 3))
+        prob[:, :, 0] = [[.75, .14], [.4, .035], [.45, .04]]
+        scene = ScenePerception.__new__(ScenePerception)
+        scene.rig = Mock(return_value=cameras)
+        scene.detector = Mock(part_ids=["bolt_m16x50", "bolt_m24x70"], recall_decoder=True)
+        scene.detector.landmarks.return_value = (xy, prob, None)
+        self.assertEqual(list(scene.coarse(None, None)), ["bolt_m16x50"])
+        prob[:, 0, 0] = 0.
+        self.assertEqual(list(scene.coarse(None, None)), ["bolt_m24x70"])
+        scene.detector.recall_decoder = False
+        self.assertEqual(scene.coarse(None, None), {})
+
+    def test_recall_association_keeps_strongest_peak_among_recoveries(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.scene_perception import ScenePerception
+
+        scene = ScenePerception.__new__(ScenePerception)
+        scene.rig = Mock(return_value=np.zeros((3, 13)))
+        scene.detector = Mock(part_ids=["bolt_m16x50", "bolt_m24x70"], recall_decoder=True)
+        xy, prob = np.zeros((3, 2, 3, 2)), np.zeros((3, 2, 3))
+        prob[:, :, 0] = [[.40, .55], [.35, .03], [.30, .00]]
+        scene.detector.landmarks.return_value = (xy, prob, None)
+        point = np.array([.7, -.1, -.16])
+        with (patch("policy.scene_perception._center", return_value=None),
+              patch("policy.scene_perception._recall_center",
+                    side_effect=[(point, np.array([True, True, True])), (point, np.array([True, True, False]))]),
+              patch("policy.scene_perception._axis", return_value=None),
+              patch("policy.scene_perception._error", return_value=np.zeros(2))):
+            found = scene.coarse(None, None)
+        self.assertEqual(list(found), ["bolt_m24x70"])
+        self.assertGreaterEqual(found["bolt_m24x70"].probability, .5)
+
+    def test_perception_benchmark_requires_complete_seed_inventory_and_native_wrist(self):
+        import numpy as np
+
+        from tools.evaluate_perception import episode_paths, require_native_wrist
+
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            (directory / "50201.npz").touch()
+            with self.assertRaisesRegex(ValueError, "missing episodes.*50200"):
+                episode_paths(directory, range(50200, 50202))
+            (directory / "50200.npz").touch()
+            self.assertEqual([path.stem for path in episode_paths(directory, range(50200, 50202))],
+                             ["50200", "50201"])
+            data = {"names": ["bolt"], "wrist": np.zeros((288, 512, 3), dtype=np.uint8)}
+            with self.assertRaisesRegex(ValueError, "native 512x288.*wrist frames"):
+                require_native_wrist(directory / "50200.npz", data)
+            data["hover_wrist"] = data["wrist"][None]
+            require_native_wrist(directory / "50200.npz", data)
+
+    def test_perception_benchmark_report_changes_when_checkpoint_changes(self):
+        from tools.evaluate_perception import checkpoint_report_name
+
+        with tempfile.TemporaryDirectory() as directory:
+            weights = Path(directory)
+            (weights / "pose.json").write_text("{}")
+            (weights / "pose.safetensors").write_bytes(b"initial")
+            first = checkpoint_report_name("benchmark.json", weights)
+            self.assertEqual(checkpoint_report_name("benchmark.json", weights), first)
+            (weights / "pose.safetensors").write_bytes(b"candidate")
+            self.assertNotEqual(checkpoint_report_name("benchmark.json", weights), first)
+
+    def test_recall_trace_records_untrained_part_without_losing_peak_evidence(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.camera_geometry import calibration, project
+        from tools.diagnose_recall import BASE, trace_scene
+
+        cameras = np.stack([calibration([.6, -.1, .5], np.eye(3), 60.)] * 3)
+        target = np.array([.6, -.1, -.16])
+        pos, _ = project(target, cameras[0])
+        xy = np.tile(pos, (3, 1, 3, 1))
+        scores = np.full((3, 1, 3), .14)
+        part = SimpleNamespace(name="target", part=SimpleNamespace(part_id="nut_m36"))
+        env = Mock(task=SimpleNamespace(parts=[part]))
+        env.part_pose.return_value = (target + BASE, None)
+        model = Mock()
+        model.detector.part_ids = ["nut_m24"]
+        model.detector.landmarks.return_value = xy, scores, None
+        model.coarse.return_value = {}
+        model.rig.return_value = cameras
+        with (patch("tools.diagnose_recall.visible_pixels", return_value=np.ones((3, 1), int)),
+              patch("tools.diagnose_recall.rig", return_value=cameras),
+              patch("tools.diagnose_recall.secondary_peaks", return_value=[[[]], [[]], [[]]])):
+            row, = trace_scene(env, model, "public", 50200, None, None)["rows"]
+        self.assertEqual(row["miss_bucket"], "untrained_part")
+        self.assertFalse(row["detected"])
+        self.assertEqual(row["views"][1]["close"], {"nut_m24": .14})
+
+    def test_recall_supplemental_peaks_respect_wrist_input_resolution(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+        import torch
+
+        from policy.pose_estimator import RGBViews
+        from tools.diagnose_recall import secondary_peaks
+
+        inference = Mock(return_value=(torch.ones((1, 1, 1, 1, 7, 7)), None, None))
+        detector = Mock(model=inference, device="cpu")
+        rgb = np.zeros((3, 144, 256, 3), np.uint8)
+        self.assertEqual(len(secondary_peaks(detector, rgb)), 3)
+        self.assertEqual([call.args[0].shape[2:4] for call in inference.call_args_list], [(144, 256)] * 3)
+        inference.reset_mock()
+        secondary_peaks(detector, RGBViews(rgb, np.zeros((288, 512, 3), np.uint8)))
+        self.assertEqual([call.args[0].shape[2:4] for call in inference.call_args_list],
+                         [(144, 256), (288, 512), (144, 256)])
+
+    def test_scene_checkpoint_decodes_native_wrist_and_keeps_standard_fallback(self):
+        import base64
+        from io import BytesIO
+        from unittest.mock import Mock
+
+        import numpy as np
+        from PIL import Image
+        import torch
+
+        from policy.pose_estimator import PoseEstimator, RGBViews, frame_triplet
+
+        def image(size):
+            with BytesIO() as buffer:
+                Image.new("RGB", size).save(buffer, format="JPEG")
+                return base64.b64encode(buffer.getvalue())
+
+        field = {name: image((640, 360)) for name in ("left", "wrist", "right")}
+        views = frame_triplet(field, native_wrist=True)
+        self.assertIsInstance(views, RGBViews)
+        self.assertEqual(views.wrist.shape, (288, 512, 3))
+        self.assertEqual(views.standard.shape, (3, 144, 256, 3))
+        self.assertIsInstance(frame_triplet(field), np.ndarray)
+        field["wrist"] = image((256, 144))
+        self.assertIsInstance(frame_triplet(field, native_wrist=True), np.ndarray)
+
+        def model(frames):
+            batch, n, height, width, _ = frames.shape
+            logits = torch.tensor([0., 1., 2.]).expand(batch, n, 1, 3) + n
+            return torch.zeros((batch, n, 1, 3, height // 4, width // 4)), logits, torch.zeros((batch, n, 6))
+
+        detector = PoseEstimator.__new__(PoseEstimator)
+        detector.device, detector.keypoints, detector.metric_offsets = "cpu", True, True
+        detector.part_ids = ["bolt_m24x70"]
+        detector.model = Mock(side_effect=model)
+        xy, prob, offsets = detector.landmarks(views)
+        self.assertEqual(xy.shape, (3, 1, 3, 2))
+        self.assertEqual(offsets.shape, (3, 6))
+        self.assertLess(prob[1, 0, 0], prob[0, 0, 0])
+        self.assertGreater(prob[1, 0, 1], prob[1, 0, 2])
+        self.assertEqual([tuple(c.args[0].shape) for c in detector.model.call_args_list],
+                         [(1, 2, 144, 256, 3), (1, 1, 288, 512, 3)])
+
+    def test_scene_uses_only_enabled_finite_learned_side_corrections(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.camera_geometry import POSITION_SCALE, ROTATION_SCALE
+        from policy.pose_estimator import PoseEstimator
+        from policy.scene_perception import ScenePerception
+        from policy.skills import ROBOT_HOME_Q
+
+        detector = PoseEstimator.__new__(PoseEstimator)
+        detector.metric_offsets = True
+        offsets = np.array([POSITION_SCALE] * 3 + [ROTATION_SCALE] * 3)
+        np.testing.assert_allclose(detector._normalize_offsets(offsets), 1)
+        scene = ScenePerception.__new__(ScenePerception)
+        scene.calibrator = Mock()
+        scene.detector = Mock()
+        scene.detector.learned_calibration = {"left": "fallback", "right": "always"}
+        scene.detector.side_correction.return_value = np.array([[.5] * 6, [np.nan] * 6])
+        scene.calibrator.estimate.side_effect = [(np.zeros((3, 6)), (17, 20)), (np.zeros((3, 6)), (0, 20))]
+        with patch("policy.scene_perception.estimate_fixture", return_value=None):
+            scene.calibrate(None, ROBOT_HOME_Q)
+            np.testing.assert_array_equal(scene.correction, np.zeros((3, 6)))
+            scene.calibrate(None, ROBOT_HOME_Q)
+        np.testing.assert_allclose(scene.correction[0], .5)
+        np.testing.assert_array_equal(scene.correction[1:], np.zeros((2, 6)))
+
+    def test_scene_batch_prefetch_reuses_one_block_and_keeps_episodes_disjoint(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        import numpy as np
+
+        from infra.scene_batches import SceneBatches, heldout
+
+        with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(max_workers=2) as executor:
+            directory = Path(directory)
+            episodes = np.arange(70000, 70100).repeat(3)
+            fields = ("eps", "frame")
+            rows = []
+            for i, values in enumerate(np.array_split(episodes, 2)):
+                filename = f"{i}.npz"
+                np.savez_compressed(directory / filename, eps=values, frame=np.full((len(values), 4 + i), i))
+                rows.append({"seed_range": [int(values.min()), int(values.max() + 1)], "file": filename})
+            training = SceneBatches(directory, rows, fields, np.random.default_rng(4), executor,
+                                    reuse=2, block_shards=1)
+            validation = SceneBatches(directory, rows, fields, np.random.default_rng(4), executor,
+                                      evaluation=True, block_shards=2)
+            first, second, third = (training.sample(300)["eps"] for _ in range(3))
+            np.testing.assert_array_equal(np.sort(first), np.sort(second))
+            self.assertFalse(set(first) & set(third))
+            self.assertFalse(heldout(np.r_[first, second, third]).any())
+            widths = set()
+            for _ in range(16):
+                valid = validation.sample(300)
+                widths.add(valid["frame"].shape[1])
+                self.assertTrue(heldout(valid["eps"]).all())
+                self.assertFalse(set(valid["eps"]) & set(np.r_[first, third]))
+            self.assertEqual(widths, {4, 5})
+
+    def test_scene_batches_rejects_empty_card_and_card_with_no_matching_episode_rows(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        import numpy as np
+
+        from infra.scene_batches import SceneBatches, heldout
+
+        rng = np.random.default_rng(4)
+        with tempfile.TemporaryDirectory() as directory, ThreadPoolExecutor(max_workers=1) as executor:
+            directory = Path(directory)
+            with self.assertRaisesRegex(ValueError, "No shards eligible"):
+                SceneBatches(directory, [], ("eps",), rng, executor)
+            episodes = np.arange(70000, 70100)
+            np.savez_compressed(directory / "only-heldout.npz", eps=episodes[heldout(episodes)])
+            rows = [{"seed_range": [70000, 70100], "file": "only-heldout.npz"}]
+            batches = SceneBatches(directory, rows, ("eps",), rng, executor)
+            with self.assertRaisesRegex(ValueError, "No matching scene rows"):
+                batches.sample(24)
+
+    def test_goal_difference_resolves_ambiguous_part_without_overriding_language(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.camera_geometry import calibration, project
+        from policy.goal_difference import goal_differences
+        from policy.instruction_parser import PartObservation, SeatObservation, parse_instruction
+        from policy.scene_perception import ScenePerception
+        from policy.skills import ROBOT_HOME_Q
+
+        def bolt(size, x, y):
+            return PartObservation(f"bolt_m{size}", "bolt", size, (x, y, -1.), 70)
+
+        a, b = bolt(16, -.30, -.20), bolt(24, -.30, .20)
+        g_a, g_b = bolt(16, .30, -.20), bolt(24, .30, .20)
+        current, goal = ({p.part_id: p for p in parts} for parts in ((a, b), (g_a, g_b)))
+        cameras = np.array([calibration([x, 0, 0], np.eye(3), 60.) for x in (0., .05, -.05)])
+        frames = np.zeros((3, 144, 256, 3), dtype=np.uint8)
+        goal_frames = frames.copy()
+        for j, camera in enumerate(cameras):
+            for p, images in ((a, frames), (g_a, goal_frames)):
+                xy, _ = project(np.array(p.position), camera)
+                x, y = (xy * [256, 144]).astype(int)
+                images[j, y - 4:y + 5, x - 4:x + 5] = 180
+        seats = [SeatObservation("tray", "tray", None, g_a.position)]
+        instruction = "Put the bolt in the tray."
+        self.assertEqual(parse_instruction(instruction, [a, b], seats, [g_a, g_b]), [])
+        motion = goal_differences(frames, goal_frames, cameras, current, goal, (0, 1, 2))
+        self.assertEqual(motion, {a.part_id: True, b.part_id: False})
+        plan = parse_instruction(instruction, [a, b], seats, [g_a, g_b], goal_motion=motion)
+        self.assertEqual([step.pair for step in plan], [(a.part_id, "tray")])
+        self.assertTrue(plan[0].used_goal)
+        plan = parse_instruction("Put the M24 bolt in the tray.", [a, b], seats, [g_a, g_b], goal_motion=motion)
+        self.assertEqual([step.pair for step in plan], [(b.part_id, "tray")])
+        self.assertFalse(plan[0].used_goal)
+        self.assertEqual(goal_differences(frames, goal_frames, cameras, current, goal, (1,)), {})
+        self.assertEqual(goal_differences(frames, goal_frames, cameras, current, {}, (0, 1, 2)), {})
+        with self.assertRaisesRegex(ValueError, "same view and image dimensions"):
+            goal_differences(frames, goal_frames[1:], cameras, current, goal, (0, 2))
+
+        frames[1] = goal_frames[1] = 0
+        scene = ScenePerception.__new__(ScenePerception)
+        scene.fixture = None
+        scene.calibrate = Mock()
+        scene.rig = Mock(return_value=cameras)
+        for delta, expected in ((.005, None), (.02, True)):
+            scene.coarse = Mock(side_effect=[
+                {key: SimpleNamespace(part=part) for key, part in poses.items()}
+                for poses in (current, goal)
+            ])
+            joints = ROBOT_HOME_Q.copy()
+            joints[0] += delta
+            with patch("policy.scene_perception.frame_triplet", side_effect=[frames, goal_frames]):
+                scene.start({"images": {}, "goal": {}, "proprio": {"joint_pos": joints.tolist()}})
+            self.assertEqual(scene.goal_motion.get(a.part_id), expected)
+
+    def test_assembly_empty_grasp_retries_with_offset_then_reapproaches_and_holds(self):
+        from dataclasses import replace
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.assembly import AssemblyPlanner
+        from policy.fixture_pose import seat_observations
+        from policy.instruction_parser import PartObservation
+        from policy.scene_perception import PartPose
+        from policy.skills import ROBOT_HOME_Q
+
+        part = PartPose(PartObservation("bolt_m16x50", "bolt", 16, (.80, -.16, -.17), 50),
+                        np.array([1., 0., 0.]), 0., .95)
+        perception = Mock()
+        perception.fixture = np.array([.59, 0., -np.pi / 2])
+        perception.start.return_value = ([part], seat_observations(perception.fixture), [])
+        perception.refine_part.side_effect = lambda _, __, pose: replace(pose)
+        planner = AssemblyPlanner(perception)
+        obs = dict(images={}, instruction="Put the bolt in the tray.",
+                   proprio=dict(joint_pos=ROBOT_HOME_Q, gripper=0.0))
+        with patch("policy.assembly.frame_triplet", return_value=None):
+            plan = planner._sequence(obs)
+            moves = [next(plan)]
+            with self.assertRaises(StopIteration):
+                for _ in range(20):
+                    moves.append(plan.send(obs))
+        picks = [move.position for move in moves if move.tolerance == .004]
+        self.assertEqual(len(picks), 4)
+        self.assertEqual(perception.refine_part.call_count, 4)
+        np.testing.assert_allclose(picks[0], picks[1])
+        np.testing.assert_allclose(picks[0], picks[3])
+        self.assertAlmostEqual(np.linalg.norm(picks[2] - picks[0]), .003)
+        self.assertEqual(len([move for move in moves if move.hold == 10]), 3)
+        self.assertEqual(planner.stop_reason, "empty_grasp")
+
+    def test_assembly_retries_wrist_confirmed_placement_miss_from_safe_bench_pose(self):
+        from dataclasses import replace
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.assembly import AssemblyPlanner
+        from policy.fixture_pose import seat_observations
+        from policy.instruction_parser import PartObservation
+        from policy.scene_perception import PartPose
+        from policy.skills import ROBOT_HOME_Q
+
+        part = PartPose(PartObservation("bolt_m16x50", "bolt", 16, (.80, -.16, -.17), 50),
+                        np.array([1., 0., 0.]), 0., .95)
+        perception = Mock()
+        perception.fixture = np.array([.59, 0., -np.pi / 2])
+        perception.start.return_value = ([part], seat_observations(perception.fixture), [])
+        perception.refine_fixture.return_value = perception.fixture
+        perception.refine_part.side_effect = lambda _, __, pose, **kw: replace(pose)
+        obs = dict(images={}, instruction="Put the bolt in the tray.",
+                   proprio=dict(joint_pos=ROBOT_HOME_Q, gripper=.5))
+        on_fixture = replace(part, part=replace(part.part, position=(.59, -.06, -.08)))
+        for name, candidate, expected, pickups in (
+            ("off bench", on_fixture, "placement_miss_unsafe_regrasp", 1),
+            ("bench", part, "plan_complete", 2),
+            ("no positive evidence", None, "plan_complete", 1),
+        ):
+            with self.subTest(name=name), patch("policy.assembly.frame_triplet", return_value=None):
+                planner = AssemblyPlanner(perception)
+                perception.coarse.side_effect = [{part.part.part_id: candidate} if candidate else {}, {}]
+                plan = planner._sequence(obs)
+                moves = [next(plan)]
+                with self.assertRaises(StopIteration):
+                    for _ in range(26):
+                        moves.append(plan.send(obs))
+                self.assertEqual(planner.stop_reason, expected)
+                self.assertEqual(sum(move.tolerance == .004 for move in moves), pickups)
+
+    def test_assembly_retry_can_be_cut_short_by_act_reserve(self):
+        from unittest.mock import Mock
+
+        from policy.assembly import Policy, STOP_PLANNING
+        from policy.skills import MotionLimiter, ROBOT_HOME_Q
+
+        policy = Policy()
+        policy._initialize(Mock())
+        policy.episode = "retry"
+        policy.motion = MotionLimiter()
+        policy.responses = {}
+        policy.act_seconds = STOP_PLANNING
+        policy.planner.act = Mock()
+        obs = dict(episode_id="retry", step=3,
+                   proprio=dict(joint_pos=ROBOT_HOME_Q, joint_vel=[0.] * 6, gripper=.5))
+        result = policy.act(obs)
+        self.assertEqual(policy.planner.stop_reason, "act_budget_reserve")
+        policy.planner.act.assert_not_called()
+        self.assertTrue(all(a["gripper"] == .5 and a["values"] == [0.] * 6 for a in result["actions"]))
+
+    def test_pose_budget_resumes_only_matching_configuration(self):
+        from infra.pose_noise_budget import budget_config_hash, read_journal
+
+        row = dict(task="bolt_to_tray", pos_mm=0, yaw_deg=0, seed=50100)
+        config_hash = budget_config_hash("a" * 40)
+        other_hash = budget_config_hash("b" * 40)
+        self.assertNotEqual(config_hash, other_hash)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "repetitions.jsonl"
+            self.assertEqual(read_journal(path, config_hash), {})
+            path.write_text(json.dumps(row) + "\n")
+            with self.assertRaisesRegex(ValueError, "incompatible or unversioned budget configuration"):
+                read_journal(path, config_hash)
+            row["config_hash"] = config_hash
+            path.write_text(json.dumps(row) + "\n")
+            self.assertEqual(read_journal(path, config_hash), {("bolt_to_tray", 0, 0, 50100): row})
+            with self.assertRaisesRegex(ValueError, "incompatible or unversioned budget configuration"):
+                read_journal(path, other_hash)
+
+    def test_pose_budget_perturbs_direct_seat_reads_without_modifying_physics(self):
+        from types import SimpleNamespace
+
+        import numpy as np
+        from rc_engine.tasks.fixture import Seat
+
+        from infra.pose_noise_budget import Bias, PerceivedEnv
+
+        seat = Seat("m24", "hole_vertical", (0.6, -0.2), 0.01, 0.05)
+        env = SimpleNamespace(seats={"m24": seat}, fixture_mocap=0,
+                              data=SimpleNamespace(mocap_pos=np.array([[0.5, -0.2, 0.0]])))
+        self.assertIs(PerceivedEnv(env, "fixture", (0, 0)).seats, env.seats)
+        perceived = PerceivedEnv(env, "fixture", (5, 10))
+        perceived.biases = {"fixture": Bias(np.array([0.002, -0.003, 0.005]), np.pi / 2)}
+        shifted = perceived.seats["m24"]
+        np.testing.assert_allclose([*shifted.xy, shifted.floor_z, shifted.top_z],
+                                   [0.502, -0.103, 0.015, 0.055])
+        self.assertIs(env.seats["m24"], seat)
+        env.seats.clear()
+        self.assertEqual(perceived.seats, {})
+
+    def test_assembly_load_uses_evaluator_weights_or_judged_default(self):
+        from unittest.mock import patch
+
+        from infra.eval import policy_env
+        from policy.assembly import Policy
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            policy_paths = (("HOME", str(root / "home")), ("TMPDIR", str(root / "tmp")))
+            with patch("infra.eval.POLICY_ENV", policy_paths):
+                env = policy_env(root, root / "provided-weights")
+            cases = ((env, root / "provided-weights"), ({}, Path("/weights")))
+            for environ, expected in cases:
+                with (self.subTest(expected=expected), patch.dict(os.environ, environ, clear=True),
+                      patch("policy.scene_perception.SideCalibrator") as calibrator,
+                      patch("policy.scene_perception.PoseEstimator") as detector):
+                    Policy().load()
+                    calibrator.assert_called_once_with(expected)
+                    detector.assert_called_once_with(expected, device="cpu")
+
+    def test_assembly_holds_on_uncertain_perception_and_resets_episode_budget(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.assembly import Policy
+        from policy.instruction_parser import PartObservation
+        from policy.scene_perception import PartPose
+        from policy.skills import ROBOT_HOME_Q
+
+        pose = PartPose(PartObservation("bolt_m16x50", "bolt", 16, (0.73, -0.16, -0.17), 50),
+                        np.array([1., 0., 0.]), 0., 0.49)
+        perception = Mock()
+        perception.start.return_value = ([pose], [], [])
+        policy = Policy()
+        policy._initialize(perception)
+        obs = dict(episode_id="first", step=0, instruction="Put the bolt in the tray.",
+                   proprio=dict(joint_pos=ROBOT_HOME_Q, joint_vel=[0.] * 6, gripper=1.))
+        action = policy.act(obs)
+        self.assertEqual(policy.planner.stop_reason, "no_reliable_plan")
+        self.assertEqual(len(action["actions"]), 16)
+        self.assertTrue(all(np.linalg.norm(a["values"]) < 1e-8 for a in action["actions"]))
+        self.assertIs(policy.act(obs), action)
+        perception.start.assert_called_once()
+        policy.act_seconds = 89
+        perception.start.side_effect = ValueError("invalid frame")
+        policy.act(dict(obs, episode_id="second"))
+        self.assertLess(policy.act_seconds, 1)
+        self.assertEqual(policy.planner.stop_reason, "invalid_images_or_perception")
+
+    def test_assembly_refines_pick_and_seat_at_separate_hovers(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.assembly import AssemblyPlanner
+        from policy.fixture_pose import seat_observations
+        from policy.instruction_parser import PartObservation
+        from policy.scene_perception import PartPose
+        from policy.skills import ROBOT_HOME_Q
+
+        def pose(x):
+            return PartPose(PartObservation("bolt_m16x50", "bolt", 16, (x, -0.16, -0.17), 50),
+                            np.array([1., 0., 0.]), 0., 0.95)
+
+        perception = Mock()
+        perception.fixture = np.array([0.59, 0., -np.pi / 2])
+        perception.start.return_value = ([pose(0.73)], seat_observations(perception.fixture), [])
+        perception.refine_part.return_value = pose(0.735)
+        perception.refine_fixture.return_value = perception.fixture + [0., 0.003, 0.]
+        planner = AssemblyPlanner(perception)
+        obs = dict(images={}, instruction="Put the bolt in the tray.", proprio=dict(
+            joint_pos=ROBOT_HOME_Q, gripper=0.5))
+        with patch("policy.assembly.frame_triplet", return_value=None):
+            plan = planner._sequence(obs)
+            hover = next(plan)
+            perception.refine_part.assert_not_called()
+            pick = plan.send(obs)
+            self.assertAlmostEqual(pick.position[0] - hover.position[0], 0.005)
+            perception.refine_part.assert_called_once()
+            for _ in range(4):
+                place_hover = plan.send(obs)
+            perception.refine_fixture.assert_not_called()
+            place = plan.send(obs)
+            perception.refine_fixture.assert_called_once()
+            self.assertAlmostEqual(place.position[1] - place_hover.position[1], 0.003)
+            pick_call, carry_call = perception.refine_part.call_args_list
+            self.assertEqual(pick_call.kwargs, {})
+            self.assertEqual(carry_call.kwargs, {"expected_z": carry_call.args[2].part.position[2]})
+
+    def test_assembly_converges_to_a_guarded_hover_from_home(self):
+        import numpy as np
+        from rc_engine.env import JointDelta
+        from rc_engine.tasks import builtin_catalog
+
+        from policy.assembly import Policy
+        from policy.camera import _Move
+        from policy.skills import palm_kinematics
+
+        env = builtin_catalog().make("bolt_to_tray")
+        env.render = False
+        self.addCleanup(env.close)
+        raw = env.reset(50301, {"profile": "public"})
+        _, rotation, _ = palm_kinematics(raw.joint_pos)
+        target = np.array([0.649, -0.358, 0.029])
+        policy = Policy()
+        policy._initialize(None)
+
+        def plan(_):
+            yield _Move(target, rotation, 1.)
+            policy.planner._stop("hover_reached")
+
+        policy.planner._sequence = plan
+        step = 0
+        while step < 180 and policy.planner.stop_reason is None:
+            obs = dict(episode_id="hover", step=step, proprio=dict(
+                joint_pos=raw.joint_pos, joint_vel=raw.joint_vel, gripper=raw.gripper))
+            for action in policy.act(obs)["actions"]:
+                result = env.step(JointDelta(tuple(action["values"]), action["gripper"]))
+                self.assertIsNone(result.limits.get("protective_stop"))
+                raw = result.obs
+                step += 1
+        self.assertEqual(policy.planner.stop_reason, "hover_reached")
+        self.assertLess(np.linalg.norm(raw.ee_pos - target), 0.01)
+
+    def test_fixed_bench_pnp_recovers_calibrated_camera_and_rejects_sparse_matches(self):
+        import numpy as np
+
+        from policy.camera_geometry import SIDE, calibrated_rig, project
+        from policy.side_calibration import SIZE, _fit
+        from policy.skills import ROBOT_HOME_Q
+
+        nominal = SIDE[1]
+        corrections = np.zeros((3, 6))
+        corrections[2] = [0.5, -0.4, 0.3, -0.6, 0.25, 0.4]
+        actual = calibrated_rig(ROBOT_HOME_Q, corrections)[2]
+        rng = np.random.default_rng(42)
+        points = rng.uniform([0.4, -0.35, -0.18], [0.82, 0.15, -0.02], (80, 3))
+        xy, visible = project(points, actual)
+        points, px = points[visible], xy[visible] * SIZE - 0.5
+        fitted, count, residual = _fit(points, px, nominal)
+        self.assertEqual(count, len(px))
+        self.assertLess(residual, 1e-4)
+        np.testing.assert_allclose(fitted, actual, atol=1e-5)
+        self.assertIsNone(_fit(points[:8], px[:8], nominal))
+
+    def test_fixture_seats_follow_detected_fixture_and_blank_image_has_no_fixture(self):
+        import numpy as np
+
+        from policy.camera_geometry import camera_rig
+        from policy.fixture_pose import NOMINAL, estimate_fixture, seat_observations
+        from policy.skills import ROBOT_HOME_Q
+
+        baseline = seat_observations(NOMINAL)
+        shifted = seat_observations(NOMINAL + [0.02, -0.03, 0.])
+        self.assertEqual([s.seat_id for s in shifted], [s.seat_id for s in baseline])
+        for old, new in zip(baseline, shifted, strict=True):
+            np.testing.assert_allclose(np.subtract(new.position, old.position), [0.02, -0.03, 0.])
+        cameras = camera_rig(ROBOT_HOME_Q)
+        self.assertIsNone(estimate_fixture(np.zeros((3, 144, 256, 3), dtype=np.uint8), cameras))
+
+    def test_fixture_silhouette_bounds_sampling_at_the_camera_plane(self):
+        from unittest.mock import patch
+
+        import numpy as np
+
+        from policy.fixture_pose import SIZE, _base, _silhouette
+
+        fixture = np.array([0.59, 0., 0.])
+        rotation = np.array([[0, 0, -1], [1, 0, 0], [0, -1, 0]])
+        camera = np.r_[0.55, 0., -0.08, rotation.ravel(), 55.]
+        linspace = np.linspace
+
+        def bounded(start, end, count):
+            self.assertLessEqual(count, SIZE.max())
+            return linspace(start, end, count)
+
+        with patch("policy.fixture_pose.np.linspace", side_effect=bounded) as sample:
+            corners, _ = _silhouette(fixture, camera)
+            self.assertGreater(sample.call_count, 0)
+        self.assertTrue((_base(corners, fixture)[:, 0] - camera[0] > 0.01).all())
+        camera[0] += 1
+        self.assertEqual(_silhouette(fixture, camera)[0].shape, (0, 3))
+
+    def test_hover_rays_refine_target_only_with_a_consistent_visible_wrist(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.camera_geometry import camera_rig, project
+        from policy.instruction_parser import PartObservation
+        from policy.scene_perception import PartPose, ScenePerception
+        from policy.skills import ROBOT_HOME_Q
+
+        scene = ScenePerception.__new__(ScenePerception)
+        scene.correction = np.zeros((3, 6))
+        scene.detector = Mock(part_ids=["bolt_m16x50"])
+        fixture = np.array([0.73, -0.15, -0.17])
+        points = fixture + np.array([[0., 0., 0.], [-0.025, 0., 0.], [0.025, 0., 0.]])
+        rig = camera_rig(ROBOT_HOME_Q)
+        xy = np.stack([project(points, cam)[0] for cam in rig])[:, None]
+        confidence = np.ones((3, 1, 3))
+        scene.detector.landmarks.return_value = (xy, confidence, None)
+        coarse = PartPose(PartObservation("bolt_m16x50", "bolt", 16, (0.73, -0.16, -0.17), 50),
+                          np.array([1., 0., 0.]), 0., 1.)
+        frames = np.zeros((3, 144, 256, 3), dtype=np.uint8)
+        fit = scene.refine_part(frames, ROBOT_HOME_Q, coarse)
+        np.testing.assert_allclose(fit.part.position, fixture, atol=1e-7)
+        shifted = points + [0., 0.03, 0.]
+        scene.detector.landmarks.return_value = (np.stack([project(shifted, cam)[0] for cam in rig])[:, None],
+                                                 confidence, None)
+        self.assertIs(scene.refine_part(frames, ROBOT_HOME_Q, coarse), coarse)
+        scene.detector.landmarks.return_value = (xy, confidence, None)
+        confidence[1] = 0.
+        self.assertIs(scene.refine_part(frames, ROBOT_HOME_Q, coarse), coarse)
+
+    def test_refine_carried_bolt_at_expected_height_without_widening_bench_gate(self):
+        from dataclasses import replace
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.camera_geometry import camera_rig, project
+        from policy.instruction_parser import PartObservation
+        from policy.scene_perception import PartPose, ScenePerception
+        from policy.skills import ROBOT_HOME_Q, TABLE_Z
+
+        scene = ScenePerception.__new__(ScenePerception)
+        scene.correction = np.zeros((3, 6))
+        scene.detector = Mock(part_ids=["bolt_m16x50"])
+        center = np.array([0.73, -0.15, TABLE_Z + 0.33])
+        points = center + np.array([[0., 0., 0.], [0., 0., -0.025], [0., 0., 0.025]])
+        rig = camera_rig(ROBOT_HOME_Q)
+        xy = np.stack([project(points, cam)[0] for cam in rig])[:, None]
+        scene.detector.landmarks.return_value = (xy, np.ones((3, 1, 3)), None)
+        estimated = center + [0.002, 0., -0.004]
+        coarse = PartPose(PartObservation("bolt_m16x50", "bolt", 16, tuple(estimated), 50),
+                          np.array([0., 0., 1.]), None, 1.)
+        frames = np.zeros((3, 144, 256, 3), dtype=np.uint8)
+        self.assertIs(scene.refine_part(frames, ROBOT_HOME_Q, coarse), coarse)
+        fit = scene.refine_part(frames, ROBOT_HOME_Q, coarse, expected_z=estimated[2])
+        np.testing.assert_allclose(fit.part.position, center, atol=1e-7)
+        self.assertIs(scene.refine_part(frames, ROBOT_HOME_Q, coarse, expected_z=estimated[2] + 0.02), coarse)
+        distant = replace(coarse, part=replace(coarse.part, position=tuple(estimated + [0.02, 0., 0.])))
+        self.assertIs(scene.refine_part(frames, ROBOT_HOME_Q, distant, expected_z=estimated[2]), distant)
+        slipped = replace(coarse, part=replace(coarse.part, position=tuple(center + [0., 0., .045])))
+        self.assertIs(scene.refine_part(frames, ROBOT_HOME_Q, slipped, expected_z=center[2] + .045), slipped)
+        fit = scene.refine_part(frames, ROBOT_HOME_Q, slipped, expected_z=center[2] + .045, search_radius=.10)
+        np.testing.assert_allclose(fit.part.position, center, atol=1e-7)
+
+    def test_observed_held_refinement_detaches_a_supported_slip_but_not_an_empty_frame(self):
+        from dataclasses import replace
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.scene_model import WORLD_FROM_BASE, load_scene_model
+        from policy.shadow_expert import HeldPartDropped, ObservedExpert, ShadowScene
+
+        perception = Mock(native_wrist=True)
+        expert = ObservedExpert(ShadowScene(load_scene_model()), perception, Mock())
+        name = expert.active = "bolt_m16x50"
+        start = np.array([.7, -.2, .3])
+        expert.env._parts[name] = Mock()
+        expert.env._parts[name].part.length = .05
+        expert.env.set_pose(name, start, np.eye(3))
+        expert.obs = {"images": {}, "proprio": {"joint_pos": [0.] * 6}}
+        expert.grasp = (np.zeros(3), np.eye(3))
+        perception.refine_part.side_effect = lambda _, __, guess, **options: guess
+        with patch("policy.shadow_expert.frame_triplet", return_value="wrist"):
+            self.assertFalse(expert._refine(held=True))
+            self.assertIsNotNone(expert.grasp)
+            moved = start - [0., 0., .045]
+            perception.refine_part.side_effect = lambda _, __, guess, **options: replace(
+                guess, part=replace(guess.part, position=tuple(moved - WORLD_FROM_BASE)))
+            with patch("policy.skills.Expert.go") as go, self.assertRaises(HeldPartDropped):
+                expert.go(label="carry")
+                expert.go(label="lower")
+            go.assert_called_once_with(label="carry")
+        self.assertIsNone(expert.grasp)
+        np.testing.assert_allclose(expert.env.part_pose(name)[0], moved)
+
+    def test_observed_bore_approach_aborts_when_vision_finds_a_slipped_bolt(self):
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.scene_model import WORLD_FROM_BASE, load_scene_model
+        from policy.shadow_expert import HeldPartDropped, ObservedExpert, Part, ShadowScene
+
+        expert = ObservedExpert(ShadowScene(load_scene_model()), Mock(native_wrist=True), Mock())
+        name = expert.active = "bolt_m16x50"
+        start, rotation = np.array([.60, -.20, .30]), np.eye(3)
+        expert.env._parts[name] = SimpleNamespace(part=Part.from_sku(name))
+        expert.obs = {"images": {}, "proprio": {"joint_pos": [0.] * 6}}
+        expert.raw = SimpleNamespace(gripper=.4)
+        expert.palm = Mock(return_value=(start, rotation))
+        expert.q_tgt = np.zeros(6)
+        expert.forearm_wrist_geoms = Mock(return_value=(-1, -1))
+        expert.ik = lambda q, p, r, *, iters: np.r_[p, 0., 0., 0.]
+        expert.fk = lambda q: (q[:3], rotation)
+        above = start + [0.15, 0., 0.]
+
+        for drop in (True, False, None):
+            with self.subTest(drop=drop):
+                expert.env.set_pose(name, start, rotation)
+                expert.grasp = (np.zeros(3), rotation)
+                seen = start - [0., 0., .045] if drop else start.copy()
+
+                def observe(_, __, guess, **options):
+                    self.assertEqual(options["search_radius"], .10)
+                    return (guess if drop is None else
+                            replace(guess, part=replace(guess.part, position=tuple(seen - WORLD_FROM_BASE))))
+
+                expert.perception.refine_part.side_effect = observe
+                with patch("policy.shadow_expert.frame_triplet", return_value="wrist"), patch("policy.skills.Expert.go") as go:
+                    if drop:
+                        with self.assertRaises(HeldPartDropped):
+                            expert.approach_washer_bore(name, above, above)
+                        self.assertEqual(go.call_count, 1)
+                        self.assertIsNone(expert.grasp)
+                        np.testing.assert_allclose(expert.env.part_pose(name)[0], seen)
+                    else:
+                        self.assertTrue(expert.approach_washer_bore(name, above, above))
+                        self.assertGreater(go.call_count, 1)
+                        self.assertIsNotNone(expert.grasp)
+                    self.assertEqual(go.call_args_list[0].kwargs["label"], "approach bore")
+
+    def test_observed_bore_front_clearance_blocks_near_plane_before_sending_action(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.shadow_expert import BoreFrontClearanceLost, ObservedExpert
+
+        expert = ObservedExpert.__new__(ObservedExpert)
+        joints, action = np.zeros(6), np.full(6, .01)
+        expert.obs = {"proprio": {"joint_pos": joints}}
+        expert.exchange = Mock(return_value=(expert.obs, joints))
+        expert.mirror = Mock()
+        expert.grasp = None
+        expert.steps = 0
+
+        for phase, front, blocked in (("approach bore", .924, False),
+                                      ("approach bore", .926, True),
+                                      ("carry", .926, False)):
+            with self.subTest(phase=phase, front=front):
+                expert.phase = phase
+                with patch("policy.shadow_expert.arm_box_points", return_value=np.array([[front, 0., 0.]])) as points:
+                    if blocked:
+                        with self.assertRaises(BoreFrontClearanceLost):
+                            expert.step(action, 0., True)
+                        expert.exchange.assert_not_called()
+                    else:
+                        expert.step(action, 0., True)
+                        expert.exchange.assert_called_once_with(action, 0.)
+                    if phase == "approach bore":
+                        points.assert_called_once_with(joints)
+                    else:
+                        points.assert_not_called()
+                expert.exchange.reset_mock()
+
+    def test_wrist_position_refinement_preserves_available_coarse_yaw(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.instruction_parser import PartObservation
+        from policy.scene_perception import PartPose, ScenePerception
+
+        scene = ScenePerception.__new__(ScenePerception)
+        scene.rig = Mock()
+        scene.detector = Mock(part_ids=["nut_m24"])
+        scene.detector.landmarks.return_value = (np.zeros((3, 1, 3, 2)), np.zeros((3, 1, 3)), None)
+        coarse = PartPose(PartObservation("nut_m24", "nut", 24, (0.7, -0.1, -0.17)),
+                          np.array([0., 0., 1.]), 0.3, 1.0)
+        point = np.array([0.703, -0.1, -0.17])
+        with (patch("policy.scene_perception._center", return_value=(point, None)),
+              patch("policy.scene_perception._axis", return_value=None),
+              patch("policy.scene_perception._nut_yaw", side_effect=[None, 0.2])):
+            fallback = scene.refine_part(None, None, coarse)
+            np.testing.assert_array_equal(fallback.part.position, point)
+            self.assertEqual(fallback.yaw_rad, 0.3)
+            self.assertEqual(scene.refine_part(None, None, coarse).yaw_rad, 0.2)
+
+    def test_coarse_center_accepts_wrist_and_side_without_endpoints_and_suppresses_duplicate_sku(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.camera_geometry import camera_rig, project
+        from policy.scene_perception import ScenePerception
+        from policy.skills import ROBOT_HOME_Q
+
+        scene = ScenePerception.__new__(ScenePerception)
+        scene.correction = np.zeros((3, 6))
+        scene.detector = Mock(part_ids=["bolt_m16x50", "bolt_m24x70"])
+        point = np.array([0.73, -0.15, -0.17])
+        rig = camera_rig(ROBOT_HOME_Q)
+        xy = np.repeat(np.stack([project(point, cam)[0] for cam in rig])[:, None, None], 2, axis=1)
+        xy = np.repeat(xy, 3, axis=2)
+        confidence = np.zeros((3, 2, 3))
+        confidence[1:, :, 0] = [[0.45, 0.3], [0.18, 0.15]]
+        scene.detector.landmarks.return_value = (xy, confidence, None)
+        frames = np.zeros((3, 144, 256, 3), dtype=np.uint8)
+        estimates = scene.coarse(frames, ROBOT_HOME_Q)
+        self.assertEqual(set(estimates), {"bolt_m16x50"})
+        fit = estimates["bolt_m16x50"]
+        np.testing.assert_allclose(fit.part.position, point, atol=1e-7)
+        self.assertIsNone(fit.axis)
+        self.assertIsNone(fit.yaw_rad)
+        confidence[2] = 0
+        self.assertEqual(scene.coarse(frames, ROBOT_HOME_Q), {})
+
     def test_safety_freeze_rejects_ordinary_and_mixed_receipts(self):
         from infra.collection import committed_dataset
 
@@ -1587,6 +2854,10 @@ class EvaluationTest(unittest.TestCase):
                         self.assertIs(estimator.supports_goal, count > 0)
                         if count:
                             CameraPolicy().load()
+                            with self.assertRaisesRegex(ValueError, "requires all goal images"):
+                                estimator.estimate({}, goal=True)
+                            with self.assertRaisesRegex(ValueError, "requires all goal images"):
+                                estimator.estimate({"goal": {}}, goal=True)
                         else:
                             with self.assertRaisesRegex(ValueError, "not trained on goal views"):
                                 estimator.estimate({}, goal=True)
@@ -1626,3 +2897,127 @@ class EvaluationTest(unittest.TestCase):
         self.assertTrue(all(row["steps"] == 3 and row["end_reason"] == "step_limit" for row in result["episodes"]))
         self.assertEqual(result["failures"], {})
         self.assertEqual(result["act"]["calls"], 24)
+
+
+def point(x, y, z):
+    from rc_engine import cell
+
+    return float(x), float(y), float(z) - cell.BASE_Z
+
+
+def observations(env, data):
+    import re
+
+    from policy.instruction_parser import PartObservation
+
+    parts = []
+    for name in (*[part.name for part in env.task.parts], *env.active_clutter):
+        sku = env._parts[name].part.part_id
+        match = re.fullmatch(r"(bolt|nut|washer)_m(\d+)(?:x(\d+))?", sku)
+        kind, size, length = match.groups()
+        parts.append(PartObservation(sku, kind, int(size), point(*env.part_pose(name, data)[0]),
+                                     int(length) if length else None))
+    return parts
+
+
+def seat_observations(env):
+    import re
+
+    from policy.instruction_parser import SeatObservation
+
+    return [SeatObservation(seat.seat_id, seat.kind,
+                            int(size[1]) if (size := re.search(r"m(\d+)$", seat.seat_id)) else None,
+                            point(*seat.xy, seat.floor_z if seat.kind == "tray" else seat.top_z))
+            for seat in env.seats.values()]
+
+
+def expected_steps(env):
+    def sku(name):
+        return env.task.part(name).part.part_id if name else ""
+
+    return [(sku(g.part), g.seat, sku(g.on), g.pose) for g in env.task.goals]
+
+
+class InstructionParserTest(unittest.TestCase):
+    def setUp(self):
+        from rc_engine.packs import load_packs
+        from rc_engine.tasks import builtin_catalog
+
+        self.catalog = builtin_catalog()
+        load_packs(PACK, self.catalog)
+
+    def environment(self, task):
+        env = self.catalog.make(task)
+        env.render = False
+        env.configure_episode("three_view", 1200)
+        self.addCleanup(env.close)
+        return env
+
+    def test_all_official_public_and_mock_phrasings(self):
+        from rc_engine.tasks import variation
+
+        from policy.instruction_parser import parse_instruction
+
+        counts = {}
+        for task in (*PUBLIC, *MOCK):
+            env = self.environment(task)
+            tested = set()
+            for seed in (50200, 50201):
+                env.reset(seed, {"profile": "public"})
+                current = observations(env, env.data)
+                seats = seat_observations(env)
+                expected = expected_steps(env)
+                scene = {p.name: (p.part, env.part_pose(p.name)[0][:2]) for p in env.task.parts}
+                for entry in env.task.pool:
+                    text, conditions = (entry, ()) if isinstance(entry, str) else (entry["text"], entry["when"])
+                    if not variation.check_conditions(conditions, scene, env.seats["tray"].xy):
+                        continue
+                    with self.subTest(task=task, seed=seed, text=text):
+                        plan = parse_instruction(text, current, seats)
+                        ordered = expected
+                        if not env.task.ordered and len(expected) > 1:
+                            ordered = sorted(expected, key=lambda item: text.lower().index(item[0].split("_")[0]))
+                        self.assertEqual([(s.part_id, s.target_seat_id, s.on_part_id, s.pose) for s in plan],
+                                         ordered)
+                        self.assertFalse(any(step.used_goal for step in plan))
+                        tested.add(text)
+            counts[task] = len(tested)
+        self.assertEqual(counts, {PUBLIC[0]: 16, PUBLIC[1]: 9, **dict.fromkeys(MOCK, 1)})
+
+    def test_goal_pose_fallback_selects_moved_part_and_nearest_compatible_seat(self):
+        from policy.instruction_parser import parse_instruction
+
+        env = self.environment(PUBLIC[1])
+        env.reset(50200, {"profile": "public"})
+        current, goal = observations(env, env.data), observations(env, env._goal_data)
+        seats = seat_observations(env)
+        text = "Insert the bolt into a hole, then seat the nut in its matching pocket."
+        plan = parse_instruction(text, current, seats, goal)
+        self.assertEqual([step.pair for step in plan], [step[:2] for step in expected_steps(env)])
+        self.assertEqual([s.used_goal for s in plan], [True, False])
+        self.assertEqual([s.pair for s in parse_instruction(text, current, seats)], [expected_steps(env)[1][:2]])
+
+    def test_goal_fallback_does_not_override_explicit_size_or_move_unchanged_parts(self):
+        from policy.instruction_parser import parse_instruction
+
+        env = self.environment(PUBLIC[1])
+        env.reset(50200, {"profile": "public"})
+        current, goal = observations(env, env.data), observations(env, env._goal_data)
+        seats = seat_observations(env)
+        self.assertEqual(parse_instruction("Insert the M20 bolt into a hole.", current, seats, goal), [])
+        self.assertEqual(parse_instruction("Insert the bolt into a hole.", current, seats, current), [])
+        self.assertEqual(parse_instruction("Leave the smaller bolt alone.", current, seats, goal), [])
+        self.assertEqual(parse_instruction("", current, seats, goal), [])
+
+    def test_comparative_does_not_promote_the_only_detected_nut(self):
+        from policy.instruction_parser import PartObservation, SeatObservation, parse_instruction
+
+        small = PartObservation("nut_m24", "nut", 24, (0.7, -0.2, 0.))
+        large = PartObservation("nut_m36", "nut", 36, (0.6, -0.2, 0.))
+        seats = [SeatObservation(f"hex_m{size}", "hex_pocket", size, (0.5, 0., 0.))
+                 for size in (24, 36)]
+        text = "Seat the larger nut in its matching pocket before seating the smaller nut in its own pocket."
+        self.assertEqual(parse_instruction(text, [small], seats), [])
+        self.assertEqual(parse_instruction(text, [large], seats), [])
+        self.assertEqual([step.pair for step in parse_instruction(text, [small, large], seats)],
+                         [("nut_m36", "hex_m36"), ("nut_m24", "hex_m24")])

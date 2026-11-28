@@ -35,16 +35,28 @@ artifacts = modal.Volume.from_name("zeroshot-eval-artifacts", create_if_missing=
 GPU = ["L4", "A10G"]
 
 
-def py(*args, **kwargs):
+def py(*args, cwd="/submission", **kwargs):
     import subprocess
     import sys
 
-    return subprocess.run([sys.executable, *args], cwd="/submission", check=True, **kwargs)
+    return subprocess.run([sys.executable, *args], cwd=cwd, check=True, **kwargs)
 
 
 def setup():
     for path in ("/scratch/home", "/scratch/tmp"):
         Path(path).mkdir(parents=True, exist_ok=True)
+
+
+def bc_submission():
+    import shutil
+    import tempfile
+
+    repo = Path(tempfile.mkdtemp(prefix="bc-", dir="/scratch"))
+    shutil.copytree("/submission/policy", repo / "policy", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree("/submission/scripts", repo / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
+    (repo / "manifest.json").write_text(json.dumps({"contract": "v0", "schema_version": 3,
+                                                   "entry_point": "policy.bc:BCPolicy"}))
+    return repo
 
 
 @app.function(gpu=GPU, cpu=4, memory=16384, timeout=3600, volumes={"/eval-data": artifacts})
@@ -332,6 +344,7 @@ def experiment(tag: str, arch: str, steps: int, batch: int, tasks: str, seeds: s
     import time
 
     setup()
+    repo = bc_submission()
     root = Path("/eval-data") / tag
     target = root / arch
     data = root / "demos"
@@ -347,7 +360,7 @@ def experiment(tag: str, arch: str, steps: int, batch: int, tasks: str, seeds: s
         py("-m", "tools.train_bc", "--data", str(data), "--out", str(weights), "--steps", str(steps),
            "--batch", str(batch), "--arch", arch)
         train_s = time.monotonic() - started
-        py("scripts/selftest.py", "--weights", str(weights))
+        py("scripts/selftest.py", "--weights", str(weights), cwd=repo)
         training.write_text(json.dumps({"train_s": train_s}))
         artifacts.commit()
     else:
@@ -357,7 +370,7 @@ def experiment(tag: str, arch: str, steps: int, batch: int, tasks: str, seeds: s
         eval_root = target / "evaluations"
         eval_root.mkdir(exist_ok=True)
         log_dir = Path(tempfile.mkdtemp(prefix="run-", dir=eval_root))
-    result = run_harness(Path("/submission"), weights, tasks, seeds, max_steps or None, log_dir)
+    result = run_harness(repo, weights, tasks, seeds, max_steps or None, log_dir)
     result.update(arch=arch, train_s=train_s, data=json.loads((weights / "config.json").read_text()),
                   policy_image=POLICY_IMAGE, artifact_dir=str(log_dir.relative_to("/eval-data")))
     (log_dir / "result.json").write_text(json.dumps(result, indent=2))
@@ -413,7 +426,7 @@ def train_h100(tag: str, arch: str, steps: int, batch: int, data_tag: str,
         done.set()
         watch.join()
     train_s = time.monotonic() - start
-    py("scripts/selftest.py", "--weights", str(weights))
+    py("scripts/selftest.py", "--weights", str(weights), cwd=bc_submission())
     result = {"train_s": train_s, "data_tag": data_tag or tag, **json.loads((weights / "config.json").read_text())}
     if dagger_tags:
         result["dagger_tags"] = dagger_tags

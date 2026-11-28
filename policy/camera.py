@@ -148,6 +148,12 @@ class CameraPlanner:
             obs = yield _Move(lower, rotation, 1.0, hold=18)
             obs = yield _Move(lower - 0.045 * rotation[:, 2] + 0.06 * UP, rotation, 1.0)
 
+    def _command_delta(self, joints, waypoint):
+        delta = palm_delta(self.commanded, waypoint.position, waypoint.rotation)
+        delta = np.clip(delta, -0.025, 0.025)
+        target = np.clip(self.commanded + delta, joints - 0.07, joints + 0.07)
+        return np.clip(target - self.commanded, -0.025, 0.025)
+
     def act(self, obs):
         episode, step = obs["episode_id"], obs["step"]
         joints = np.asarray(obs["proprio"]["joint_pos"])
@@ -182,10 +188,7 @@ class CameraPlanner:
         for _ in range(4):
             delta = np.zeros(6)
             if wp is not None and not wp.hold:
-                delta = palm_delta(self.commanded, wp.position, wp.rotation)
-                delta = np.clip(delta, -0.025, 0.025)
-                target = np.clip(self.commanded + delta, joints - 0.07, joints + 0.07)
-                delta = np.clip(target - self.commanded, -0.025, 0.025)
+                delta = self._command_delta(joints, wp)
                 self.commanded = np.clip(self.commanded + delta, -JOINT_LIMITS, JOINT_LIMITS)
             actions.append({"type": "joint_delta", "values": delta.tolist(), "gripper": self.grip})
         self.actions[step] = {"type": "action_chunk", "actions": actions}
