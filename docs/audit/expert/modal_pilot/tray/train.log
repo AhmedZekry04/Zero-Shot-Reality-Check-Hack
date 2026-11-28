@@ -1,0 +1,7 @@
+NVIDIA L4
+files 56 samples 3319 (train 3201, val 118) episodes 56 device cuda
+step    225 loss 0.2024 | val joint MAE 4.89 mrad/step, gripper acc 0.913 | 3s
+step    450 loss 0.1214 | val joint MAE 4.73 mrad/step, gripper acc 0.930 | 4s
+step    675 loss 0.1576 | val joint MAE 4.52 mrad/step, gripper acc 0.954 | 6s
+step    900 loss 0.1004 | val joint MAE 4.46 mrad/step, gripper acc 0.945 | 7s
+saved ['config.json', 'model.safetensors']

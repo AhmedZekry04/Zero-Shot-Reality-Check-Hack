@@ -1,0 +1,26 @@
+PASS: 22410 non-null finite rows; 90 episode lengths, IDs, tasks, boundaries and terminal flags; 20 Hz grid max jitter 1.14e-06s; 22320 exact nonterminal action/next-state matches
+absolute action min [-3.20108 -2.378   -2.50637 -1.90925  0.66341 -0.66556  0.     ] max [-2.43793 -1.19637 -1.47143  0.46567  2.15209  2.62665  0.8    ]
+delta min [-0.02372 -0.03278 -0.02079 -0.08118 -0.06237 -0.06899] max [0.02385 0.0356  0.02218 0.05828 0.0515  0.07407]
+maxabs per row p50,p95,p99,max [0.00844151 0.04013691 0.0506845  0.08117753]
+overshoot components per joint [  0   0   0  96  10 208] of 134460 components total
+max |delta| > .05,.055,.075,.10 [(0.05, 310, 39), (0.055, 131, 21), (0.075, 9, 3), (0.1, 0, 0)]
+> .05 by task [('bolt_to_tray', 43, 11548), ('nut_to_fixture', 48, 5616), ('bolt_to_fixture', 219, 5246)]
+max delta examples [(53, 147, 0.08117753267288208, [0.001, 0.0162, 0.0134, -0.0812, -0.0243, 0.0004]), (53, 148, 0.08039474487304688, [0.0021, 0.01, 0.014, -0.0804, -0.0269, 0.0052]), (57, 178, 0.07978665828704834, [-0.0122, 0.0129, 0.0217, -0.0798, 0.0207, -0.0307])]
+grip state min/max 0.008810572326183319 1.0 cmd counts {'zero': 5476, '0.8': 11474, 'intermediate': 5460}
+logged vs forward velocity mean abs error by joint [0.0036 0.0088 0.0055 0.0118 0.007  0.0148]
+corr logged velocity vs forward finite diff [np.float64(0.9968), np.float64(0.998), np.float64(0.9931), np.float64(0.9949), np.float64(0.9917), np.float64(0.9932)]
+start max-component distance to sim HOME_Q p0,p50,p90,p100 [1.23973694e-05 1.33647192e-04 1.81216917e-01 5.84364685e-01] within .005/.02/.05 [(0.005, 75), (0.02, 76), (0.05, 77)]
+first_ee_pos 59 range [ 0.419  -0.0656  0.5032] [ 0.4193 -0.0647  0.5053]
+first_tcp_pos 31 range [-0.6697 -0.2001  0.2778] [-0.5264  0.0665  0.5582]
+all lengths p0,p25,p50,p75,p100 [ 99.   212.5  240.   281.75 400.  ]
+bolt_to_tray 47 Counter({'json': 30, 'mcap': 17}) 11548 [189. 238. 327.]
+nut_to_fixture 25 Counter({'json': 15, 'mcap': 10}) 5616 [127. 225. 370.]
+bolt_to_fixture 18 Counter({'json': 14, 'mcap': 4}) 5246 [ 99. 290. 400.]
+json delta overshoot 225 14330 episodes 27 gripper {'zero': 3649, '0.8': 7166, 'intermediate': 3515}
+mcap delta overshoot 85 8080 episodes 12 gripper {'zero': 1827, '0.8': 4308, 'intermediate': 1945}
+max camera log age per bag: median/max seconds 0.03391003608703613 0.06114673614501953
+publisher validation: images 810 per-episode max mean RGB errors min/median/p95/max [0.00985639 0.01225115 0.01354646 0.01413773]
+published meta/stats index {'min': [711.0], 'max': [23120.0], 'count': [22410]}
+published meta/stats episode_index {'min': [3.0], 'max': [92.0], 'count': [22410]}
+published meta/stats action {'min': [-3.201082706451416, -2.378002882003784, -2.5063719749450684, -1.9092484712600708, 0.6634074449539185, -0.6655585765838623, 0.0], 'max': [-2.437933921813965, -1.1963682174682617, -1.4714264869689941, 0.4656672775745392, 2.1520938873291016, 2.626645088195801, 0.800000011920929], 'count': [22410]}
+published meta/stats observation.state {'min': [-3.201082706451416, -2.378002882003784, -2.5063719749450684, -1.9092484712600708, 0.6634074449539185, -0.6655585765838623, 0.008810572326183319], 'max': [-2.437933921813965, -1.1963682174682617, -1.4714264869689941, 0.4656672775745392, 2.1520938873291016, 2.626645088195801, 1.0], 'count': [22410]}

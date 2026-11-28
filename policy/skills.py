@@ -381,12 +381,13 @@ class Expert:
     record_command = None
     recorder = None
     holding = False
+    audit_trace = False
 
     def __init__(self, task: str, noise: float, record=False, debug=False, *,
                  catalog=None, max_steps: int = 900, headless: bool = False,
                  render_width: int | None = None, square_frames: int = 0, safe_motion: bool = False,
                  env=None, profile="public", noise_all_moves=False, goal_attempts=2, safe_path_ik=True,
-                 a4979fc_guard: bool = False, recorder=None):
+                 a4979fc_guard: bool = False, recorder=None, audit_trace: bool = False):
         if env is None:
             from rc_engine.tasks import builtin_catalog
 
@@ -400,6 +401,7 @@ class Expert:
         self.profile, self.noise_all_moves, self.goal_attempts = profile, noise_all_moves, goal_attempts
         self.safe_path_ik = safe_path_ik or a4979fc_guard
         self.recorder = recorder
+        self.audit_trace = audit_trace
 
     def bind_model(self):
         import mujoco
@@ -578,7 +580,8 @@ class Expert:
         out = []
         for cam in EXPERT_CAMERAS:
             buf = io.BytesIO()
-            Image.fromarray(images[cam]).save(buf, format="JPEG", quality=90)
+            jpeg = {"subsampling": 0, "optimize": False, "progressive": False} if self.audit_trace else {}
+            Image.fromarray(images[cam]).save(buf, format="JPEG", quality=90, **jpeg)
             img = Image.open(io.BytesIO(buf.getvalue())).convert("RGB")
             img = (square_rgb(img, self.square_frames) if self.square_frames
                    else img.resize(EXPERT_IMAGE_SIZE, Image.BILINEAR))
@@ -616,12 +619,33 @@ class Expert:
             self.recorder.capture(self, nominal, grip)
         if self.record_command is not None:
             self.record_command(self, nominal, grip)
+        sample = None
         if callable(self.record):
             if clean_next is None:
                 raise RuntimeError("next-measured recording requires the safety-enabled practice engine")
-            self.advance(exe, grip, (raw, np.r_[clean_next, grip].astype(np.float32), nominal))
-        else:
-            self.advance(exe, grip)
+            sample = (raw, np.r_[clean_next, grip].astype(np.float32), nominal)
+        if not self.audit_trace:
+            if sample is None:
+                self.advance(exe, grip)
+            else:
+                self.advance(exe, grip, sample)
+            return
+        clean = np.r_[nominal, grip].astype(np.float32)
+        submitted = np.r_[exe, grip].astype(np.float64)
+        pre = self.measured(raw)
+        target = self.q_tgt.copy()
+        step = self.steps
+        try:
+            self.advance(exe, grip, sample)
+        finally:
+            if self.steps == step + 1:
+                post = self.measured(self.raw)
+                self.trace.append(dict(
+                    acts=clean, submitted_actions=submitted, pre_state=pre, post_state=post,
+                    target_before=target, applied_target_delta=self.q_tgt - target,
+                    measured_joint_delta=post[:6] - pre[:6], protective_stop=bool(self.protective_stop),
+                    state_hash=self.env.state_hash(), score=self.score,
+                ))
 
     def advance(self, dq, grip, sample=None):
         from rc_engine.schema import JointDelta
@@ -634,8 +658,38 @@ class Expert:
         self.q_tgt = self.env.target.copy()
         self.success = bool(res.success)
         self.protective_stop = res.limits.get("protective_stop")
+        if self.audit_trace:
+            if self.protective_stop:
+                self.end_reason = "protective_stop"
+            elif self.success:
+                self.end_reason = "success_hold"
+            elif res.done:
+                self.end_reason = "engine_limit"
+            elif self.steps >= self.max_steps:
+                self.end_reason = "expert_step_limit"
         if res.done or self.success or self.steps >= self.max_steps:
             raise EpisodeDone
+
+    @staticmethod
+    def measured(raw):
+        return np.concatenate([raw.joint_pos, [raw.gripper], raw.joint_vel, raw.ee_pos, raw.ee_quat])
+
+    def episode_data(self, *, include_images=True):
+        n = len(self.trace)
+        if not n:
+            return {}
+        data = {key: np.stack([row[key] for row in self.trace]) for key in self.trace[0]}
+        data.update(
+            props=data["pre_state"][:, :7].astype(np.float32), eps=np.full(n, self.seed),
+            instr=np.full(n, self.instruction), task=np.full(n, self.env.spec.task_id),
+            seed=np.full(n, self.seed), noise=np.full(n, self.noise), step=np.arange(n),
+            terminal=np.arange(n) == n - 1, outcome=np.full(n, self.outcome),
+            end_reason=np.full(n, self.end_reason),
+            stop_limit=np.full(n, (self.protective_stop or {}).get("limit", "")),
+        )
+        if include_images and self.buf_img:
+            data["imgs"] = np.stack(self.buf_img[:n])
+        return data
 
     def go(self, xy, z, r_des, grip, hold=0, vmax=0.30, tol=0.010, max_steps=180, label="", rot_tol=None, *, transit=False):
         """Move the palm site to (xy, z) with orientation r_des; or hold still for `hold` steps."""
@@ -1202,6 +1256,8 @@ class Expert:
         self.steps, self.success, self.score = 0, False, 0.0
         self.protective_stop, self.safety_blocked = None, False
         self.buf_img, self.buf_prop, self.buf_act = [], [], []
+        if self.audit_trace:
+            self.seed, self.trace, self.end_reason = seed, [], "plan_finished"
         self.pad_tip = self.pad_tip_offset()
         self.c_loc = self.closing_axis_local()
         self.home_r = self.palm()[1]
@@ -1231,7 +1287,17 @@ class Expert:
             self.go(p[:2], p[2], r, 1.0, hold=30 if self.goal_attempts == 1 else 40, label="settle")
         except EpisodeDone:
             pass
-        if self.protective_stop is not None or getattr(env, "protective_stop", None) is not None:
+        stopped = self.protective_stop is not None or getattr(env, "protective_stop", None) is not None
+        if self.audit_trace:
+            self.outcome = ("stop" if stopped else "success" if self.success
+                            else "partial" if getattr(env.last_eval, "counted", 0) else "fail")
+            if stopped and self.protective_stop is None:
+                self.protective_stop = env.protective_stop
+            if stopped:
+                self.end_reason = "protective_stop"
+            elif self.safety_blocked:
+                self.end_reason = "safety_blocked"
+        if stopped:
             return "protective_stop"
         if self.safety_blocked:
             return "safety_blocked"

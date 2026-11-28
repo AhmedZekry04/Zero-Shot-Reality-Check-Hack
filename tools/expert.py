@@ -56,8 +56,9 @@ def main():
         load_packs(a.task_packs, catalog)
     ex = Expert(a.task, a.noise, record=bool(a.out), debug=a.debug, catalog=catalog,
                 max_steps=a.max_steps, headless=not a.out, render_width=a.render_width, square_frames=a.square_frames,
-                safe_motion=a.safe_motion)
+                safe_motion=a.safe_motion, audit_trace=bool(a.out))
     imgs, props, acts, eps, instr, goals, goal_eps = [], [], [], [], [], [], []
+    audit_rows = {}
     stats: dict[str, int] = {}
     t0 = time.time()
     part, total = 0, 0
@@ -70,11 +71,13 @@ def main():
         stem = a.out[:-4] if a.out.endswith(".npz") else a.out
         goal_data = dict(goals=np.stack(goals), goal_eps=np.array(goal_eps)) if a.goal_views else {}
         np.savez(f"{stem}_part{part:02d}.npz", imgs=np.stack(imgs), props=np.stack(props), acts=np.stack(acts),
-                 eps=np.array(eps), instr=np.array(instr), **goal_data)
+                 eps=np.array(eps), instr=np.array(instr), **goal_data,
+                 **{key: np.concatenate(rows) for key, rows in audit_rows.items()})
         total += len(acts)
         part += 1
         for buf in (imgs, props, acts, eps, instr, goals, goal_eps):
             buf.clear()
+        audit_rows.clear()
 
     for seed in parse_range(a.seeds):
         if a.render_width:
@@ -93,13 +96,17 @@ def main():
         print(f"{a.task} seed {seed:4d} {result:7s} steps {ex.steps:4d} score {ex.score:6.2f} met {met} | {ex.instruction}",
               flush=True)
         partial = isinstance(met, int) and met > 0
-        if a.out and (result == "success" or (a.keep == "all" and partial)) and ex.buf_act:
+        if a.out and (result == "success" or (a.keep == "all" and partial)) and ex.trace:
             k = seed
-            imgs += ex.buf_img
-            props += ex.buf_prop
-            acts += ex.buf_act
-            eps += [k] * len(ex.buf_act)
-            instr += [ex.instruction] * len(ex.buf_act)
+            n = len(ex.trace)
+            imgs += ex.buf_img[:n]
+            props += ex.buf_prop[:n]
+            acts += ex.buf_act[:n]
+            eps += [k] * n
+            instr += [ex.instruction] * n
+            for key, values in ex.episode_data(include_images=False).items():
+                if key not in {"imgs", "props", "acts", "eps", "instr"}:
+                    audit_rows.setdefault(key, []).append(values)
             if a.goal_views:
                 goals.append(ex.frames(ex.env.spec.episode_goal.frames()))
                 goal_eps.append(k)
