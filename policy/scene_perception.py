@@ -28,6 +28,7 @@ class PartPose:
     axis: np.ndarray | None
     yaw_rad: float | None
     probability: float
+    rotation: np.ndarray | None = None
 
 
 def _nut_yaw(sku, pos, axis, frames, cameras, views):
@@ -195,7 +196,11 @@ class ScenePerception:
             rank = float(weight.sum() - 0.08 * _error(p, center[support], cameras[support]).sum())
             candidates.append((rank, sku, k, p, support))
         result = {}
-        selected = sorted(primary, key=lambda row: -row[0]) + sorted(recovery, key=lambda row: -row[0])
+        def recovery_rank(row):
+            rank, _, k, _, support = row
+            return -max(confidence[support, k, 0]), -rank
+
+        selected = sorted(primary, key=lambda row: -row[0]) + sorted(recovery, key=recovery_rank)
         for _, sku, k, p, support in selected:
             if any(other.part.kind == sku.split("_", 1)[0] and np.linalg.norm(p - other.part.position) < 0.025
                    for other in result.values()):

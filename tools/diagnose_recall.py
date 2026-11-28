@@ -11,7 +11,7 @@ from rc_engine.tasks import builtin_catalog
 
 from infra.suite import PACK
 from policy.camera_geometry import CAMERAS, project
-from policy.pose_estimator import RGBViews
+from policy.pose_estimator import RGBViews, standard_frames
 from policy.scene_perception import ScenePerception, _center
 from tools.check_side_calibration import BASE, rig
 
@@ -40,7 +40,10 @@ def visible_pixels(env, names):
 @torch.inference_mode()
 def secondary_peaks(detector, frames):
     peaks = []
-    for image in (frames.standard[0], frames.wrist, frames.standard[2]):
+    images = list(standard_frames(frames))
+    if isinstance(frames, RGBViews):
+        images[1] = frames.wrist
+    for image in images:
         maps, _, _ = detector.model(torch.from_numpy(image[None, None]).to(detector.device))
         channels = maps[0, 0, :, 0].cpu().numpy().copy()
         found = [[] for _ in channels]
@@ -70,7 +73,6 @@ def trace_scene(env, model, task, seed, frames, joints):
     rows = []
     for i, part in enumerate(specs):
         sku = part.part.part_id
-        k = skus.index(sku)
         pos = positions[i]
         detections = []
         for j, name in enumerate(CAMERAS):
@@ -84,9 +86,14 @@ def trace_scene(env, model, task, seed, frames, joints):
                                    for x, y, _ in pixels)}
             detections.append(dict(view=name, pixels=int(counts[j, i]), center_in_frame=bool(in_frame),
                                    close=close, top5=alternatives))
-        fit = _center(xy[:, k, 0], prob[:, k, 0], cameras)
+        fit = None
+        trained = sku in skus
+        if trained:
+            k = skus.index(sku)
+            fit = _center(xy[:, k, 0], prob[:, k, 0], cameras)
         estimate = found.get(sku)
         rows.append(dict(task=task, seed=seed, part=part.name, sku=sku, views=detections,
+                         miss_bucket="untrained_part" if not trained else None,
                          detected=estimate is not None,
                          decoder_fit_mm=float(np.linalg.norm(fit[0] - pos) * 1000) if fit is not None else None,
                          mm=float(np.linalg.norm(estimate.part.position - pos) * 1000) if estimate else None))
@@ -106,7 +113,9 @@ def diagnose(task, cache: Path, weights: Path):
         for seed in range(50200, 50264):
             env.reset(seed, {"profile": "public"})
             with np.load(cache / f"{seed}.npz", allow_pickle=False) as data:
-                frames = RGBViews(data["frames"], data["wrist"])
+                frames = data["frames"]
+                if model.detector.native_wrist:
+                    frames = RGBViews(frames, data["wrist"])
                 joints = data["joints"]
                 np.testing.assert_allclose(rig(env), data["cameras"], atol=1e-7, rtol=0)
                 np.testing.assert_allclose([env.part_pose(p.name)[0] - BASE for p in env.task.parts],

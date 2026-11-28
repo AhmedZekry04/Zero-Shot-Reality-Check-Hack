@@ -6,6 +6,14 @@ from infra.modal_eval import app, artifacts
 ROOT = Path("/eval-data/perception-v1")
 
 
+def stage_checkpoint(weights, checkpoint, bench):
+    import shutil
+
+    shutil.copyfile(ROOT / bench, weights / "bench_calibration.safetensors")
+    for file in ("pose.safetensors", "pose.json"):
+        shutil.copyfile(ROOT / checkpoint / "weights" / file, weights / file)
+
+
 @app.function(gpu=["L4", "A10G", "T4"], cpu=2, memory=4096, timeout=1800,
               volumes={"/eval-data": artifacts})
 def render_views(task: str, cache: str):
@@ -17,8 +25,9 @@ def render_views(task: str, cache: str):
 
 @app.function(gpu=["L4", "A10G", "T4"], cpu=2, memory=4096, timeout=1800,
               volumes={"/eval-data": artifacts})
-def diagnose_views(task: str, cache: str, checkpoint: str):
+def diagnose_views(task: str, cache: str, checkpoint: str, bench: str):
     import json
+    from tempfile import TemporaryDirectory
 
     import cv2
     import torch
@@ -28,7 +37,10 @@ def diagnose_views(task: str, cache: str, checkpoint: str):
     cv2.setNumThreads(1)
     torch.set_num_threads(2)
     directory = ROOT / cache / task
-    result = diagnose(task, directory, ROOT / checkpoint / "weights")
+    with TemporaryDirectory() as temporary:
+        weights = Path(temporary)
+        stage_checkpoint(weights, checkpoint, bench)
+        result = diagnose(task, directory, weights)
     (directory / "recall-diagnosis.json").write_text(json.dumps(result, allow_nan=False))
     artifacts.commit()
     print(f"{task}: diagnosed {len(result)} scenes", flush=True)
@@ -37,7 +49,6 @@ def diagnose_views(task: str, cache: str, checkpoint: str):
 @app.function(cpu=2, memory=4096, timeout=1800, volumes={"/eval-data": artifacts})
 def score_views(task: str, cache: str, checkpoint: str, baseline: str, bench: str, report: str):
     import json
-    import shutil
     from tempfile import TemporaryDirectory
 
     import cv2
@@ -49,11 +60,9 @@ def score_views(task: str, cache: str, checkpoint: str, baseline: str, bench: st
     torch.set_num_threads(2)
     with TemporaryDirectory() as directory:
         weights = Path(directory)
-        shutil.copyfile(ROOT / bench, weights / "bench_calibration.safetensors")
         results = {}
         for name, source in (("baseline", baseline), ("new", checkpoint)):
-            for file in ("pose.safetensors", "pose.json"):
-                shutil.copyfile(ROOT / source / "weights" / file, weights / file)
+            stage_checkpoint(weights, source, bench)
             results[name] = evaluate(ROOT / cache, weights, tasks=(task,), expected_seeds=range(50200, 50264))
         result = ROOT / cache / task / checkpoint_report_name(report, weights)
         result.write_text(json.dumps(results, allow_nan=False))
@@ -71,7 +80,7 @@ def benchmark(cache: str, checkpoint: str = "", baseline: str = "a4979fc-pilot-r
     if diagnose:
         if not checkpoint:
             raise ValueError("recall diagnosis requires a checkpoint")
-        list(diagnose_views.map(tasks, kwargs={"cache": cache, "checkpoint": checkpoint}))
+        list(diagnose_views.map(tasks, kwargs={"cache": cache, "checkpoint": checkpoint, "bench": bench}))
     elif not checkpoint:
         list(render_views.map(tasks, kwargs={"cache": cache}))
     else:

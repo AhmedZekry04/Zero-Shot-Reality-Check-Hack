@@ -295,14 +295,33 @@ class Policy(BasePolicy):
         import cv2
         import torch
 
+        from .scene_model import load_scene_model
+
         cv2.setNumThreads(1)
         torch.set_num_threads(2)
-        self._initialize(ScenePerception(device="cpu"))
+        self._initialize(ScenePerception(device="cpu"), load_scene_model())
 
-    def _initialize(self, perception):
+    def _initialize(self, perception, model=None):
         self.planner = AssemblyPlanner(perception)
         self.lock = Lock()
         self.episode = None
+        self.model, self.expert = model, None
+
+    def _expert_actions(self, obs, joints, started):
+        from .shadow_expert import ExpertSession
+
+        if self.expert is None and self.planner.stop_reason is None:
+            self.expert = ExpertSession(self.model, self.planner.perception)
+        if self.planner.stop_reason is None:
+            remaining = STOP_PLANNING - self.act_seconds - (perf_counter() - started)
+            target = self.motion.targets[-1] if self.motion.targets else joints
+            dq, grip, reason = self.expert.advance(obs, target, remaining)
+            if reason is None and np.isfinite(dq).all() and np.isfinite(grip):
+                return [{"type": "joint_delta", "values": dq, "gripper": float(grip)}]
+            self.planner._stop(reason or "invalid_expert_command")
+            self.expert.close()
+        grip = float(obs["proprio"]["gripper"])
+        return [{"type": "joint_delta", "values": [0.0] * 6, "gripper": grip}] * 16
 
     def act(self, obs):
         started = perf_counter()
@@ -310,25 +329,33 @@ class Policy(BasePolicy):
             episode, step = obs["episode_id"], obs["step"]
             joints = np.asarray(obs["proprio"]["joint_pos"], dtype=float)
             if episode != self.episode:
+                if self.expert is not None:
+                    self.expert.close()
+                    self.expert = None
+                if self.model is not None:
+                    self.planner.episode, self.planner.stop_reason = episode, None
                 self.episode, self.motion, self.act_seconds = episode, MotionLimiter(), 0.0
                 self.responses = {}
             if step in self.responses:
                 result = self.responses[step]
             else:
-                if self.act_seconds >= STOP_PLANNING:
-                    self.planner.waypoint = None
-                    self.planner._stop("act_budget_reserve")
-                    action = {"actions": [], "type": "action_chunk"}
+                if self.model is not None:
+                    actions = self._expert_actions(obs, joints, started)
                 else:
-                    action = self.planner.act(obs)
-                if self.planner.waypoint is None:
-                    self.planner._stop("waypoint_timeout")
-                    grip = float(obs["proprio"]["gripper"])
-                    actions = [{"type": "joint_delta", "values": [0.0] * 6, "gripper": grip}] * 16
-                elif action["type"] == "joint_delta":
-                    actions = [action]
-                else:
-                    actions = action["actions"]
+                    if self.act_seconds >= STOP_PLANNING:
+                        self.planner.waypoint = None
+                        self.planner._stop("act_budget_reserve")
+                        action = {"actions": [], "type": "action_chunk"}
+                    else:
+                        action = self.planner.act(obs)
+                    if self.planner.waypoint is None:
+                        self.planner._stop("waypoint_timeout")
+                        grip = float(obs["proprio"]["gripper"])
+                        actions = [{"type": "joint_delta", "values": [0.0] * 6, "gripper": grip}] * 16
+                    elif action["type"] == "joint_delta":
+                        actions = [action]
+                    else:
+                        actions = action["actions"]
                 velocity = np.asarray(obs["proprio"]["joint_vel"], dtype=float)
                 deltas = self.motion.guard_chunk(joints, velocity, step,
                                                  (a["values"] for a in actions), FLANGE_SPEED_CAP)

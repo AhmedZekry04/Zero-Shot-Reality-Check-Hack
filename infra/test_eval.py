@@ -11,6 +11,93 @@ from .suite import DEFAULT_SEEDS, MOCK, PACK, PUBLIC, suite_mean, summarize
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_independent_scene_mirrors_ur12e_and_updates_mocap_parts(self):
+        import mujoco
+        import numpy as np
+
+        from policy.instruction_parser import PartObservation
+        from policy.scene_model import WORLD_FROM_BASE, load_scene_model
+        from policy.scene_perception import PartPose
+        from policy.shadow_expert import ShadowScene
+        from policy.skills import JOINT_LIMITS, ROBOT_HOME_Q, palm_kinematics
+
+        model = load_scene_model()
+        scene = ShadowScene(model)
+        np.testing.assert_allclose(model.jnt_range[:6, 1], JOINT_LIMITS)
+        np.testing.assert_array_equal(WORLD_FROM_BASE, [0., 0., .187])
+        for q in (ROBOT_HOME_Q, ROBOT_HOME_Q + [.2, .15, .2, .1, -.15, .2]):
+            scene.update_arm({"joint_pos": q, "joint_vel": [-.1] * 6})
+            p, r, _ = palm_kinematics(q)
+            np.testing.assert_allclose(scene.data.site_xpos[scene.tip], p + WORLD_FROM_BASE, atol=1e-8)
+            np.testing.assert_allclose(scene.data.site_xmat[scene.tip].reshape(3, 3), r, atol=1e-8)
+        part = PartObservation("bolt_m24x70", "bolt", 24, (.70, -.18, -.16), 70)
+        self.assertFalse(scene.observe_part(PartPose(part, None, None, .9)))
+        self.assertFalse(scene.observe_part(PartPose(part, np.array([1., 0., 0.]), None, .4)))
+        self.assertTrue(scene.observe_part(PartPose(part, np.array([1., 0., 0.]), None, .9)))
+        mujoco.mj_kinematics(model, scene.data)
+        np.testing.assert_allclose(scene.data.xpos[scene.part_body[part.part_id]], [.70, -.18, .027])
+        self.assertAlmostEqual(scene.bolt_points(part.part_id)["tip"][0], .6575)
+
+    def test_observed_expert_mirrors_grasp_transform_without_replaying_actions(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.scene_model import load_scene_model
+        from policy.shadow_expert import ObservedExpert, ShadowScene
+        from policy.skills import ROBOT_HOME_Q
+
+        scene = ShadowScene(load_scene_model())
+        expert = ObservedExpert(scene, Mock(), Mock())
+        expert.active = "nut_m24"
+        offset = np.array([0., 0., .12])
+        expert.grasp = (offset, np.eye(3))
+        q = ROBOT_HOME_Q + [.02, .01, .04, 0., 0., 0.]
+        expert.mirror({"proprio": {"joint_pos": q, "joint_vel": [0.] * 6, "gripper": .4}}, q)
+        palm, orient = expert.palm()
+        np.testing.assert_allclose(scene.part_pose("nut_m24")[0], palm + orient @ offset)
+        np.testing.assert_allclose(scene.part_pose("nut_m24")[1], orient)
+
+    def test_served_expert_commands_and_holds_across_episode_resets(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.assembly import Policy
+        from policy.fixture_pose import seat_observations
+        from policy.instruction_parser import PartObservation
+        from policy.scene_model import load_scene_model
+        from policy.scene_perception import PartPose
+        from policy.skills import ROBOT_HOME_Q
+
+        perception = Mock(fixture=np.array([.68, -.04, 0.]), goal_motion=None)
+        seats = seat_observations(perception.fixture)
+        part = PartObservation("bolt_m24x70", "bolt", 24, (.70, -.22, -.16), 70)
+        pose = PartPose(part, np.array([1., 0., 0.]), None, .9)
+        perception.start.return_value = ([pose], seats, [])
+        policy = Policy()
+        policy._initialize(perception, load_scene_model())
+        obs = dict(episode_id="pick", step=0, instruction="Put the bolt in the tray.",
+                   proprio=dict(joint_pos=ROBOT_HOME_Q, joint_vel=[0.] * 6, gripper=1.))
+        result = policy.act(obs)
+        self.assertIsNone(policy.planner.stop_reason)
+        action, = result["actions"]
+        self.assertGreater(np.linalg.norm(action["values"]), 0.)
+        self.assertIs(policy.act(obs), result)
+        pick_session = policy.expert
+
+        perception.start.return_value = ([], seats, [])
+        result = policy.act(dict(obs, episode_id="empty"))
+        self.assertTrue(pick_session.cancelled.is_set())
+        self.assertEqual(policy.planner.stop_reason, "no_reliable_plan")
+        self.assertEqual(len(result["actions"]), 16)
+        self.assertTrue(all(not any(action["values"]) for action in result["actions"]))
+
+        perception.start.side_effect = ValueError("invalid frame")
+        result = policy.act(dict(obs, episode_id="invalid"))
+        self.assertEqual(policy.planner.stop_reason, "invalid_images_or_perception")
+        self.assertTrue(all(not any(action["values"]) for action in result["actions"]))
+
     def test_recall_requires_three_weak_rays_or_a_strong_geometric_anchor(self):
         import numpy as np
 
@@ -57,6 +144,29 @@ class EvaluationTest(unittest.TestCase):
         scene.detector.recall_decoder = False
         self.assertEqual(scene.coarse(None, None), {})
 
+    def test_recall_association_keeps_strongest_peak_among_recoveries(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.scene_perception import ScenePerception
+
+        scene = ScenePerception.__new__(ScenePerception)
+        scene.rig = Mock(return_value=np.zeros((3, 13)))
+        scene.detector = Mock(part_ids=["bolt_m16x50", "bolt_m24x70"], recall_decoder=True)
+        xy, prob = np.zeros((3, 2, 3, 2)), np.zeros((3, 2, 3))
+        prob[:, :, 0] = [[.40, .55], [.35, .03], [.30, .00]]
+        scene.detector.landmarks.return_value = (xy, prob, None)
+        point = np.array([.7, -.1, -.16])
+        with (patch("policy.scene_perception._center", return_value=None),
+              patch("policy.scene_perception._recall_center",
+                    side_effect=[(point, np.array([True, True, True])), (point, np.array([True, True, False]))]),
+              patch("policy.scene_perception._axis", return_value=None),
+              patch("policy.scene_perception._error", return_value=np.zeros(2))):
+            found = scene.coarse(None, None)
+        self.assertEqual(list(found), ["bolt_m24x70"])
+        self.assertGreaterEqual(found["bolt_m24x70"].probability, .5)
+
     def test_perception_benchmark_requires_complete_seed_inventory_and_native_wrist(self):
         import numpy as np
 
@@ -87,6 +197,55 @@ class EvaluationTest(unittest.TestCase):
             self.assertEqual(checkpoint_report_name("benchmark.json", weights), first)
             (weights / "pose.safetensors").write_bytes(b"candidate")
             self.assertNotEqual(checkpoint_report_name("benchmark.json", weights), first)
+
+    def test_recall_trace_records_untrained_part_without_losing_peak_evidence(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.camera_geometry import calibration, project
+        from tools.diagnose_recall import BASE, trace_scene
+
+        cameras = np.stack([calibration([.6, -.1, .5], np.eye(3), 60.)] * 3)
+        target = np.array([.6, -.1, -.16])
+        pos, _ = project(target, cameras[0])
+        xy = np.tile(pos, (3, 1, 3, 1))
+        scores = np.full((3, 1, 3), .14)
+        part = SimpleNamespace(name="target", part=SimpleNamespace(part_id="nut_m36"))
+        env = Mock(task=SimpleNamespace(parts=[part]))
+        env.part_pose.return_value = (target + BASE, None)
+        model = Mock()
+        model.detector.part_ids = ["nut_m24"]
+        model.detector.landmarks.return_value = xy, scores, None
+        model.coarse.return_value = {}
+        model.rig.return_value = cameras
+        with (patch("tools.diagnose_recall.visible_pixels", return_value=np.ones((3, 1), int)),
+              patch("tools.diagnose_recall.rig", return_value=cameras),
+              patch("tools.diagnose_recall.secondary_peaks", return_value=[[[]], [[]], [[]]])):
+            row, = trace_scene(env, model, "public", 50200, None, None)["rows"]
+        self.assertEqual(row["miss_bucket"], "untrained_part")
+        self.assertFalse(row["detected"])
+        self.assertEqual(row["views"][1]["close"], {"nut_m24": .14})
+
+    def test_recall_supplemental_peaks_respect_wrist_input_resolution(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+        import torch
+
+        from policy.pose_estimator import RGBViews
+        from tools.diagnose_recall import secondary_peaks
+
+        inference = Mock(return_value=(torch.ones((1, 1, 1, 1, 7, 7)), None, None))
+        detector = Mock(model=inference, device="cpu")
+        rgb = np.zeros((3, 144, 256, 3), np.uint8)
+        self.assertEqual(len(secondary_peaks(detector, rgb)), 3)
+        self.assertEqual([call.args[0].shape[2:4] for call in inference.call_args_list], [(144, 256)] * 3)
+        inference.reset_mock()
+        secondary_peaks(detector, RGBViews(rgb, np.zeros((288, 512, 3), np.uint8)))
+        self.assertEqual([call.args[0].shape[2:4] for call in inference.call_args_list],
+                         [(144, 256), (288, 512), (144, 256)])
 
     def test_scene_checkpoint_decodes_native_wrist_and_keeps_standard_fallback(self):
         import base64
