@@ -11,6 +11,25 @@ from .suite import DEFAULT_SEEDS, MOCK, PACK, PUBLIC, suite_mean, summarize
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_pose_budget_resumes_only_matching_configuration(self):
+        from infra.pose_noise_budget import budget_config_hash, read_journal
+
+        row = dict(task="bolt_to_tray", pos_mm=0, yaw_deg=0, seed=50100)
+        config_hash = budget_config_hash("a" * 40)
+        other_hash = budget_config_hash("b" * 40)
+        self.assertNotEqual(config_hash, other_hash)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "repetitions.jsonl"
+            self.assertEqual(read_journal(path, config_hash), {})
+            path.write_text(json.dumps(row) + "\n")
+            with self.assertRaisesRegex(ValueError, "incompatible or unversioned budget configuration"):
+                read_journal(path, config_hash)
+            row["config_hash"] = config_hash
+            path.write_text(json.dumps(row) + "\n")
+            self.assertEqual(read_journal(path, config_hash), {("bolt_to_tray", 0, 0, 50100): row})
+            with self.assertRaisesRegex(ValueError, "incompatible or unversioned budget configuration"):
+                read_journal(path, other_hash)
+
     def test_pose_budget_perturbs_direct_seat_reads_without_modifying_physics(self):
         from types import SimpleNamespace
 

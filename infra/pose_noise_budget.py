@@ -6,11 +6,13 @@ from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import csv
 from dataclasses import dataclass, replace
+from hashlib import sha256
 from itertools import product
 import json
 import os
 from pathlib import Path
 import statistics
+import subprocess
 from zlib import crc32
 
 import mujoco
@@ -21,6 +23,7 @@ from rc_engine.tasks import builtin_catalog
 
 from infra.suite import MOCK, PACK, PUBLIC
 from policy.camera_geometry import CAMERAS, camera_rig, triangulate
+from policy import skills
 from policy.skills import ROBOT_HOME_Q, yaw
 from tools.check_camera_geometry import BASE, engine_projection
 from tools.expert import Expert
@@ -218,6 +221,33 @@ def key(row):
     return row["task"], row["pos_mm"], row["yaw_deg"], row["seed"]
 
 
+def budget_config_hash(expert_commit):
+    source = Path(__file__).resolve()
+    skills_source = Path(skills.__file__).resolve()
+    config = {
+        "expert_commit": expert_commit,
+        "expert_source": sha256(skills_source.read_bytes()).hexdigest(),
+        "noise_source": sha256(source.read_bytes()).hexdigest(),
+        "levels": (*LEVELS, TRIPOD),
+        "max_steps": MAX_STEPS,
+        "safety_mode": SAFETY_MODE,
+    }
+    return sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+
+
+def read_journal(journal, config_hash):
+    known = {}
+    if journal.exists():
+        with journal.open() as stream:
+            for number, line in enumerate(stream, 1):
+                row = json.loads(line)
+                if row.get("config_hash") != config_hash:
+                    raise ValueError(f"{journal}:{number}: incompatible or unversioned budget configuration; "
+                                     "use a fresh --output directory")
+                known[key(row)] = row
+    return known
+
+
 def write_report(output, rows, levels, tasks, seeds):
     groups = defaultdict(list)
     for row in rows:
@@ -338,11 +368,23 @@ def main():
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--modal-engine", type=Path)
     parser.add_argument("--shard-size", type=int, default=4)
+    parser.add_argument("--expert-commit", help="expert commit SHA (required outside a Git checkout)")
     args = parser.parse_args()
     if (args.count < 1 or not 50000 <= args.first <= args.first + args.count - 1 <= 59999
             or min(args.workers, args.shard_size) < 1):
         parser.error("use positive counts and seeds in 50000–59999")
 
+    expert_commit = args.expert_commit
+    if expert_commit is None:
+        try:
+            expert_commit = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=PACK.parents[1], text=True,
+                stderr=subprocess.DEVNULL).strip()
+        except (FileNotFoundError, subprocess.CalledProcessError):
+            parser.error("set --expert-commit when running from an exported checkout")
+    if len(expert_commit) != 40 or any(c not in "0123456789abcdef" for c in expert_commit):
+        parser.error("--expert-commit must be a full, lowercase Git commit SHA")
+    config_hash = budget_config_hash(expert_commit)
     os.environ["RC_SAFETY_STOP"] = SAFETY_MODE
     seeds = tuple(range(args.first, args.first + args.count))
     tasks = tuple(args.task or TASKS)
@@ -350,12 +392,10 @@ def main():
               if args.level else (*LEVELS, TRIPOD))
     args.output.mkdir(parents=True, exist_ok=True)
     journal = args.output / "repetitions.jsonl"
-    known = {}
-    if journal.exists():
-        with journal.open() as stream:
-            for line in stream:
-                row = json.loads(line)
-                known[key(row)] = row
+    try:
+        known = read_journal(journal, config_hash)
+    except ValueError as exc:
+        parser.error(str(exc))
     jobs = []
     for task, level in product(tasks, levels):
         missing = [seed for seed in seeds if (task, *level, seed) not in known]
@@ -366,6 +406,7 @@ def main():
             run = cloud(args.modal_engine, jobs) if args.modal_engine else local(jobs, args.workers)
             for batch in run:
                 for row in batch:
+                    row["config_hash"] = config_hash
                     known[key(row)] = row
                     stream.write(json.dumps(row) + "\n")
                 stream.flush()
