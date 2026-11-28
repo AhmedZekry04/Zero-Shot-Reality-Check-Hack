@@ -193,19 +193,21 @@ not guarantees on measured force, momentum, or power.
 
 | Expert task, seeds 9000–9003 | Original: completed / points / stops | Limited: completed / points / stops |
 |---|---:|---:|
-| `bolt_to_tray` | 4/4 / 104.19 / 0 | 4/4 / 101.85 / 0 |
-| `bolt_and_nut_to_fixture` | 2/4 / 43.24 / 2 | 1/4 / 23.54 / 3 |
-| `mock_m24_hole_decoy` | 1/4 / 21.43 / 3 | 1/4 / 24.34 / 3 |
-| `mock_m36_then_m24` | 4/4 / 82.25 / 0 | 3/4 / 67.86 / 0 |
-| `mock_washer_over_hole` | 4/4 / 100.28 / 0 | 4/4 / 98.74 / 0 |
-| `mock_washer_on_standing_bolt` | 4/4 / 99.69 / 0 | 4/4 / 93.50 / 0 |
-| `mock_bolt_on_washer` | 1/4 / 23.42 / 3 | 1/4 / 26.72 / 3 |
+| `bolt_to_tray` | 4/4 / 104.19 / 0 | 4/4 / 101.83 / 0 |
+| `bolt_and_nut_to_fixture` | 2/4 / 43.24 / 2 | 1/4 / 23.39 / 3 |
+| `mock_m24_hole_decoy` | 1/4 / 21.43 / 3 | 1/4 / 23.50 / 3 |
+| `mock_m36_then_m24` | 4/4 / 80.99 / 0 | 4/4 / 84.36 / 0 |
+| `mock_washer_over_hole` | 4/4 / 100.28 / 0 | 4/4 / 98.54 / 0 |
+| `mock_washer_on_standing_bolt` | 4/4 / 99.69 / 0 | 4/4 / 93.23 / 0 |
+| `mock_bolt_on_washer` | 1/4 / 23.42 / 3 | 1/4 / 24.59 / 3 |
 | `mock_bolt_standing_tray` | 3/4 / 71.36 / 1 | 3/4 / 70.05 / 1 |
-| Public mean | 6/8 / 73.72 / 2 | 5/8 / 62.69 / 3 |
-| Mock mean | 17/24 / 66.41 / 7 | 16/24 / 63.53 / 7 |
+| Public mean | 6/8 / 73.72 / 2 | 5/8 / 62.61 / 3 |
+| Mock mean | 17/24 / 66.19 / 7 | 17/24 / 65.71 / 7 |
 
-The limited expert did not reduce stops across this pack. Enforced collection
-retains only successful episodes, so it drops every protective-stop rollout.
+The corrected limited expert did not reduce stops across this pack. Enforced
+collection retains only successful episodes, so it drops every protective-stop
+rollout. The corrected `v13-enforced-safe-motion-r2` dataset does not reuse the
+prototype collector's receipts.
 
 | Matched BC practice, seeds 0–3 | Public points | Completions | Enforced stops |
 |---|---:|---:|---:|
