@@ -1108,6 +1108,21 @@ class EvaluationTest(unittest.TestCase):
         finally:
             expert.env.close()
 
+    def test_expert_aligns_a_modestly_off_axis_bolt_before_inserting_it(self):
+        from rc_engine.packs import load_packs
+        from rc_engine.tasks import builtin_catalog
+
+        from tools.expert import Expert
+
+        catalog = builtin_catalog()
+        load_packs(PACK, catalog)
+        expert = Expert("mock_bolt_on_washer", 0, False, False, catalog=catalog, max_steps=1200, headless=True)
+        try:
+            self.assertEqual(expert.run(9016), "success")
+            self.assertIsNone(expert.protective_stop)
+        finally:
+            expert.env.close()
+
     def test_expert_recovers_nut_on_edge(self):
         from rc_engine.packs import load_packs
         from rc_engine.tasks import builtin_catalog

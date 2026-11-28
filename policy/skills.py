@@ -1205,7 +1205,7 @@ class Expert:
             if goal.on:
                 points = env.bolt_points(name)
                 offset = max(np.linalg.norm(points[key][:2] - above[:2]) for key in ("tip", "under_head"))
-                if 0.009 < offset < 0.06:
+                if 0.004 < offset < 0.06:
                     palm, orient = self.palm()
                     axis = np.cross(points["axis"], UP)
                     sine = np.linalg.norm(axis)
