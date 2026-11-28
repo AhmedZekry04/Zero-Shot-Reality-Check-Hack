@@ -29,8 +29,9 @@ class PoseEstimator:
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         metadata = json.loads((weights / "pose.json").read_text())
         self.part_ids = metadata["parts"]
-        self.supports_goal = metadata.get("supports_goal", True)
         self.keypoints = metadata.get("method") == "keypoints-v2"
+        self.supports_goal = (metadata.get("train_samples", {}).get("goal", 0) > 0
+                              if self.keypoints else metadata.get("supports_goal", True))
         self.model = (KeypointNet if self.keypoints else PoseNet)(len(self.part_ids))
         self.model.load_state_dict(load_file(str(weights / "pose.safetensors")))
         self.model.to(self.device).eval()

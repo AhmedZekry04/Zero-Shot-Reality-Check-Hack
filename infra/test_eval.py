@@ -950,6 +950,35 @@ class EvaluationTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "requires a pose checkpoint trained on goal views"):
                     CameraPolicy().load()
 
+    def test_keypoint_checkpoint_goal_support_uses_training_counts(self):
+        from unittest.mock import patch
+
+        from safetensors.torch import save_file
+
+        from policy.camera import CameraPolicy
+        from policy.keypoints import KeypointNet
+        from policy.pose_estimator import PoseEstimator
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            save_file(KeypointNet(1).state_dict(), root / "pose.safetensors")
+            with patch.dict(os.environ, {"RC_WEIGHTS_DIR": directory}):
+                for count in (0, 2):
+                    with self.subTest(goal_samples=count):
+                        (root / "pose.json").write_text(json.dumps({
+                            "method": "keypoints-v2", "parts": ["nut_m24"], "train_samples": {"goal": count},
+                            "heldout_samples": {"goal": 2},
+                        }))
+                        estimator = PoseEstimator(root, device="cpu")
+                        self.assertIs(estimator.supports_goal, count > 0)
+                        if count:
+                            CameraPolicy().load()
+                        else:
+                            with self.assertRaisesRegex(ValueError, "not trained on goal views"):
+                                estimator.estimate({}, goal=True)
+                            with self.assertRaisesRegex(ValueError, "requires a pose checkpoint trained on goal views"):
+                                CameraPolicy().load()
+
     def test_one_cycle_accepts_short_training_runs(self):
         import math
         import torch
