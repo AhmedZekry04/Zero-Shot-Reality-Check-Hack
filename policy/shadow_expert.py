@@ -9,6 +9,7 @@ import mujoco
 import numpy as np
 
 from .camera_geometry import WRIST_MOUNT, WRIST_OFFSET
+from .fixture_pose import seat_observations
 from .instruction_parser import PartObservation, parse_instruction
 from .pose_estimator import frame_triplet
 from .scene_model import BORES, PARTS, POCKETS, WORLD_FROM_BASE, quaternion
@@ -277,6 +278,17 @@ class ObservedExpert(Expert):
                 views.append((frames, self.obs["proprio"]["joint_pos"]))
         return self.perception.survey(views, current, end)
 
+    def _refine_fixture(self):
+        if not self._wrist_down(self.env.fixture[:2], .40, "hover fixture"):
+            return
+        try:
+            frames = frame_triplet(self.obs["images"], native_wrist=True)
+            fixture = self.perception.refine_fixture(frames, self.obs["proprio"]["joint_pos"])
+        except (OSError, KeyError, ValueError):
+            return
+        if fixture is not None and np.isfinite(fixture).all():
+            self.env.observe_fixture(fixture, seat_observations(fixture))
+
     def _grasp_part(self, name, adjustment=0., *, near_head=False):
         if getattr(self.perception, "native_wrist", False) is True:
             position, _ = self.env.part_pose(name)
@@ -440,6 +452,8 @@ class ObservedExpert(Expert):
                                  goal_motion=getattr(self.perception, "goal_motion", None))
         if not plan:
             return "no_reliable_plan"
+        if getattr(self.perception, "native_wrist", False) is True and any(step.target_seat_id for step in plan):
+            self._refine_fixture()
         self.env.goals = tuple(Goal(s.part_id, s.target_seat_id, s.on_part_id, s.pose) for s in plan)
         mujoco.mj_kinematics(self.m, self.env.data)
         for index, goal in enumerate(self.env.goals):

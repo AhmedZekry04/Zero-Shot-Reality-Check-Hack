@@ -78,12 +78,37 @@ class EvaluationTest(unittest.TestCase):
                 expert = ObservedExpert(ShadowScene(load_scene_model()), perception, Mock())
                 expert._survey = Mock(return_value=[pose])
                 expert._wrist_down = Mock(return_value=ready)
+                expert._refine_fixture = Mock()
                 expert.pick = Mock(return_value=True)
                 expert.place = Mock(return_value=True)
                 with patch("policy.shadow_expert.frame_triplet", return_value="wrist"):
                     self.assertEqual(expert.run_observed(obs, ROBOT_HOME_Q), reason)
                 expert._wrist_down.assert_called_once()
                 self.assertEqual(expert.pick.call_count, int(reason == "plan_complete"))
+
+    def test_observed_fixture_uses_wrist_fit_and_keeps_home_on_missing_fit(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.fixture_pose import seat_observations
+        from policy.scene_model import load_scene_model
+        from policy.shadow_expert import ObservedExpert, ShadowScene
+
+        perception = Mock()
+        expert = ObservedExpert(ShadowScene(load_scene_model()), perception, Mock())
+        home = np.array([.594, .009, -np.pi / 2])
+        fitted = home + [.003, -.008, .02]
+        expert.env.observe_fixture(home, seat_observations(home))
+        expert._wrist_down = Mock(return_value=True)
+        expert.obs = {"images": {}, "proprio": {"joint_pos": [0.] * 6}}
+        perception.refine_fixture.side_effect = [None, ValueError("invalid image"), fitted]
+        with patch("policy.shadow_expert.frame_triplet", return_value="wrist"):
+            for expected in (home, home, fitted):
+                expert._refine_fixture()
+                np.testing.assert_allclose(expert.env.fixture, expected)
+                tray, = [seat for seat in seat_observations(expected) if seat.kind == "tray"]
+                np.testing.assert_allclose(expert.env.seats["tray"].xy, tray.position[:2])
 
     def test_survey_triangulates_a_new_part_only_with_wrist_support(self):
         import numpy as np
