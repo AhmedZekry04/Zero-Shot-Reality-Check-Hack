@@ -776,6 +776,9 @@ class Expert:
             r_g = self.r_closing(closing, r_now)
             top = self.nut_top_z(name, pos, rot, part)
             z = top - 0.010 + pad + adjustment
+            if env.task.ordered and abs(rot[2, 2]) < 0.2:
+                r_g = self.r_closing(rot[:, 2], r_now)
+                z = pos[2] + 0.5 * part.across_flats + pad - 0.012 + adjustment
         self.go(g[:2], z + 0.10, r_g, 1.0, label=f"hover {kind}", transit=True)
         self.go(g[:2], z, r_g, 1.0, vmax=0.15, label="descend")
         self.go(g[:2], z, r_g, 0.0, hold=15, label="close")
