@@ -1,28 +1,28 @@
 # Fastener demo generation
 
-The generator runs privileged MuJoCo physics separately from the policy. Point it at the organizer's **a4979fc practice engine** (the directory containing `rc_engine/`). It requires HOME goal capture, the 7π/8 mount, the new spawn bounds and the always-on SafetyBox. Do not use old demonstrations or mix engine versions under the same run name.
+The generator runs privileged MuJoCo physics separately from the policy. Point it at the organizer's **60b22ac practice engine** (the directory containing `rc_engine/`); the earlier **a4979fc** engine is byte-identical. The generator requires HOME goal capture, the 7π/8 mount, the narrowed spawn bounds and the always-on SafetyBox. Do not use demonstrations from older engines.
 
 ## Modal
 
-Run from the policy repository root with Modal configured for the shared workspace:
+Run from the policy repository root with Modal configured for the shared workspace. The example below shows the seed allocation; use the upstream safe expert and the agreed recorder v2 contract before starting a new production run.
 
 ```sh
 RC_ENGINE_DIR=/path/to/practice/engine modal run -m tools.modal_demos \
-  --run zip-pilot --seed-start 100 --seed-stop 105 --episodes-per-variant 5 --combine
+  --run pack2-pilot --seed-start 31000 --seed-stop 31005 --episodes-per-variant 5 --combine
 ```
 
-Seeds are half-open. Use disjoint ranges per person in the same run, and set `--episodes-per-variant 0` to exhaust a range. Otherwise it caps attempts, not successes. `--variants` accepts a comma-separated list from `tasks.json`. Use `--seeds-per-worker` to cap the length of an individual worker shard. Each shard writes a report, a LeRobot dataset if it has successes, and three example PNGs (one per camera) to the `zeroshot-lerobot-demos` Modal Volume under `/RUN/shards/`. Merge completed shards with:
+Seeds are half-open. For new production data, allocate disjoint ranges within `[30000, 40000)`; never use evaluation seeds `0–3` or `9000–9003`. Set `--episodes-per-variant 0` to exhaust a range. Otherwise it caps attempts, not successes. `--variants` accepts a comma-separated list from `tasks.json`. Use `--seeds-per-worker` to cap the length of an individual worker shard. Each shard writes a report, a LeRobot dataset if it has successes, and three example PNGs (one per camera) to the `zeroshot-lerobot-demos` Modal Volume under `/RUN/shards/`. Merge completed shards with:
 
 ```sh
-modal run -m tools.modal_demos --run zip-pilot --merge-only
-modal volume get zeroshot-lerobot-demos /zip-pilot/merged ./zip-pilot
+modal run -m tools.modal_demos --run pack2-pilot --merge-only
+modal volume get zeroshot-lerobot-demos /pack2-pilot/merged ./pack2-pilot
 ```
 
 Modal defaults to the H100 backend, with up to 48 separate EGL processes packed into a 32-core, 64 GiB container per GPU. `--processes-per-gpu` controls packing and `RC_H100_MAX_CONTAINERS` caps concurrently provisioned containers. `--sweep-process-counts 8,16,32,48` records throughput and sampled GPU utilization for each packing level under a separate run name.
 
 An explicit `--backend gpu` selects the older single-process fallback list (`RC_DEMO_GPU=L4,A10,T4`), while `--backend cpu` uses OSMesa. The logs and shard reports identify the actual OpenGL renderer.
 
-For a balanced baseline, use a fresh run name and a wider seed range:
+The historical a4979fc baseline was launched before the new seed allocation, with `[40000, 42000)`:
 
 ```sh
 modal run -m tools.modal_demos --run zip-a4979fc-h100-shared-baseline --seed-start 40000 --seed-stop 42000 \
@@ -50,11 +50,11 @@ MUJOCO_GL=osmesa python -m tools.generate_demos --engine-dir /path/to/practice/e
   --variants train_m33w_bore_m16 --seed-start 100 --seed-stop 101 --out /path/to/output
 ```
 
-The 23 training variants cover legal fit pairs for the seven primary kit parts, all seven tray placements, washer stacking and ordered two- and three-part tasks. M12–M20 nuts and washers are clutter, not separate task targets. The wider profile uses engine collision rejection, checks part outlines against the spawn region, and rejects layouts without a joint- and box-constrained kinematic approach to each required part and seat. The four room assets vary wall appearance; the tabletop's existing texture is tinted, not replaced.
+The 23 training variants cover legal fit pairs for the seven primary kit parts, all seven tray placements, washer stacking and ordered two- and three-part tasks. M12–M20 nuts and washers are clutter, not separate task targets. The wider profile uses engine collision rejection, checks part outlines against the spawn region, and rejects layouts without a joint- and box-constrained kinematic approach to each required part and seat. A level approach near a side edge can send wrist 2 out of the box even when the palm is inside. The layout check samples every arm origin along a nominal joint-space path from HOME to the approach pose; this is an early filter, not a guarantee that a differently oriented grasp or noisy execution is safe. The four room assets vary wall appearance; the tabletop's existing texture is tinted, not replaced.
 
 The dataset uses three 640×360 RGB videos at 20 Hz. A failed screening attempt is not recorded. A successful rollout is replayed with the same seed and action noise; the generator rejects a replay that changes the outcome or frame count. The observation is from the noisy trajectory, but the arm label is the predicted next measured absolute joint pose after a clean, one-step MuJoCo servo rollout from the same state. The gripper label is the current command. Both clean and DART-perturbed moves are previewed against the SafetyBox, including flange speed at physics substeps. Any engine protective stop is discarded and counted. Shard reports and merged `dart_provenance.json` track the noise configuration, realized RMS and goal-capture pose. Goal sample PNGs stay separate from LeRobot observations so its feature schema matches the real data.
 
-The BC trainer in the v13 policy image takes two local datasets:
+The BC trainer in the v13 policy image takes two local datasets. Download the LeRobot `meta/`, `data/`, and `videos/` directories from Hugging Face `w3joe/reality-check-dataset@v3.0`; by default the trainer looks in `~/data/reality-check-dataset-v3.0`. Pack 60b22ac lists 93 real episodes, but the published v3.0 snapshot at `39a058fa0a71ab0ae60dbdc14a83bab9e4964551` contains 90.
 
 ```sh
 python -m tools.train_lerobot_bc --data /work/sim --real-data /work/reality-check-dataset \

@@ -17,7 +17,7 @@ from tools.generate_demos import (
     shard_arguments, verify_merged,
 )
 
-ENGINE = Path(os.environ.get("RC_ENGINE_DIR", Path.home() / "data" / "rc-pack-a4979fc" /
+ENGINE = Path(os.environ.get("RC_ENGINE_DIR", Path.home() / "data" / "pack2" /
                              "reality-check-practice" / "engine"))
 if modal.is_local() and not (ENGINE / "rc_engine").is_dir():
     raise FileNotFoundError(f"RC_ENGINE_DIR must contain rc_engine: {ENGINE}")

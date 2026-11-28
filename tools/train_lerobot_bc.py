@@ -102,7 +102,8 @@ def validate(net, sources, rng, device):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, required=True, help="local simulated LeRobot v3 dataset")
-    parser.add_argument("--real-data", type=Path, required=True, help="local real LeRobot v3 dataset")
+    parser.add_argument("--real-data", type=Path, default=Path.home() / "data" / "reality-check-dataset-v3.0",
+                        help="local real LeRobot v3 dataset (default: %(default)s)")
     parser.add_argument("--real-fraction", type=float, default=0.15)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--steps", type=int, default=15000)

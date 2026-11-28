@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
-from rc_engine.arm_limits import STOP_SPEED
+from rc_engine.arm_limits import BOX_BODIES, STOP_SPEED
 from rc_engine.embodiment import HOME_Q
 from rc_engine.schema import JointDelta
 from rc_engine.tasks.tabletop import GOAL_ARM_Q
@@ -45,6 +45,30 @@ class TrainingGenerationTest(unittest.TestCase):
         self.assertTrue(np.all(original == 127))
         labels = measured_delta([[1.25] * 6 + [1]], [[1] * 6 + [0.2]])
         np.testing.assert_array_equal(labels, [[0.25] * 6 + [1]])
+
+    def test_reachability_rejects_wrist_2_exit_between_safe_endpoints(self):
+        env = TrainingEnv(load_tasks(TASKS)["train_m33w_bore_m16"], None)
+        env.render = False
+        try:
+            env.reset(100)
+            home = env.data.site_xpos[env.tip].copy()
+            target = home + [0.06, 0, 0]
+            self.assertTrue(env._reachable(target))
+            endpoint = env._reach_data.qpos[:6].copy()
+            direction = endpoint - HOME_Q
+            points = env._box.points
+
+            def wrist_exit(data):
+                sample = points(data).copy()
+                fraction = np.dot(data.qpos[:6] - HOME_Q, direction) / np.dot(direction, direction)
+                if 0.1 < fraction < 0.9:
+                    sample[BOX_BODIES.index("wrist_2_link"), 1] = 0.46
+                return sample
+
+            with patch.object(env._box, "points", side_effect=wrist_exit):
+                self.assertFalse(env._reachable(target))
+        finally:
+            env.close()
 
     def test_extra_distractors_do_not_replace_kit_parts(self):
         stock = load_tasks(TASKS)

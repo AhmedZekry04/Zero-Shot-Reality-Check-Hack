@@ -27,7 +27,7 @@ class RejectedLayout(Exception):
 def engine_revision():
     if not (np.array_equal(GOAL_ARM_Q, HOME_Q) and TOOL_MOUNT_YAW == 7 * np.pi / 8
             and SPAWN_X[1] <= 0.95 and SPAWN_Y[0] >= -0.60):
-        raise RuntimeError("use the a4979fc or newer practice pack with HOME goal views and the narrowed spawn area")
+        raise RuntimeError("use practice pack a4979fc or 60b22ac with HOME goal views and the narrowed spawn area")
     digest = sha256()
     for module in (arm_limits, tabletop):
         digest.update(Path(module.__file__).read_bytes())
@@ -94,12 +94,22 @@ class TrainingEnv(TabletopEnv):
             mujoco.mj_comPos(m, d)
             err = point - d.site_xpos[self.tip]
             if np.linalg.norm(err) < 0.008:
-                return plane_violation(self._box.points(d)) is None
+                return self._approach_in_box(d.qpos[:6].copy())
             mujoco.mj_jacSite(m, d, jac, None, self.tip)
             j = jac[:, :6]
             dq = j.T @ np.linalg.solve(j @ j.T + 1e-3 * np.eye(3), err)
             d.qpos[:6] = np.clip(d.qpos[:6] + np.clip(dq, -0.15, 0.15), lo, hi)
         return False
+
+    def _approach_in_box(self, target):
+        d = self._reach_data
+        segments = max(1, int(np.ceil(np.max(np.abs(target - HOME_Q)) / 0.02)))
+        for fraction in np.linspace(0, 1, segments + 1):
+            d.qpos[:6] = HOME_Q + fraction * (target - HOME_Q)
+            mujoco.mj_kinematics(self.model, d)
+            if plane_violation(self._box.points(d)) is not None:
+                return False
+        return True
 
     def _reachable_seats(self, pose):
         seats = seats_for(self.task.fixture_spec or FIXTURE_SPEC, pose)
