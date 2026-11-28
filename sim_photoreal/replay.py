@@ -225,10 +225,18 @@ def cli():
                                args if args.comparison else None)
         target = out / f"{path.stem}.npz"
         try:
-            with target.open("xb") as stream:
-                np.savez(stream, **batch)
+            stream = target.open("xb")
         except FileExistsError:
             parser.error(f"render output already exists: {target}")
+        try:
+            with stream:
+                np.savez(stream, **batch)
+        except BaseException as error:
+            try:
+                target.unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                error.add_note(f"Could not remove partial render output {target}: {cleanup_error}")
+            raise
 
 
 if __name__ == "__main__":

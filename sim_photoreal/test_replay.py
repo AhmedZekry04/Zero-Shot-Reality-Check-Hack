@@ -1,5 +1,5 @@
 import io
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -41,6 +41,35 @@ class RenderOutputTest(unittest.TestCase):
             self.assertEqual(source.read_bytes(), b"rollout")
             self.assertEqual(target.read_bytes(), b"existing BC data")
             self.assertFalse((root / "unused").exists())
+
+    def test_removes_partial_output_when_save_fails(self):
+        error = OSError("disk full")
+
+        def fail_after_write(stream, **_batch):
+            stream.write(b"partial archive")
+            raise error
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source, out = root / "episode.npz", root / "out"
+            np.savez(source, seed=0)
+            argv = ["replay", "render", str(source), "--out", str(out), "--assets", str(root)]
+            with (
+                patch("sys.argv", argv),
+                patch("sim_photoreal.replay.surfaces"),
+                patch("sim_photoreal.replay.create_context"),
+                patch("sim_photoreal.replay.render_rollout", return_value={"eps": [0]}),
+                redirect_stdout(io.StringIO()),
+            ):
+                with patch("sim_photoreal.replay.np.savez", side_effect=fail_after_write):
+                    with self.assertRaises(OSError) as failure:
+                        cli()
+                self.assertIs(failure.exception, error)
+                target = out / source.name
+                self.assertFalse(target.exists())
+                cli()
+                with np.load(target) as result:
+                    np.testing.assert_array_equal(result["eps"], [0])
 
 
 class ReplayTest(unittest.TestCase):
