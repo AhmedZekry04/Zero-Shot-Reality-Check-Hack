@@ -14,6 +14,7 @@ JOINT_OFFSETS = np.array([
 ])
 JOINT_ROTATIONS = (np.eye(3), RX_90, np.eye(3), np.eye(3), RX_90, RX_90.T)
 PALM_POSITION = np.array([0.0, 0.0, 0.0244 + 0.007 + 0.100])
+TOOL_MOUNT_YAW = 7 * math.pi / 8
 JOINT_LIMITS = np.array([2 * math.pi, 2 * math.pi, math.radians(160), *([2 * math.pi] * 3)])
 TABLE_Z = -0.187
 OPEN_PAD_TIP = 0.114630188
@@ -38,7 +39,7 @@ def palm_kinematics(joints):
         rotation = rotation @ yaw(float(joint))
     position = position + rotation @ PALM_POSITION
     jacobian = np.vstack((np.cross(axes, position - origins).T, np.asarray(axes).T))
-    return position, rotation @ yaw(-math.pi / 2), jacobian
+    return position, rotation @ yaw(-math.pi / 2 + TOOL_MOUNT_YAW), jacobian
 
 
 def flange_jacobian(joints):
