@@ -65,6 +65,28 @@ Retained demonstration counts depend on expert completion. Use a fresh tag when 
 the pack, scene settings or shard layout. H100 workers cache decoded `uint8` frames on
 device, use BF16 autocast, TF32 for remaining FP32 matrix/convolution work, and fused AdamW.
 `--data-tag` can select an existing data set while keeping new weights under a separate tag.
+The training command refuses to reuse existing weights. Use `--mode eval` for those weights
+or a fresh output tag for a new training run.
+
+### SimReady Hardware rendering probe
+
+Download the complete `packages/bolt_iso4017_m30x3p5_l100_stainless_steel/simready_usd/`
+folder from [ProjectSim SimReady Hardware, pinned revision](https://huggingface.co/datasets/projectsim/simready-hardware/tree/827f45cdffe63ae699351fdba58c50de73e4d40a)
+(CC BY 4.0). Keep the folder layout for USD references. Use `usd-core==26.8` and
+`mitsuba==3.9.1` in a separate offline-probe environment; neither is a policy dependency.
+
+```sh
+OUT="$HOME/rc-simready/probe"
+python -m infra.simready_probe export --usd "$USD_PACKAGE/bolt_iso4017_m30x3p5_l100_stainless_steel.usd" --out "$OUT"
+python -m infra.simready_probe pathtrace --out "$OUT" --spp 64
+# IMAGE is the pinned v13 image from the CPU Docker instructions below.
+docker run --rm --user "$(id -u):$(id -g)" -e MUJOCO_GL=osmesa \
+  -v "$PWD:/submission:ro" -v "$OUT:/probe" -w /submission --entrypoint python "$IMAGE" \
+  -m infra.simready_probe raster --out /probe
+```
+
+The OBJ is a visual mesh only. The two preview PNGs are not training data; for a
+trajectory pipeline, replay calibrated scene states and keep collisions in MuJoCo.
 
 The π0.5 probe first downloads the pinned public checkpoint (14.47 GB) and OpenPI tokenizer
 into the private volume using a CPU worker. Use `--mode pi05-probe` to reuse them. The GPU

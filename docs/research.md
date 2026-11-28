@@ -183,6 +183,18 @@ relabeling the trajectory. Package a tiny example with the three current views, 
 goal views, proprioception, instructions and aligned actions on the team volume;
 do not put rendered datasets in Git. Isaac rendering was not run or visually verified here.
 
+**MuJoCo asset proof.** [ProjectSim SimReady Hardware](https://huggingface.co/datasets/projectsim/simready-hardware)
+is CC BY 4.0. At revision `827f45cdffe63ae699351fdba58c50de73e4d40a`, the
+`bolt_iso4017_m30x3p5_l100_stainless_steel` package supplied a matching M30×100 render
+mesh (12,264 vertices; 24,524 triangles) with separate collider guides and a
+`UsdPreviewSurface` material. [The optional probe](../infra/README.md#simready-hardware-rendering-probe)
+rendered that mesh in MuJoCo 4.0.1 and in Mitsuba with the USD material values. The
+MuJoCo image showed the threads and silhouette. The path-traced image added metal
+reflections and softer contact shadows; both were visually inspected. This was a single
+static bolt, not a full competition scene or evidence of improved transfer. Keep the
+engine colliders and actions unchanged: steel mass and friction are not interchangeable
+with the contest's printed fasteners.
+
 ### π0.5 feasibility
 
 [π0.5](https://arxiv.org/abs/2504.16054) targets cross-embodiment generalization in new
