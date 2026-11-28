@@ -13,24 +13,28 @@ from lerobot.configs import FeatureType, PolicyFeature, PreTrainedConfig
 from lerobot.datasets import LeRobotDataset
 from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
 from lerobot.policies.smolvla.processor_smolvla import make_smolvla_pre_post_processors
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 
 from smolvla.data import FPS, LIVE_KEYS, REPO_ID, SIZE
 from smolvla.real_data import CAMERA_KEYS as REAL_CAMERAS, REPO_ID as REAL_REPO
 
 CHUNK = 16
 MODEL_IMAGE_SIZE = 256
-TRAIN_KEYS = ("task", "observation.state", "action", "action_is_pad")
 
 
-def collate(samples, camera_keys=LIVE_KEYS):
+def collate(samples, camera_keys=LIVE_KEYS, action_key="action"):
     from torch.utils.data import default_collate
 
     return default_collate([
-        {**{key: sample[key] for key in TRAIN_KEYS},
+        {**{key: sample[key] for key in ("task", "observation.state")},
+         "action": sample[action_key], "action_is_pad": sample[f"{action_key}_is_pad"],
          **{name: sample[key] for name, key in zip(LIVE_KEYS, camera_keys, strict=True)}}
         for sample in samples
     ])
+
+
+def query_indices(episodes, prefix):
+    return [i for ep in episodes for i in range(ep["dataset_from_index"], ep["dataset_to_index"], prefix)]
 
 
 def save_weights(policy, preprocess, postprocess, base, weights):
@@ -53,7 +57,8 @@ def save_weights(policy, preprocess, postprocess, base, weights):
 
 
 def train(data: Path, base: Path, output: Path, steps: int, batch: int, workers: int,
-          learning_rate: float, max_seconds: int, seed: int, checkpoint_every: int = 0) -> dict:
+          learning_rate: float, max_seconds: int, seed: int, checkpoint_every: int = 0,
+          feedback_prefix: int = 0) -> dict:
     if steps < 1 or batch < 1 or workers < 0 or max_seconds < 1 or learning_rate <= 0 or checkpoint_every < 0:
         raise ValueError("invalid training hyperparameters")
     started = time.monotonic()
@@ -62,14 +67,18 @@ def train(data: Path, base: Path, output: Path, steps: int, batch: int, workers:
     torch.set_float32_matmul_precision("high")
     output.mkdir(parents=True, exist_ok=False)
     real = (data / "real_conversion.json").is_file()
+    if not 0 <= feedback_prefix <= CHUNK or (feedback_prefix and real):
+        raise ValueError("invalid training feedback prefix")
+    action_key = "adapter_intent" if feedback_prefix else "action"
     camera_keys = REAL_CAMERAS if real else LIVE_KEYS
     dataset = LeRobotDataset(
         REAL_REPO if real else REPO_ID, root=data, video_backend="pyav", return_uint8=True,
-        delta_timestamps={"action": [offset / FPS for offset in range(CHUNK)]},
+        delta_timestamps={action_key: [offset / FPS for offset in range(CHUNK)]},
     )
-    loader = DataLoader(dataset, batch_size=batch, shuffle=True, num_workers=workers,
+    samples = Subset(dataset, query_indices(dataset.meta.episodes, feedback_prefix)) if feedback_prefix else dataset
+    loader = DataLoader(samples, batch_size=batch, shuffle=True, num_workers=workers,
                         pin_memory=True, persistent_workers=workers > 0,
-                        collate_fn=partial(collate, camera_keys=camera_keys))
+                        collate_fn=partial(collate, camera_keys=camera_keys, action_key=action_key))
     config = PreTrainedConfig.from_pretrained(base, local_files_only=True)
     config.device = "cuda"
     config.vlm_model_name = str(base / "vlm")
@@ -83,7 +92,7 @@ def train(data: Path, base: Path, output: Path, steps: int, batch: int, workers:
            for key in LIVE_KEYS},
     }
     config.output_features = {"action": PolicyFeature(FeatureType.ACTION, (7,))}
-    stats = {key: dataset.meta.stats[key] for key in ("observation.state", "action")}
+    stats = {"observation.state": dataset.meta.stats["observation.state"], "action": dataset.meta.stats[action_key]}
     preprocess, postprocess = make_smolvla_pre_post_processors(config, stats)
     policy = SmolVLAPolicy.from_pretrained(base, config=config, strict=True, local_files_only=True)
     policy.train()
@@ -126,6 +135,8 @@ def train(data: Path, base: Path, output: Path, steps: int, batch: int, workers:
     result = {
         "steps": len(losses), "batch_size": batch, "learning_rate": learning_rate, "seed": seed,
         "frames": len(dataset), "episodes": dataset.num_episodes, "chunk": CHUNK,
+        **({"feedback_prefix": feedback_prefix, "training_queries": len(samples), "training_action": action_key}
+           if feedback_prefix else {}),
         "loss_first": losses[0], "loss_last_25_mean": sum(losses[-25:]) / len(losses[-25:]),
         "loop_seconds": loop_seconds, "train_seconds": time.monotonic() - started,
         "peak_allocated_gpu_mib": round(peak_mib, 1), "gpu": torch.cuda.get_device_name(),
@@ -147,4 +158,5 @@ if __name__ == "__main__":
     parser.add_argument("--max-seconds", type=int, default=5400)
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--checkpoint-every", type=int, default=0)
+    parser.add_argument("--feedback-prefix", type=int, default=0)
     print(json.dumps(train(**vars(parser.parse_args())), indent=2), flush=True)

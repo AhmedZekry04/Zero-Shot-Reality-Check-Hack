@@ -419,16 +419,21 @@ def train_in_scratch(scratch, source, models, target, steps, batch, lr, max_seco
                      final_export, started, checkpoint_every=0):
     data = scratch / "data"
     shutil.copytree(source, data)
+    feedback_prefix = 0
     if final_export is not None:
         from smolvla.final_data import pinned_manifest, verify_files
 
         manifest = pinned_manifest(data, final_export["dataset_uri"], final_export["manifest_sha256"],
                                    final_export["action_mode"])
         verify_files(data, manifest)
+        feedback_prefix = final_export.get("feedback_prefix", 0)
+        if feedback_prefix != manifest.get("generation", {}).get("feedback_prefix", 0):
+            raise ValueError("feedback prefix differs from the pinned manifest")
     run_python("-m", "smolvla.train", "--data", str(scratch / "data"), "--base", str(models / "base"),
                "--output", str(scratch / "out"), "--steps", str(steps), "--batch", str(batch),
                "--learning-rate", str(lr), "--max-seconds", str(max_seconds),
                "--checkpoint-every", str(checkpoint_every),
+               *(("--feedback-prefix", str(feedback_prefix)) if feedback_prefix else ()),
                *(("--workers", "2") if real is not None else ()),
                env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
     training = scratch / "out" / "training.json"
@@ -436,8 +441,11 @@ def train_in_scratch(scratch, source, models, target, steps, batch, lr, max_seco
     if real is not None:
         result["data"] = real
     if final_export is not None:
+        settings = {"action_mode": final_export["action_mode"]}
+        if feedback_prefix:
+            settings.update(prefix=feedback_prefix, feedback_prefix=feedback_prefix)
         for weights in [scratch / "out" / "weights", *(scratch / "out").glob("checkpoints/*/weights")]:
-            (weights / "inference.json").write_text(json.dumps({"action_mode": final_export["action_mode"]}) + "\n")
+            (weights / "inference.json").write_text(json.dumps(settings) + "\n")
         result["data"] = final_export
     gpu = result["gpu"]
     rate = (0.001261 if "H200" in gpu else 0.001097 if "H100" in gpu

@@ -116,7 +116,10 @@ def validate_layout(root, info):
             "expected canonical LeRobot data/video paths")
     features = info["features"]
     stats = read_json(root / "meta/stats.json")
-    for key in ("observation.state", "action"):
+    vectors = ("observation.state", "action")
+    if "adapter_intent" in features:
+        vectors += ("adapter_intent",)
+    for key in vectors:
         require(features[key]["shape"] == [7] and features[key]["dtype"] == "float32",
                 f"expected float32 seven-vector: {key}")
         for field in ("mean", "std"):
@@ -141,7 +144,7 @@ def validate_layout(root, info):
     return sorted(cameras), videos
 
 
-def validate_rows(rows, fields, tasks, task_indices, mode):
+def validate_rows(rows, fields, tasks, task_indices, mode, feedback_prefix=0):
     import numpy as np
 
     from smolvla.data import FPS
@@ -180,6 +183,11 @@ def validate_rows(rows, fields, tasks, task_indices, mode):
             require(submitted.shape == (7,) and np.isfinite(submitted).all()
                     and np.array_equal(action.astype(np.float32), submitted.astype(np.float32)),
                     "action differs from submitted command")
+        if feedback_prefix:
+            intent = np.asarray(row["adapter_intent"])
+            require(intent.shape == (7,) and np.isfinite(intent).all()
+                    and np.all(np.abs(intent[:6]) <= np.float32(0.05)) and intent[6] == action[6],
+                    "invalid pre-adapter intent or gripper mismatch")
         episodes[ep] = (shard, start, length + 1)
         total += 1
         previous = (ep, task, seed, row["task_index"])
@@ -193,6 +201,9 @@ def validate(root, uri, digest, mode, mocks):
     from smolvla.data import FPS
 
     manifest = pinned_manifest(root, uri, digest, mode)
+    feedback_prefix = manifest.get("generation", {}).get("feedback_prefix", 0)
+    require(type(feedback_prefix) is int and 0 <= feedback_prefix <= 16
+            and (not feedback_prefix or mode == "delta"), "invalid feedback demonstration prefix")
     verify_files(root, manifest)
     info = read_json(root / "meta/info.json")
     cameras, videos = validate_layout(root, info)
@@ -205,8 +216,11 @@ def validate(root, uri, digest, mode, mocks):
                    **({"submitted": ("float32", [7])} if mode == "delta" else {})}
     audit = [fields[key] for key in audit_specs]
     columns = ["episode_index", "frame_index", "index", "timestamp", "task_index", "observation.state", "action"]
+    if feedback_prefix:
+        columns.append("adapter_intent")
     require(len(set(audit + columns)) == len(audit + columns), "audit columns must be distinct from training columns")
     features = info["features"]
+    require(("adapter_intent" in features) == bool(feedback_prefix), "feedback prefix/intent feature mismatch")
     for key, (dtype, shape) in audit_specs.items():
         spec = features.get(fields[key], {})
         require(spec.get("dtype") == dtype and spec.get("shape") == shape,
@@ -226,7 +240,7 @@ def validate(root, uri, digest, mode, mocks):
                 for path in shards), "unexpected Parquet shard path")
     rows = ((shard.relative_to(root).as_posix(), row)
             for shard in shards for row in read_frames(shard))
-    episodes, frames = validate_rows(rows, fields, tasks, task_indices, mode)
+    episodes, frames = validate_rows(rows, fields, tasks, task_indices, mode, feedback_prefix)
     episode_rows = pq.read_table(root / "meta/episodes").to_pylist()
     require(len(episode_rows) == info["total_episodes"] == len(episodes)
             and frames == info["total_frames"], "episode metadata/counts do not match frame rows")
@@ -253,7 +267,8 @@ def validate(root, uri, digest, mode, mocks):
             require(previous_end <= start_frame,
                     f"overlapping video ranges for episodes {previous_ep} and {ep}: {path}")
     return {"ok": True, "dataset_uri": uri, "manifest_sha256": digest, "action_mode": mode,
-            "contestant_pack": manifest["contestant_pack"], "episodes": len(episodes), "frames": frames}
+            "contestant_pack": manifest["contestant_pack"], "episodes": len(episodes), "frames": frames,
+            **({"feedback_prefix": feedback_prefix} if feedback_prefix else {})}
 
 
 def main():

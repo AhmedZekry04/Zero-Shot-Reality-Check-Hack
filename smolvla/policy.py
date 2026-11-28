@@ -14,7 +14,7 @@ from PIL import Image, ImageOps
 from rc_sdk.policy import Policy
 
 from smolvla.data import CAMERAS, LIVE_KEYS, SIZE
-from smolvla.safety import HOME_Q, safe_delta
+from smolvla.safety import HOME_Q, feedback_demo_delta, safe_delta
 
 
 def format_chunk(actions: torch.Tensor, prefix: int) -> dict:
@@ -43,6 +43,7 @@ def image_tensor(encoded: str, pad: bool = True) -> torch.Tensor:
 
 class UR12eSmolVLA(Policy):
     pad_input = True
+    feedback_prefix = 0
 
     def load(self) -> None:
         from lerobot.configs import PreTrainedConfig
@@ -63,6 +64,9 @@ class UR12eSmolVLA(Policy):
         self.prefix = int(overrides.get("prefix", 8))
         if not 1 <= self.prefix <= min(16, config.chunk_size):
             raise ValueError(f"invalid inference prefix: {self.prefix}")
+        self.feedback_prefix = overrides.get("feedback_prefix", 0)
+        if self.feedback_prefix not in (0, self.prefix):
+            raise ValueError("feedback demonstration and execution prefixes must match")
         self.policy = SmolVLAPolicy.from_pretrained(root, config=config, strict=True, local_files_only=True)
         if self.device == "cuda":
             self.policy.to(dtype=torch.bfloat16)
@@ -105,6 +109,15 @@ class UR12eSmolVLA(Policy):
         episode, step = obs["episode_id"], obs["step"]
         if self.memo is not None and self.memo[:2] == (episode, step):
             return self.memo[2]
+        proprio = obs["proprio"]
+        frame = {
+            "observation.state": torch.tensor([*proprio["joint_pos"], proprio["gripper"]], dtype=torch.float32),
+            "task": obs["instruction"],
+            **{key: image_tensor(obs["images"][view], self.pad_input) for key, view in zip(LIVE_KEYS, CAMERAS)},
+        }
+        return self.act_from_frame(frame, episode, step, proprio["joint_pos"])
+
+    def act_from_frame(self, frame, episode, step, joint_pos):
         if episode != self.episode or step == 0:
             self.policy.reset()
             self.episode = episode
@@ -112,19 +125,19 @@ class UR12eSmolVLA(Policy):
             self.pending = []
         elif self.memo is not None:
             applied = min(len(self.pending), max(0, step - self.memo[1]))
-            self.target += np.sum(self.pending[:applied], axis=0) if applied else 0.
-        proprio = obs["proprio"]
-        frame = {
-            "observation.state": torch.tensor([*proprio["joint_pos"], proprio["gripper"]], dtype=torch.float32),
-            "task": obs["instruction"],
-            **{key: image_tensor(obs["images"][view], self.pad_input) for key, view in zip(LIVE_KEYS, CAMERAS)},
-        }
+            if self.feedback_prefix:
+                for delta in self.pending[:applied]:
+                    self.target += delta
+            elif applied:
+                self.target += np.sum(self.pending[:applied], axis=0)
         action = self.predict(frame, episode, step)
         reference = self.target.copy()
-        measured = np.array(proprio["joint_pos"], dtype=np.float64)
+        measured = np.array(joint_pos, dtype=np.float64)
         self.pending = []
         for element in action["actions"]:
-            delta = safe_delta(reference, self.requested_delta(reference, element["values"]), measured, feedback=True)
+            intent = self.requested_delta(reference, element["values"])
+            delta = (feedback_demo_delta(reference, intent, measured) if self.feedback_prefix
+                     else safe_delta(reference, intent, measured, feedback=True))
             reference += delta
             self.pending.append(delta)
             element["values"] = delta.tolist()

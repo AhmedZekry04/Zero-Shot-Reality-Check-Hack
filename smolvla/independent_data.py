@@ -16,7 +16,7 @@ from smolvla.final_data import (
     pinned_manifest, sha256, validate, validate_task_definitions, verify_files,
 )
 from smolvla import revised_pilot
-from smolvla.safety import box_margin, joint_origins
+from smolvla.safety import EXPORT_DELTA_LIMIT, box_margin, joint_origins
 
 FIRST_SEED = 61000
 LAST_SEED = 61999
@@ -51,7 +51,7 @@ def tasks():
     return result
 
 
-def make_expert(task, mock_suite, *, revised=False):
+def make_expert(task, mock_suite, *, revised=False, feedback_prefix=0):
     from rc_engine.packs import load_packs
     from rc_engine.tasks import builtin_catalog
 
@@ -62,11 +62,15 @@ def make_expert(task, mock_suite, *, revised=False):
         (Path(work) / "pilot.json").write_text(json.dumps(definitions[task]))
         load_packs(work, catalog)
     if revised:
+        if feedback_prefix:
+            raise ValueError("feedback collection is not enabled for the revised expert")
         return revised_pilot.make_expert(task, catalog, SIZE)
     from smolvla.expert import AttachedExpert
 
-    return AttachedExpert(task, 0., record=False, debug=False, catalog=catalog, headless=True,
-                          render_width=SIZE, square_frames=SIZE, max_steps=900)
+    expert = AttachedExpert(task, 0., record=False, debug=False, catalog=catalog, headless=True,
+                            render_width=SIZE, square_frames=SIZE, max_steps=1200 if feedback_prefix else 900)
+    expert.feedback_prefix = feedback_prefix
+    return expert
 
 
 def observed(raw):
@@ -86,13 +90,18 @@ def screen(expert, seed, *, revised=False):
         raise ValueError("pilot requires RC_SAFETY_STOP=enforce")
     reset, step = env.reset, env.step
     raw_rows, actions, targets, measured_next, clean = [], [], [], [], []
+    intents = []
+    feedback_prefix = getattr(expert, "feedback_prefix", 0)
     grasp_misses, grasp_recovered, align_misses, align_recovered = set(), set(), set(), set()
 
     def record(action):
         values = np.array([*action.values, action.gripper], dtype=np.float32)
         # Keep the command exactly representable in the export without exceeding the limit.
-        limit = np.nextafter(np.float32(0.05), np.float32(0))
-        values[:6] = np.clip(values[:6], -limit, limit)
+        if feedback_prefix:
+            np.testing.assert_array_equal([*action.values, action.gripper], values.astype(np.float64))
+            intents.append(expert.adapter_intent.copy())
+        else:
+            values[:6] = np.clip(values[:6], -EXPORT_DELTA_LIMIT, EXPORT_DELTA_LIMIT)
         raw_rows.append(observed(expert.raw))
         actions.append(values)
         result = step(command(values))
@@ -182,6 +191,8 @@ def screen(expert, seed, *, revised=False):
     trace = {"state": np.stack(raw_rows), "submitted": np.stack(actions),
              "target_after": np.stack(targets), "measured_after": np.stack(measured_next),
              "score": expert.score, "instruction": expert.instruction, "room": env.episode.room}
+    if feedback_prefix:
+        trace.update(adapter_intent=np.stack(intents), feedback_prefix=feedback_prefix)
     if revised:
         if ((scenario == "pilot_v2_grasp_recovery" and not grasp_recovered)
                 or (scenario == "pilot_v2_alignment_recovery" and not corrected_alignment)):
@@ -208,8 +219,28 @@ def rendered_replay(expert, seed, trace):
         raise ValueError(f"invalid reset pose for {seed}")
     env.model.vis.quality.shadowsize = 512
     frames, target_before = [], []
+    prefix = trace.get("feedback_prefix", 0)
+    if prefix:
+        from types import SimpleNamespace
+
+        import torch
+
+        from smolvla.policy import UR12eSmolVLA, format_chunk
+
+        policy = UR12eSmolVLA()
+        policy.policy = SimpleNamespace(reset=lambda: None)
+        policy.memo = policy.episode = None
+        policy.feedback_prefix = prefix
+        policy.predict = lambda frame, *_: format_chunk(torch.from_numpy(frame), len(frame))
     for i, action in enumerate(trace["submitted"]):
         np.testing.assert_allclose(observed(raw), trace["state"][i], atol=1e-10, rtol=0)
+        if prefix:
+            if i % prefix == 0:
+                chunk = policy.act_from_frame(trace["adapter_intent"][i:i + prefix], str(seed), i, raw.joint_pos)
+            element = chunk["actions"][i % prefix]
+            replayed = np.asarray([*element["values"], element["gripper"]])
+            np.testing.assert_array_equal(replayed.view(np.uint64), action.astype(np.float64).view(np.uint64))
+            action = replayed
         frames.append(expert.frames({cam.name: env._grab(env.data, cam.name,
                                       (SIZE, round(SIZE * cam.height / cam.width))) for cam in env.spec.cameras}))
         target_before.append(env.target.copy())
@@ -259,7 +290,7 @@ def collect(task, first, last, limit, output, mock_suite, *, screen_only=False, 
     return dict(outcomes)
 
 
-def export(episodes, output, uri, mock_suite, *, revised=False):
+def export(episodes, output, uri, mock_suite, *, revised=False, feedback_prefix=0):
     from lerobot.configs.video import RGBEncoderConfig
     from lerobot.datasets import LeRobotDataset
 
@@ -279,6 +310,8 @@ def export(episodes, output, uri, mock_suite, *, revised=False):
     }
     if revised:
         features["clean_intended_action"] = vector
+    if feedback_prefix:
+        features["adapter_intent"] = vector
     dataset = LeRobotDataset.create(
         REPO_ID, FPS, features, root=output, robot_type="ur12e_robotiq_2f140",
         video_backend="pyav", streaming_encoding=True, encoder_threads=1,
@@ -298,6 +331,10 @@ def export(episodes, output, uri, mock_suite, *, revised=False):
                 if not 1 <= len(action) <= MAX_EPISODE_STEPS:
                     raise ValueError(f"invalid episode length: {path}")
                 clean = archive["clean_intended_action"] if revised else None
+                intent = archive["adapter_intent"] if feedback_prefix else None
+                if feedback_prefix and (archive["feedback_prefix"].item() != feedback_prefix
+                                        or intent.shape != action.shape or intent.dtype != np.float32):
+                    raise ValueError(f"invalid feedback intent or prefix: {path}")
                 repaired_grasp_rows = 0
                 if task == "pilot_v2_grasp_recovery":
                     mismatch = clean[:, 6] != action[:, 6]
@@ -315,6 +352,7 @@ def export(episodes, output, uri, mock_suite, *, revised=False):
                         "source_step": np.array([step], dtype=np.int64), "action": action[step],
                         "submitted_action": action[step], "observation.state": state[step],
                         **({"clean_intended_action": clean[step]} if revised else {}),
+                        **({"adapter_intent": intent[step]} if feedback_prefix else {}),
                         **{key: values[step] for key, values in zip(("target_before", "target_after", "measured_after"), targets)},
                         **views, **{key: np.ascontiguousarray(images[step, :, :, i*3:i*3+3])
                                      for i, key in enumerate(LIVE_KEYS)},
@@ -335,10 +373,11 @@ def export(episodes, output, uri, mock_suite, *, revised=False):
         started = time.monotonic()
         dataset.finalize()
         timings["finalize"] += time.monotonic() - started
-    return finish_export(output, uri, definitions, benchmarks, records, timings, revised=revised)
+    return finish_export(output, uri, definitions, benchmarks, records, timings, revised=revised,
+                         feedback_prefix=feedback_prefix)
 
 
-def finish_export(output, uri, definitions, benchmarks, records, timings, *, revised):
+def finish_export(output, uri, definitions, benchmarks, records, timings, *, revised, feedback_prefix=0):
     started = time.monotonic()
     manifest = {
         "schema_version": 1, "dataset_uri": uri, "contestant_pack": PACK_REVISION,
@@ -354,6 +393,8 @@ def finish_export(output, uri, definitions, benchmarks, records, timings, *, rev
                                       expert_sha256=revised_pilot.EXPERT_SHA256,
                                       noise=revised_pilot.DART_SIGMA_FRACTION,
                                       excluded_public_tasks=["bolt_to_tray", "bolt_and_nut_to_fixture"])
+    if feedback_prefix:
+        manifest["generation"]["feedback_prefix"] = feedback_prefix
     path = output / MANIFEST
     path.write_text(json.dumps(manifest, indent=2) + "\n")
     timings["manifest"] = time.monotonic() - started

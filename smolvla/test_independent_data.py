@@ -113,6 +113,42 @@ class IndependentDataTest(unittest.TestCase):
             np.testing.assert_allclose(rows["measured_after"], state[:, :6] + 0.01)
             self.assertTrue(all((output / "videos" / key).is_dir() for key in LIVE_KEYS + GOAL_KEYS))
 
+    def test_feedback_export_and_loader_keep_intent_separate_from_executed_actions(self):
+        from lerobot.datasets import LeRobotDataset
+
+        from smolvla.data import FPS, REPO_ID
+        from smolvla.train import collate, query_indices
+
+        task = "pilot_m24_bolt_tray"
+        submitted = np.zeros((10, 7), dtype=np.float32)
+        submitted[:, 6] = 1
+        intent = submitted.copy()
+        intent[:, 0] = np.arange(len(intent)) / 1000
+        states = np.zeros((10, 6), dtype=np.float32)
+        image = np.zeros((SIZE, SIZE, 9), dtype=np.uint8)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            paths = [root / f"{seed}.npz" for seed in (FIRST_SEED, FIRST_SEED + 1)]
+            for seed, path in enumerate(paths, FIRST_SEED):
+                np.savez(path, source_task=task, seed=seed, submitted=submitted, adapter_intent=intent,
+                         feedback_prefix=8, state=submitted, target_before=states, target_after=states,
+                         measured_after=states, images=np.repeat(image[None], len(intent), axis=0),
+                         goals=image, instruction=tasks()[task]["instructions"][0], room="office", score=100.0)
+            output = root / "dataset"
+            report = export(paths, output, "pilot-volume:/test/lerobot", (), feedback_prefix=8)
+            self.assertEqual(report["feedback_prefix"], 8)
+            rows = pq.read_table(output / "data").to_pydict()
+            np.testing.assert_array_equal(rows["action"], rows["submitted_action"])
+            np.testing.assert_array_equal(rows["adapter_intent"], np.tile(intent, (2, 1)))
+            data = LeRobotDataset(REPO_ID, root=output, video_backend="pyav", return_uint8=True,
+                                  delta_timestamps={"adapter_intent": [i / FPS for i in range(8)]})
+            indices = query_indices(data.meta.episodes, 8)
+            self.assertEqual(indices, [0, 8, 10, 18])
+            batch = collate([data[i] for i in indices], action_key="adapter_intent")
+            np.testing.assert_array_equal(batch["action"][0], intent[:8])
+            np.testing.assert_array_equal(batch["action"][1, :2], intent[8:])
+            self.assertTrue(batch["action_is_pad"][1, 2:].all())
+
     def test_merge_validated_shards_without_reencoding(self):
         tasks_by_id = revised_pilot.tasks()
         selected = ["pilot_v2_bolt_tray", "pilot_v2_grasp_recovery"]

@@ -6,7 +6,8 @@ import torch
 
 from smolvla.policy import UR12eSmolVLA, format_chunk
 from smolvla.safety import (DRIVE_FEEDFORWARD, FEEDBACK_FLANGE_GAP, FEEDBACK_FLANGE_STEP, FLANGE_STEP,
-                            HOME_Q, JOINT_HIGH, JOINT_LOW, MARGIN, box_margin, joint_origins, safe_delta)
+                            HOME_Q, JOINT_HIGH, JOINT_LOW, MARGIN, box_margin, feedback_demo_delta,
+                            joint_origins, safe_delta)
 
 
 class ActionContractTest(unittest.TestCase):
@@ -83,6 +84,26 @@ class ActionContractTest(unittest.TestCase):
         target = HOME_Q + [0.10, 0, 0, 0, 0, 0]
         delta = safe_delta(target, [0.05, 0, 0, 0, 0, 0], measured, feedback=True)
         self.assertLess(delta[0], 0)
+
+    def test_feedback_intent_replay_matches_sequential_exact_commands(self):
+        policy = UR12eSmolVLA()
+        policy.policy = Mock()
+        policy.memo, policy.episode, policy.feedback_prefix = None, None, 8
+        intent = torch.tensor([[0.045, 0, 0, 0, 0, 0, 0.25]] * 8)
+        policy.predict = lambda frame, *_: format_chunk(frame, len(frame))
+        target = HOME_Q.copy()
+        for step in (0, 8, 16):
+            measured = target - [0.002, 0, 0, 0, 0, 0]
+            chunk = policy.act_from_frame(intent, "test", step, measured)
+            np.testing.assert_array_equal(policy.target, target)
+            for action in chunk["actions"]:
+                expected = feedback_demo_delta(target, intent[0, :6].numpy(), measured)
+                actual = np.asarray(action["values"])
+                np.testing.assert_array_equal(actual.view(np.uint64), expected.view(np.uint64))
+                np.testing.assert_array_equal(actual, actual.astype(np.float32).astype(np.float64))
+                self.assertEqual(action["gripper"], 0.25)
+                target += actual
+            self.assertNotEqual(chunk["actions"][0]["values"][0], intent[0, 0].item())
 
 
 if __name__ == "__main__":

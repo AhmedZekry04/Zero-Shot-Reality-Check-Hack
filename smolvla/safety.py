@@ -15,6 +15,7 @@ FEEDBACK_FLANGE_STEP = 0.009
 FEEDBACK_FLANGE_GAP = 0.018
 FEEDBACK_JOINT_GAP = np.array([0.045, 0.045, 0.045, 0.08, 0.08, 0.08])
 DRIVE_FEEDFORWARD = np.array([237 / 2000, 232 / 2000, 105 / 2000, 13 / 500, 11 / 500, 10 / 500]) / 0.05
+EXPORT_DELTA_LIMIT = np.nextafter(np.float32(0.05), np.float32(0))
 OFFSET = ((0, 0, 0.1807), (0, 0, 0), (-0.6127, 0, 0),
           (-0.57155, 0, 0.17415), (0, -0.11985, 0), (0, 0.11655, 0))
 ROT_X = np.array([[1., 0., 0.], [0., 0., -1.], [0., 1., 0.]])
@@ -70,3 +71,8 @@ def safe_delta(target, delta, measured, *, feedback=False):
                 continue
         return proposed
     return np.zeros(6)
+
+
+def feedback_demo_delta(target, intent, measured):
+    delta = safe_delta(target, intent, measured, feedback=True)
+    return np.clip(delta.astype(np.float32), -EXPORT_DELTA_LIMIT, EXPORT_DELTA_LIMIT).astype(np.float64)
