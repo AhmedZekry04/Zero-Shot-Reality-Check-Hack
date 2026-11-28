@@ -6,6 +6,7 @@
 - Reference: authoritative contestant pack `a4979fcf6edbb147c6e76ac9f7c1f22112e00589` (v13), and team harness commit `46885d9`. The reference worktree is read-only input; neither privileged code nor benchmark fixtures are part of the submission policy.
 - Training source: pinned synthetic expert, disjoint `train_*` tasks, seeds 25000+. Disable expert noise so actions are the exact requested command, not shifted measured positions. Store live and goal camera triplets in wrist/left/right order. The Phase 1 real-robot dataset is not used.
 - Model: pretrained `lerobot/smolvla_base@5e8d12a`, UR12e 7-D features, new state/action normalization, 16-step training horizon, eight-step execution prefix, frozen vision/expert-only BF16 fine-tuning. Goal pixels are retained but not used by this baseline.
+- Images are stored at 224×224 and resized to 256×256 before the vision encoder so its 16×16 patch grid is divisible by the connector's pixel-shuffle factor of four.
 - Evaluation: public tasks and six mock tasks, seeds 9000–9003, official engine v2 points, 1,200 steps and 90 s act-request budget. Estimate = 25% public mean + 75% mock mean; this is **not** an actual hidden leaderboard score. Shorter evaluations are plumbing checks.
 
 ## Runs
@@ -17,6 +18,8 @@
 | UR12e baseline | Full successful synthetic demo set | — | — | — | Pending |
 
 Old-engine demonstrations, including `v13-synthetic-r2/demos`, are excluded: the home pose, tool and wrist camera orientation, spawn region, and safety model changed. The baseline collects new exact-command samples on the dedicated `smolvla-ur12e-data-1795877809` volume and checks source and conversion receipts for the attached pack revision.
+
+The smoke collection yielded **12 successful episodes / 5,544 frames**; the smoke conversion retained **8 episodes / 3,776 frames**. The 25000–25003 baseline collection yielded **43 successful episodes / 19,358 frames**. The first GPU smoke reached the vision connector but failed before an optimizer update: the 224-pixel input produced a 14×14 patch grid incompatible with its pixel shuffle. The retry increases only the model input size; the same dataset is reused.
 
 ### Attached-pack unadapted diagnostic
 

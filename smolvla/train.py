@@ -17,6 +17,7 @@ from torch.utils.data import DataLoader
 from smolvla.data import FPS, LIVE_KEYS, REPO_ID, SIZE
 
 CHUNK = 16
+MODEL_IMAGE_SIZE = 256
 TRAIN_KEYS = ("task", "observation.state", "action", "action_is_pad", *LIVE_KEYS)
 
 
@@ -46,7 +47,7 @@ def train(data: Path, base: Path, output: Path, steps: int, batch: int, workers:
     config.vlm_model_name = str(base / "vlm")
     config.load_vlm_weights = False
     config.chunk_size = config.n_action_steps = CHUNK
-    config.resize_imgs_with_padding = (SIZE, SIZE)
+    config.resize_imgs_with_padding = (MODEL_IMAGE_SIZE, MODEL_IMAGE_SIZE)
     config.freeze_vision_encoder = config.train_expert_only = True
     config.input_features = {
         "observation.state": PolicyFeature(FeatureType.STATE, (7,)),
