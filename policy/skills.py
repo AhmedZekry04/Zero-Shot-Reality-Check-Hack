@@ -1055,6 +1055,12 @@ class Expert:
 
     def align_bolt(self, name, direction):
         bolt = self.env.bolt_points(name)
+        if direction[2] > 0 and abs(bolt["axis"][2]) < 0.35:
+            palm, r = self.palm()
+            high = max(0.40, palm[2])
+            self.go(palm[:2], high, r, 0.0, label="clear for tilt")
+            self.go(np.array([0.55, -0.16]), high, r, 0.0, label="center for tilt", transit=True)
+            bolt = self.env.bolt_points(name)
         anchor = 0.5 * (bolt["under_head"] + bolt["tip"])
         self.rotate_grasp(anchor, -bolt["axis"], direction, "tilt bolt")
 

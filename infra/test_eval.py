@@ -1103,6 +1103,22 @@ class EvaluationTest(unittest.TestCase):
         finally:
             expert.env.close()
 
+    def test_expert_clears_the_table_before_tilting_a_lying_bolt_upright(self):
+        from rc_engine.packs import load_packs
+        from rc_engine.tasks import builtin_catalog
+
+        from tools.expert import Expert
+
+        catalog = builtin_catalog()
+        load_packs(PACK, catalog)
+        expert = Expert("mock_bolt_standing_tray", 0, False, False, catalog=catalog,
+                        max_steps=1200, headless=True)
+        try:
+            self.assertEqual(expert.run(9002), "success")
+            self.assertIsNone(expert.protective_stop)
+        finally:
+            expert.env.close()
+
     def test_chunk_networks_accept_noncontiguous_batches(self):
         import torch
 
