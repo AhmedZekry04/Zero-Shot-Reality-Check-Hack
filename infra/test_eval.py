@@ -78,6 +78,41 @@ class EvaluationTest(unittest.TestCase):
             perception.refine_fixture.assert_called_once()
             self.assertAlmostEqual(place.position[1] - place_hover.position[1], 0.003)
 
+    def test_assembly_converges_to_a_guarded_hover_from_home(self):
+        import numpy as np
+        from rc_engine.env import JointDelta
+        from rc_engine.tasks import builtin_catalog
+
+        from policy.assembly import Policy
+        from policy.camera import _Move
+        from policy.skills import palm_kinematics
+
+        env = builtin_catalog().make("bolt_to_tray")
+        env.render = False
+        self.addCleanup(env.close)
+        raw = env.reset(50301, {"profile": "public"})
+        _, rotation, _ = palm_kinematics(raw.joint_pos)
+        target = np.array([0.649, -0.358, 0.029])
+        policy = Policy()
+        policy._initialize(None)
+
+        def plan(_):
+            yield _Move(target, rotation, 1.)
+            policy.planner._stop("hover_reached")
+
+        policy.planner._sequence = plan
+        step = 0
+        while step < 180 and policy.planner.stop_reason is None:
+            obs = dict(episode_id="hover", step=step, proprio=dict(
+                joint_pos=raw.joint_pos, joint_vel=raw.joint_vel, gripper=raw.gripper))
+            for action in policy.act(obs)["actions"]:
+                result = env.step(JointDelta(tuple(action["values"]), action["gripper"]))
+                self.assertIsNone(result.limits.get("protective_stop"))
+                raw = result.obs
+                step += 1
+        self.assertEqual(policy.planner.stop_reason, "hover_reached")
+        self.assertLess(np.linalg.norm(raw.ee_pos - target), 0.01)
+
     def test_fixed_bench_pnp_recovers_calibrated_camera_and_rejects_sparse_matches(self):
         import numpy as np
 
@@ -123,11 +158,11 @@ class EvaluationTest(unittest.TestCase):
 
         fixture = np.array([0.59, 0., 0.])
         rotation = np.array([[0, 0, -1], [1, 0, 0], [0, -1, 0]])
-        camera = np.r_[0.59, 0., -0.08, rotation.ravel(), 55.]
+        camera = np.r_[0.55, 0., -0.08, rotation.ravel(), 55.]
         linspace = np.linspace
 
         def bounded(start, end, count):
-            self.assertLessEqual(count, SIZE)
+            self.assertLessEqual(count, SIZE.max())
             return linspace(start, end, count)
 
         with patch("policy.fixture_pose.np.linspace", side_effect=bounded) as sample:

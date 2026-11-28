@@ -1,10 +1,12 @@
 """Camera-only assembly using the in-policy manipulation skills."""
+from dataclasses import replace
 from pathlib import Path
 from threading import Lock
 from time import perf_counter
 
 import numpy as np
 from rc_sdk.policy import Policy as BasePolicy
+from scipy.spatial.transform import Rotation
 
 from .camera import CameraPlanner, _Move
 from .fixture_pose import seat_observations
@@ -77,6 +79,16 @@ class AssemblyPlanner(CameraPlanner):
         self.perception = perception
         self.stop_reason = None
 
+    def _command_delta(self, _joints, waypoint):
+        position, rotation, jacobian = palm_kinematics(self.commanded)
+        linear = waypoint.position - position
+        angular = Rotation.from_matrix(waypoint.rotation @ rotation.T).as_rotvec()
+        linear *= min(0.5, 0.006 / max(np.linalg.norm(linear), 1e-9))
+        angular *= min(0.5, 0.04 / max(np.linalg.norm(angular), 1e-9))
+        delta = jacobian.T @ np.linalg.solve(jacobian @ jacobian.T + 1e-4 * np.eye(6),
+                                            np.r_[linear, angular])
+        return delta * min(1., 0.02 / max(np.abs(delta).max(), 1e-9))
+
     def _stop(self, reason):
         if self.stop_reason is None:
             self.stop_reason = reason
@@ -146,18 +158,30 @@ class AssemblyPlanner(CameraPlanner):
             if obs["proprio"]["gripper"] <= 0.02:
                 self._stop("empty_grasp")
                 return
-            palm, rotation, _ = palm_kinematics(obs["proprio"]["joint_pos"])
-            turn = axis_turn(axis, desired_axis, rotation @ CLOSING_LOCAL)
+            palm, carried_rotation, _ = palm_kinematics(obs["proprio"]["joint_pos"])
+            turn = axis_turn(axis, desired_axis, carried_rotation @ CLOSING_LOCAL)
             if desired_yaw is not None:
                 symmetry = np.pi / 3
                 turn = yaw((desired_yaw - part.yaw_rad + symmetry / 2) % symmetry - symmetry / 2) @ turn
             offset = turn @ (target - part.part.position)
-            rotation = turn @ rotation
+            rotation = turn @ carried_rotation
             clearance = max(0.085, (part.part.length_mm or 0) / 1000 + 0.025)
-            obs = yield _Move(palm + 0.055 * UP, rotation, 0.0)
-            obs = yield _Move(center + offset + clearance * UP, rotation, 0.0)
+            hover = center + offset + clearance * UP
+            hover[2] = max(hover[2], TABLE_Z + 0.32)
+            raised = palm + 0.055 * UP
+            raised[2] = max(raised[2], hover[2])
+            obs = yield _Move(raised, carried_rotation, 0.0)
+            obs = yield _Move(hover, rotation, 0.0)
             frames = frame_triplet(obs["images"])
             joints = obs["proprio"]["joint_pos"]
+            if step.target_seat_id and part.part.kind in ("bolt", "washer"):
+                palm, _, _ = palm_kinematics(joints)
+                carried_center = palm - offset
+                carried = replace(part, part=replace(part.part, position=tuple(carried_center)))
+                observed = self.perception.refine_part(frames, joints, carried)
+                if (observed.probability >= MIN_CONFIDENCE
+                        and np.linalg.norm(np.asarray(observed.part.position) - carried_center) <= 0.020):
+                    offset = palm - observed.part.position
             fixture = self.perception.refine_fixture(frames, joints)
             if step.target_seat_id:
                 if fixture is None:
@@ -180,7 +204,9 @@ class AssemblyPlanner(CameraPlanner):
                     return
                 center, _, _ = updated
             tray = step.target_seat_id == "tray" and not step.pose
-            lower = center + offset + (0.018 if tray else 0.002) * UP
+            release_clearance = 0.045 if tray else 0.019 if (
+                part.part.kind == "washer" and step.target_seat_id) else 0.002
+            lower = center + offset + release_clearance * UP
             obs = yield _Move(lower, rotation, 0.0, tolerance=0.005)
             obs = yield _Move(lower, rotation, 1.0, hold=18)
             obs = yield _Move(lower + 0.10 * UP, rotation, 1.0)
