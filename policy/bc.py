@@ -43,6 +43,9 @@ class BCPolicy(Policy):
         self.dev = "cuda" if torch.cuda.is_available() else "cpu"
         arch = self.cfg.get("arch", "bc")
         arch = "bc" if arch == "BCNet" else arch
+        self.bc_image_size = tuple(self.cfg.get("bc_image_size", (IMG_W, IMG_H)))
+        if self.bc_image_size != (IMG_W, IMG_H) and (arch != "bc" or self.bc_image_size != (256, 144)):
+            raise ValueError("only plain BC supports the additional 256x144 input resolution")
         self.uses_goal = arch in GOAL_ARCHES
         self.motion_episode = None
         self.net = make_network(arch)
@@ -50,7 +53,7 @@ class BCPolicy(Policy):
         self.net.to(self.dev).eval()
         # Warm up once so the first judged /act does not pay for CUDA initialisation.
         with torch.inference_mode():
-            img = torch.zeros(1, 9, IMG_H, IMG_W, device=self.dev)
+            img = torch.zeros(1, 9, *reversed(self.bc_image_size), device=self.dev)
             self.net(img, torch.zeros(1, PROP_DIM, device=self.dev), *((img,) if self.uses_goal else ()))
         print(f"[bc] loaded {path} on {self.dev}; exec_steps={self.exec_steps}", flush=True)
 
@@ -59,12 +62,13 @@ class BCPolicy(Policy):
         from PIL import Image
 
         from policy.net import CAMS, IMG_H, IMG_W
+        size = getattr(self, "bc_image_size", (IMG_W, IMG_H))
 
         def images(field):
             frames = []
             for cam in CAMS:
                 img = Image.open(io.BytesIO(base64.b64decode(obs[field][cam]))).convert("RGB")
-                frames.append(np.asarray(img.resize((IMG_W, IMG_H), Image.BILINEAR)))
+                frames.append(np.asarray(img.resize(size, Image.BILINEAR)))
             return np.concatenate(frames, 2)
 
         proprio = obs.get("proprio") or {}

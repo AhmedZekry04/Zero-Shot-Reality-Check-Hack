@@ -23,6 +23,10 @@ def rollout(policy, d, *, simulator_callback=False, stop_at_trace_end=False):
         probe = Pickup(env)
         clamps = scaled = 0
         first_error = first_action_error = None
+        close_ticks = np.flatnonzero(d["submitted_actions"][:, 6] < .5)
+        expert_close = int(close_ticks[0]) if len(close_ticks) else None
+        initial_mae = first_grip = at_close = None
+        approach_min = float("inf")
         while True:
             index = env.step_count
             if simulator_callback:
@@ -37,6 +41,13 @@ def rollout(policy, d, *, simulator_callback=False, stop_at_trace_end=False):
                 env.render = not simulator_callback and offset == len(hits) - 1
                 res = env.step(action)
                 probe.observe(env, action.gripper, i)
+                if i == 0:
+                    initial_mae = float(np.abs(action.values - d["submitted_actions"][0, :6]).mean() * 1000)
+                    first_grip = float(action.gripper)
+                if expert_close is None or i <= expert_close:
+                    approach_min = min(approach_min, probe.distance)
+                if i == expert_close:
+                    at_close = probe.distance
                 clamps += bool(limits)
                 scaled += any(res.limits["speed_scaled"].values())
                 if i < len(d["step"]):
@@ -54,6 +65,10 @@ def rollout(policy, d, *, simulator_callback=False, stop_at_trace_end=False):
                                 end_reason="protective_stop" if stop else "success_hold" if res.success
                                 else "engine_limit" if res.done else "trace_exhausted",
                                 protective_stop=stop, runner_clamp_steps=clamps, engine_limit_steps=scaled,
+                                initial_served_arm_mae_mrad=initial_mae, initial_gripper=first_grip,
+                                false_close_tick0=bool(first_grip < .5 and d["submitted_actions"][0, 6] >= .5),
+                                expert_close_tick=expert_close, distance_at_expert_close_m=at_close,
+                                approach_min_distance_m=approach_min,
                                 first_command_difference_gt_1mrad=first_action_error,
                                 first_joint_difference_gt_1deg=first_error, **probe.summary())
             raw = res.obs

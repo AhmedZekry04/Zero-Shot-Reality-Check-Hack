@@ -14,6 +14,23 @@ from policy.net import CAMS, IMG_H, IMG_W
 from tools.independent_bc.replay import dispatch, poses, read_trace, state, verify_engine
 
 
+def policy_pixels(frames, size=(IMG_W, IMG_H)):
+    encoded = encode_policy_images(frames, 90)
+    cams = [np.asarray(Image.open(io.BytesIO(base64.b64decode(encoded[cam]))).convert("RGB")
+                       .resize(size, Image.Resampling.BILINEAR)) for cam in CAMS]
+    return np.concatenate(cams, axis=2)
+
+
+def save_input(dest, images, geometry, d):
+    command = d["acts"] if bool(d.get("serving_guard", False)) else d["submitted_actions"]
+    with TemporaryDirectory(dir=dest.parent) as temp:
+        staged = Path(temp) / "prepared.npz"
+        np.savez_compressed(staged, imgs=images, poses=geometry, states=d["pre_state"], eps=d["seed"],
+                            instr=d["instr"], command=command, measured=d["measured_joint_delta"],
+                            command_space="before_serving_guard" if bool(d.get("serving_guard", False)) else "submitted")
+        dest.hardlink_to(staged)
+
+
 def prepare(path, dest):
     if dest.exists():
         raise FileExistsError(f"prepared archive would overwrite {dest}")
@@ -28,10 +45,7 @@ def prepare(path, dest):
         for i, command in enumerate(d["submitted_actions"]):
             np.testing.assert_array_equal(state(raw), d["pre_state"][i])
             geometry.append(poses(env))
-            encoded = encode_policy_images(raw.images, 90)
-            cams = [np.asarray(Image.open(io.BytesIO(base64.b64decode(encoded[cam]))).convert("RGB")
-                               .resize((IMG_W, IMG_H), Image.Resampling.BILINEAR)) for cam in CAMS]
-            images.append(np.concatenate(cams, axis=2))
+            images.append(policy_pixels(raw.images))
             step, clipped = dispatch(env, command[:6], command[6])
             if clipped or env.state_hash() != d["state_hash"][i]:
                 raise ValueError(f"{path}, tick {i}: exact reconstruction failed")
@@ -39,11 +53,7 @@ def prepare(path, dest):
         instruction = env.spec.sentence()
         if not step.success or not np.all(d["instr"] == instruction):
             raise ValueError(f"{path}: success or instruction mismatch")
-        with TemporaryDirectory(dir=dest.parent) as temp:
-            staged = Path(temp) / "prepared.npz"
-            np.savez_compressed(staged, imgs=images, poses=geometry, states=d["pre_state"], eps=d["seed"],
-                                instr=d["instr"], command=d["submitted_actions"], measured=d["measured_joint_delta"])
-            dest.hardlink_to(staged)
+        save_input(dest, images, geometry, d)
     finally:
         env.close()
 

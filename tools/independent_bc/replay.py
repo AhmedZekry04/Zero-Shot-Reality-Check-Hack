@@ -59,6 +59,7 @@ class Pickup:
         self.pads = {env.model.geom(f"gripper/{s}_pad1").id for s in ("left", "right")}
         self.min_dist = float("inf")
         self.first_close = self.first_grasp = self.first_stable = None
+        self.first_close_distance = None
         self.max_lift = 0.0
         self.consecutive = 0
         self.transport = self.placed = False
@@ -66,7 +67,8 @@ class Pickup:
     def observe(self, env, grip, tick):
         pos = env.part_pose(self.name)[0]
         midpoint = np.mean([env.data.geom_xpos[i] for i in self.pads], axis=0)
-        self.min_dist = min(self.min_dist, float(np.linalg.norm(midpoint - pos)))
+        self.distance = float(np.linalg.norm(midpoint - pos))
+        self.min_dist = min(self.min_dist, self.distance)
         lift = float(pos[2] - self.initial[2])
         self.max_lift = max(self.max_lift, lift)
         contacts = set()
@@ -78,6 +80,7 @@ class Pickup:
         grasp = closed and contacts == self.pads
         if closed and self.first_close is None:
             self.first_close = tick
+            self.first_close_distance = self.distance
         if grasp and self.first_grasp is None:
             self.first_grasp = tick
         self.consecutive = self.consecutive + 1 if grasp and lift >= .03 else 0
@@ -89,6 +92,7 @@ class Pickup:
 
     def summary(self):
         return dict(min_pad_midpoint_distance_m=self.min_dist, close_tick=self.first_close,
+                    first_close_distance_m=self.first_close_distance,
                     grasp_tick=self.first_grasp, stable_pickup_tick=self.first_stable,
                     max_lift_m=self.max_lift,
                     transport_given_pickup=bool(self.transport) if self.first_stable is not None else None,
@@ -116,6 +120,8 @@ def replay(d, mode, *, verify_frames=False):
         commands = d["submitted_actions"]
         motion = MotionLimiter()
         guard_changes = 0
+        guarded_inputs = d["acts"] if bool(d.get("serving_guard", False)) else commands
+        guard_errors = []
         for i, (cmd, measured) in enumerate(zip(commands, d["measured_joint_delta"], strict=True)):
             if verify_frames:
                 np.testing.assert_array_equal(d["imgs"][i], np.concatenate([raw.images[c] for c in cams], axis=2))
@@ -123,9 +129,13 @@ def replay(d, mode, *, verify_frames=False):
             joint = measured if mode == "measured" else cmd[:6]
             if mode == "guarded":
                 if i % 4 == 0:
-                    guarded = motion.guard_chunk(raw.joint_pos, raw.joint_vel, i, commands[i:i+4, :6], .5)
+                    guarded = motion.guard_chunk(raw.joint_pos, raw.joint_vel, i, guarded_inputs[i:i+4, :6], .5)
                 joint = guarded[i % 4]
-                guard_changes += int(np.max(np.abs(joint - cmd[:6])) > 1e-10)
+                error = np.abs(joint - guarded_inputs[i, :6])
+                guard_errors.append(error)
+                guard_changes += int(np.max(error) > 1e-10)
+                if bool(d.get("serving_guard", False)):
+                    np.testing.assert_array_equal(joint, cmd[:6])
             before = env.target.copy()
             res, clipped = dispatch(env, joint, cmd[6])
             raw = res.obs
@@ -148,6 +158,8 @@ def replay(d, mode, *, verify_frames=False):
                     else "engine_limit" if res.done else "trace_exhausted",
                     protective_stop=stop, runner_clamp_steps=clamps, engine_limit_steps=scaled,
                     policy_guard_changes=guard_changes,
+                    guard_mean_abs_rad=float(np.mean(guard_errors)) if guard_errors else None,
+                    guard_max_abs_rad=float(np.max(guard_errors)) if guard_errors else None,
                     trajectory_rmse_rad=float(np.sqrt(np.mean(np.square(deviations)))),
                     trajectory_max_abs_rad=float(np.abs(deviations).max()),
                     first_divergence_tick=next(iter(mismatches), None),

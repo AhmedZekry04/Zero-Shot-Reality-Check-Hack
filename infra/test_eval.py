@@ -755,6 +755,8 @@ class EvaluationTest(unittest.TestCase):
         prop = torch.zeros(2, PROP_DIM)
         with torch.inference_mode():
             self.assertEqual(make_network("bc").eval()(im, prop).shape, (2, CHUNK, ACT_DIM))
+            high = torch.zeros(2, 144, 256, 9).permute(0, 3, 1, 2)
+            self.assertEqual(make_network("bc").eval()(high, prop).shape, (2, CHUNK, ACT_DIM))
             for arch in GOAL_ARCHES:
                 with self.subTest(arch=arch):
                     net = make_network(arch).eval()

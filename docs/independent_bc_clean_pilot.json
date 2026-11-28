@@ -1,0 +1,599 @@
+{
+  "volume": "zeroshot-eval-artifacts",
+  "prefix": "independent-bc/clean-pilot-v1",
+  "engine": "a4979fcf6edbb147c6e76ac9f7c1f22112e00589",
+  "expert": "03c624cc3a866e68f7dca13650f3ab1b432ec855",
+  "safety": "enforce",
+  "fps": 20,
+  "dart": 0,
+  "image_shape": [
+    360,
+    640,
+    9
+  ],
+  "camera_order": [
+    "wrist",
+    "left",
+    "right"
+  ],
+  "training_label": "acts: safety-previewed exact expert proposal before the serving guard",
+  "dispatched": "submitted_actions: proposal after four-step BC serving guard, 0.50 m/s cap",
+  "selection": "Train: lowest seed then farthest initial XY from selected same-kind starts among 81000-81023. Dev: first four feasible references per kind. 82004 is the additional stopped reference.",
+  "splits": {
+    "train": [
+      {
+        "seed": 81000,
+        "rows": 152,
+        "sha256": "12142c15730d540642ac93db6ef3703b108851e2ee00a5e9beb50146fa23b135",
+        "object_kind": "bolt",
+        "initial_xyz": [
+          0.645509113769231,
+          -0.37205732193381014,
+          0.059283844329925735
+        ],
+        "render_backend": "egl",
+        "path": "train/81000.npz",
+        "expert_score": 104.80891177052295,
+        "changed_guard_steps": 17,
+        "max_guard_delta_mrad": 26.62317084125998,
+        "guard_mae_mrad": 0.1954257373304128,
+        "oracle_close_grasp_stable": [
+          51,
+          56,
+          70
+        ],
+        "measured_success": true,
+        "measured_stable": true,
+        "measured_rmse_mrad": 13.17729725318581
+      },
+      {
+        "seed": 81001,
+        "rows": 176,
+        "sha256": "2213c0b7ed10b1251059871f58b7a9b733a937c19c98f263940ec7389d3ab2d4",
+        "object_kind": "washer",
+        "initial_xyz": [
+          0.6283743734108138,
+          -0.3633423594024842,
+          0.0024959047705092213
+        ],
+        "render_backend": "egl",
+        "path": "train/81001.npz",
+        "expert_score": 102.69387071858583,
+        "changed_guard_steps": 55,
+        "max_guard_delta_mrad": 27.047985033246903,
+        "guard_mae_mrad": 0.7429570023918591,
+        "oracle_close_grasp_stable": [
+          55,
+          69,
+          75
+        ],
+        "measured_success": false,
+        "measured_stable": true,
+        "measured_rmse_mrad": 13.287540268336665
+      },
+      {
+        "seed": 81002,
+        "rows": 279,
+        "sha256": "e794cc2b5e7fb7a7e0e5090db8ad2fdc6ea39b2e67118f2610c7dd3fcc2a1223",
+        "object_kind": "bolt",
+        "initial_xyz": [
+          0.7206329871355575,
+          -0.12236188977499747,
+          0.0628194104918496
+        ],
+        "render_backend": "egl",
+        "path": "train/81002.npz",
+        "expert_score": 96.04697378666694,
+        "changed_guard_steps": 138,
+        "max_guard_delta_mrad": 27.12998050294546,
+        "guard_mae_mrad": 1.9163967440177863,
+        "oracle_close_grasp_stable": [
+          45,
+          50,
+          64
+        ],
+        "measured_success": true,
+        "measured_stable": true,
+        "measured_rmse_mrad": 13.545259900871482
+      },
+      {
+        "seed": 81003,
+        "rows": 169,
+        "sha256": "f76ac50f8a83abb45368eae7567343763fe1ac5c1acf6fbee5bf6906cfdd6a72",
+        "object_kind": "washer",
+        "initial_xyz": [
+          0.7095873901759174,
+          -0.3215459353535903,
+          0.002495904770509206
+        ],
+        "render_backend": "egl",
+        "path": "train/81003.npz",
+        "expert_score": 103.27939254213697,
+        "changed_guard_steps": 36,
+        "max_guard_delta_mrad": 27.026699830024704,
+        "guard_mae_mrad": 0.48156822193706106,
+        "oracle_close_grasp_stable": [
+          54,
+          64,
+          74
+        ],
+        "measured_success": true,
+        "measured_stable": true,
+        "measured_rmse_mrad": 12.481596631755194
+      },
+      {
+        "seed": 81008,
+        "rows": 168,
+        "sha256": "bc10ab0313d5b90941b46f32c0d1a99445a69aabdf0a3ec2c2cfb299ee8f2efd",
+        "object_kind": "bolt",
+        "initial_xyz": [
+          0.6939604439213232,
+          -0.41856588703719017,
+          0.01960259911302032
+        ],
+        "render_backend": "egl",
+        "path": "train/81008.npz",
+        "expert_score": 103.36501267717121,
+        "changed_guard_steps": 111,
+        "max_guard_delta_mrad": 25.16802608986857,
+        "guard_mae_mrad": 2.133376184986489,
+        "oracle_close_grasp_stable": [
+          58,
+          71,
+          78
+        ],
+        "measured_success": true,
+        "measured_stable": true,
+        "measured_rmse_mrad": 15.872203864968148
+      },
+      {
+        "seed": 81009,
+        "rows": 179,
+        "sha256": "d6e729e8509b7e8e9811f70afa9226a239a1ca03a5dce5b63104f62f7bd51d96",
+        "object_kind": "washer",
+        "initial_xyz": [
+          0.6967650833708164,
+          -0.40397864726528826,
+          0.002495904770509257
+        ],
+        "render_backend": "egl",
+        "path": "train/81009.npz",
+        "expert_score": 102.45002913231625,
+        "changed_guard_steps": 24,
+        "max_guard_delta_mrad": 12.192323785232606,
+        "guard_mae_mrad": 0.12135314877773627,
+        "oracle_close_grasp_stable": [
+          57,
+          66,
+          77
+        ],
+        "measured_success": true,
+        "measured_stable": true,
+        "measured_rmse_mrad": 12.631628971226936
+      },
+      {
+        "seed": 81017,
+        "rows": 171,
+        "sha256": "cce6ebe93cb0b950805830252f8fd9c6f1b29531c69b85e3e02d72178496d152",
+        "object_kind": "washer",
+        "initial_xyz": [
+          0.6398826552467411,
+          -0.32017003677997075,
+          0.002495904770509208
+        ],
+        "render_backend": "egl",
+        "path": "train/81017.npz",
+        "expert_score": 103.10966175609983,
+        "changed_guard_steps": 57,
+        "max_guard_delta_mrad": 27.064980479452828,
+        "guard_mae_mrad": 0.9419590487032815,
+        "oracle_close_grasp_stable": [
+          53,
+          68,
+          73
+        ],
+        "measured_success": true,
+        "measured_stable": true,
+        "measured_rmse_mrad": 13.238484800268692
+      },
+      {
+        "seed": 81020,
+        "rows": 155,
+        "sha256": "dc86a55f690e4385ec853352b7a8162e8e1996a7b0fbdb3b8b7902751114015c",
+        "object_kind": "bolt",
+        "initial_xyz": [
+          0.6926918199883692,
+          -0.31376082759297524,
+          0.019602599280431756
+        ],
+        "render_backend": "egl",
+        "path": "train/81020.npz",
+        "expert_score": 104.52694285221644,
+        "changed_guard_steps": 76,
+        "max_guard_delta_mrad": 27.063508356429455,
+        "guard_mae_mrad": 1.9772833818884126,
+        "oracle_close_grasp_stable": [
+          54,
+          68,
+          74
+        ],
+        "measured_success": true,
+        "measured_stable": true,
+        "measured_rmse_mrad": 14.749519595966532
+      },
+      {
+        "seed": 81021,
+        "rows": 178,
+        "sha256": "9fe9475a47ee0e25fb357a34abe695c4020725ecfe9bd963ed205ed2fabf594a",
+        "object_kind": "washer",
+        "initial_xyz": [
+          0.6001784748704857,
+          -0.40693201193262574,
+          0.00249590477050933
+        ],
+        "render_backend": "egl",
+        "path": "train/81021.npz",
+        "expert_score": 102.53085259529483,
+        "changed_guard_steps": 49,
+        "max_guard_delta_mrad": 26.24333812265023,
+        "guard_mae_mrad": 0.45644282614083964,
+        "oracle_close_grasp_stable": [
+          56,
+          70,
+          76
+        ],
+        "measured_success": false,
+        "measured_stable": true,
+        "measured_rmse_mrad": 13.356816047154146
+      },
+      {
+        "seed": 81022,
+        "rows": 148,
+        "sha256": "255e5f0b20abb056d2d4b1544b1825e3ef03c33dfb3a8c2c994aeb2b5f934d7f",
+        "object_kind": "bolt",
+        "initial_xyz": [
+          0.5990419361610549,
+          -0.37593614542532894,
+          0.059285884209918066
+        ],
+        "render_backend": "egl",
+        "path": "train/81022.npz",
+        "expert_score": 105.1936532486693,
+        "changed_guard_steps": 32,
+        "max_guard_delta_mrad": 26.675392408821995,
+        "guard_mae_mrad": 0.2802192983878325,
+        "oracle_close_grasp_stable": [
+          51,
+          56,
+          70
+        ],
+        "measured_success": true,
+        "measured_stable": true,
+        "measured_rmse_mrad": 13.643111525816035
+      }
+    ],
+    "dev": [
+      {
+        "seed": 82000,
+        "rows": 157,
+        "sha256": "200e371aeb7a710db058db1f0907fe440ece4d95b3b22d779993c3f1e3f083a9",
+        "object_kind": "bolt",
+        "initial_xyz": [
+          0.6942968053865626,
+          -0.36510724378429177,
+          0.019602599634938482
+        ],
+        "render_backend": "egl",
+        "path": "dev/82000.npz",
+        "expert_score": 104.34197941604253,
+        "changed_guard_steps": 38,
+        "max_guard_delta_mrad": 23.72673076118592,
+        "guard_mae_mrad": 0.5131773510795663,
+        "oracle_close_grasp_stable": [
+          55,
+          67,
+          75
+        ],
+        "measured_success": true,
+        "measured_stable": true,
+        "measured_rmse_mrad": 13.122616865377701
+      },
+      {
+        "seed": 82001,
+        "rows": 179,
+        "sha256": "dbb9f1b2a9d64de5d5a6a2f6e6889f1cf3367156fbda4e7f9426288b2dfc4ca0",
+        "object_kind": "washer",
+        "initial_xyz": [
+          0.6105133170621212,
+          -0.3978315382686923,
+          0.0024959047705092933
+        ],
+        "render_backend": "egl",
+        "path": "dev/82001.npz",
+        "expert_score": 102.45002913231625,
+        "changed_guard_steps": 54,
+        "max_guard_delta_mrad": 26.297231179168712,
+        "guard_mae_mrad": 0.5513723827526376,
+        "oracle_close_grasp_stable": [
+          56,
+          70,
+          76
+        ],
+        "measured_success": true,
+        "measured_stable": true,
+        "measured_rmse_mrad": 13.414256753998133
+      },
+      {
+        "seed": 82002,
+        "rows": 148,
+        "sha256": "80f39f80705afb47081fe0e802b26db2936fdce280fb338dbba4549fdbd7235b",
+        "object_kind": "bolt",
+        "initial_xyz": [
+          0.5955037329689742,
+          -0.3423202579663247,
+          0.059286107056978433
+        ],
+        "render_backend": "egl",
+        "path": "dev/82002.npz",
+        "expert_score": 105.1936532486693,
+        "changed_guard_steps": 41,
+        "max_guard_delta_mrad": 26.72659384684306,
+        "guard_mae_mrad": 0.4675407568929656,
+        "oracle_close_grasp_stable": [
+          49,
+          54,
+          68
+        ],
+        "measured_success": true,
+        "measured_stable": true,
+        "measured_rmse_mrad": 13.421437670214672
+      },
+      {
+        "seed": 82003,
+        "rows": 180,
+        "sha256": "9253399c608a0f8cf102a52e2919bd2ed390767e56dcc8bb3e616c04cf8789eb",
+        "object_kind": "washer",
+        "initial_xyz": [
+          0.7062862258921855,
+          -0.40358471779497745,
+          0.002495904770509268
+        ],
+        "render_backend": "egl",
+        "path": "dev/82003.npz",
+        "expert_score": 102.36965594166206,
+        "changed_guard_steps": 27,
+        "max_guard_delta_mrad": 13.239305278246349,
+        "guard_mae_mrad": 0.10298486705572639,
+        "oracle_close_grasp_stable": [
+          58,
+          66,
+          78
+        ],
+        "measured_success": true,
+        "measured_stable": true,
+        "measured_rmse_mrad": 12.913248035719874
+      },
+      {
+        "seed": 82005,
+        "rows": 173,
+        "sha256": "d498faaf8bf9181560aced0a850f13040d400a3168dfa145642f5796cf6a9cd2",
+        "object_kind": "washer",
+        "initial_xyz": [
+          0.6898935089351654,
+          -0.33631042715536313,
+          0.0024959047705092065
+        ],
+        "render_backend": "egl",
+        "path": "dev/82005.npz",
+        "expert_score": 102.94190462859156,
+        "changed_guard_steps": 38,
+        "max_guard_delta_mrad": 27.019775639650078,
+        "guard_mae_mrad": 0.509450776695615,
+        "oracle_close_grasp_stable": [
+          55,
+          65,
+          75
+        ],
+        "measured_success": true,
+        "measured_stable": true,
+        "measured_rmse_mrad": 12.589672106886114
+      },
+      {
+        "seed": 82006,
+        "rows": 159,
+        "sha256": "de903c441b6279e4b557616642bb0ca2d9ba2d13d73a75559178887e84186d41",
+        "object_kind": "bolt",
+        "initial_xyz": [
+          0.6699267009287118,
+          -0.36336324438163387,
+          0.019602599533669555
+        ],
+        "render_backend": "egl",
+        "path": "dev/82006.npz",
+        "expert_score": 104.15935735211525,
+        "changed_guard_steps": 42,
+        "max_guard_delta_mrad": 27.014871734061142,
+        "guard_mae_mrad": 0.7799928068420974,
+        "oracle_close_grasp_stable": [
+          55,
+          69,
+          75
+        ],
+        "measured_success": true,
+        "measured_stable": true,
+        "measured_rmse_mrad": 13.62067593174842
+      },
+      {
+        "seed": 82007,
+        "rows": 170,
+        "sha256": "8644d5b2749d5c79e947297602bb0efbfe0ba4ae65170d3cfd38143cbf389fb9",
+        "object_kind": "washer",
+        "initial_xyz": [
+          0.6941139118994581,
+          -0.3336634633720796,
+          0.002495904770509334
+        ],
+        "render_backend": "egl",
+        "path": "dev/82007.npz",
+        "expert_score": 103.19427754358179,
+        "changed_guard_steps": 40,
+        "max_guard_delta_mrad": 27.021284651214895,
+        "guard_mae_mrad": 0.5177607780740408,
+        "oracle_close_grasp_stable": [
+          55,
+          65,
+          75
+        ],
+        "measured_success": false,
+        "measured_stable": true,
+        "measured_rmse_mrad": 12.75661882699036
+      },
+      {
+        "seed": 82008,
+        "rows": 163,
+        "sha256": "ece0c64fd9f5c1acc5c16dbc1660e2f672e8a52b9828b42bc23751d67ad9ed9e",
+        "object_kind": "bolt",
+        "initial_xyz": [
+          0.697004138950267,
+          -0.39972419912168805,
+          0.0196025986134908
+        ],
+        "render_backend": "egl",
+        "path": "dev/82008.npz",
+        "expert_score": 103.80090536264802,
+        "changed_guard_steps": 117,
+        "max_guard_delta_mrad": 25.17119243004151,
+        "guard_mae_mrad": 2.365793953332057,
+        "oracle_close_grasp_stable": [
+          57,
+          71,
+          77
+        ],
+        "measured_success": true,
+        "measured_stable": true,
+        "measured_rmse_mrad": 16.53617393796206
+      }
+    ]
+  },
+  "failed_attempts": [
+    {
+      "seed": 82004,
+      "task": "bolt_to_tray",
+      "outcome": "protective_stop",
+      "steps": 42,
+      "score": 0.0,
+      "protective_stop": {
+        "limit": "tcp_force_n",
+        "value": 176.9,
+        "step": 42
+      },
+      "instruction": "Pick up the bolt and place it in the tray.",
+      "min_pad_midpoint_distance_m": 0.08324946946361604,
+      "close_tick": null,
+      "grasp_tick": null,
+      "stable_pickup_tick": null,
+      "max_lift_m": 2.7142045028183404e-06,
+      "transport_given_pickup": null,
+      "placement_given_pickup": null,
+      "initial_xyz": [
+        0.560743251313296,
+        -0.18580766127105616,
+        0.06265194255104527
+      ],
+      "kind": "bolt"
+    },
+    {
+      "seed": 81014,
+      "task": "bolt_to_tray",
+      "outcome": "protective_stop",
+      "steps": 41,
+      "score": 0.0,
+      "protective_stop": {
+        "limit": "tcp_force_n",
+        "value": 155.7,
+        "step": 41
+      },
+      "instruction": "Set the bolt down in the tray.",
+      "min_pad_midpoint_distance_m": 0.0838894821534383,
+      "close_tick": null,
+      "grasp_tick": null,
+      "stable_pickup_tick": null,
+      "max_lift_m": 2.459752095451684e-06,
+      "transport_given_pickup": null,
+      "placement_given_pickup": null,
+      "initial_xyz": [
+        0.6396117894015705,
+        -0.15816645558137057,
+        0.06275285438983971
+      ],
+      "kind": "bolt"
+    }
+  ],
+  "additional_dev_reference": {
+    "seed": 82004,
+    "path": "challenge/failed/82004.npz",
+    "sha256": "46458a76bbda26cb478dbf874912eabb20c8b53b45d8fe0e87bf27acc8ee4a57",
+    "replays": {
+      "exact": {
+        "seed": 82004,
+        "mode": "exact",
+        "steps": 42,
+        "success": false,
+        "score": 0.0,
+        "end_reason": "protective_stop",
+        "protective_stop": {
+          "limit": "tcp_force_n",
+          "value": 176.9,
+          "step": 42
+        },
+        "runner_clamp_steps": 0,
+        "engine_limit_steps": 0,
+        "policy_guard_changes": 0,
+        "guard_mean_abs_rad": null,
+        "guard_max_abs_rad": null,
+        "trajectory_rmse_rad": 0.0,
+        "trajectory_max_abs_rad": 0.0,
+        "first_divergence_tick": null,
+        "exact_match": true,
+        "min_pad_midpoint_distance_m": 0.08324946946361604,
+        "close_tick": null,
+        "first_close_distance_m": null,
+        "grasp_tick": null,
+        "stable_pickup_tick": null,
+        "max_lift_m": 2.7142045028183404e-06,
+        "transport_given_pickup": null,
+        "placement_given_pickup": null
+      },
+      "served": {
+        "seed": 82004,
+        "mode": "guarded",
+        "steps": 42,
+        "success": false,
+        "score": 0.0,
+        "end_reason": "protective_stop",
+        "protective_stop": {
+          "limit": "tcp_force_n",
+          "value": 176.9,
+          "step": 42
+        },
+        "runner_clamp_steps": 0,
+        "engine_limit_steps": 0,
+        "policy_guard_changes": 41,
+        "guard_mean_abs_rad": 0.005416646647682902,
+        "guard_max_abs_rad": 0.0269672797168109,
+        "trajectory_rmse_rad": 0.0,
+        "trajectory_max_abs_rad": 0.0,
+        "first_divergence_tick": null,
+        "exact_match": true,
+        "min_pad_midpoint_distance_m": 0.08324946946361604,
+        "close_tick": null,
+        "first_close_distance_m": null,
+        "grasp_tick": null,
+        "stable_pickup_tick": null,
+        "max_lift_m": 2.7142045028183404e-06,
+        "transport_given_pickup": null,
+        "placement_given_pickup": null
+      }
+    }
+  }
+}

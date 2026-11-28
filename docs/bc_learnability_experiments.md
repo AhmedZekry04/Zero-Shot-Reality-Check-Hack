@@ -1,5 +1,7 @@
 # BC learnability on verified tray trajectories
 
+The first experiment below used historical traces. The [clean pilot](clean_bc_pilot.md) uses the confirmed 81000–81999 collection and 82000–82099 development allocations.
+
 **Both visual and privileged BC learned to pick up the training bolt from exact commands. Neither completed a live episode.** With the weights frozen, feeding either model the expert's recorded observations every four ticks restored official success on that bolt. Both models missed pickup on all three held-out starts, including a second bolt.
 
 **Recommendation.** Keep the guarded expert command as the reference arm label. Prioritize closed-loop recovery and coverage of approach states before investing in a larger visual encoder. The controlled input substitution identifies a failure under learner-induced states on the training bolt. The immediate failures on unseen starts also implicate generalization across initial conditions. Four selected trajectories cannot rank these mechanisms across the competition.
@@ -81,4 +83,4 @@ python -m tools.independent_bc.accept --seed-range "$FIRST" "$LAST" "$WORK/pilot
 python -m tools.independent_bc.replay "$WORK/pilot"/*.npz
 ```
 
-**Outstanding experiment.** The requested fresh seed allocation awaits team confirmation. No clean pilot or 10/50/~200-episode learning curve has been run. Repeat the matched comparison on the clean pilot before selecting a larger collection or a resolution ablation. The three diagnostic checkpoints are on the private team volume under the paths and SHA-256 hashes in the rollout results.
+The three historical diagnostic checkpoints are on the private team volume under the paths and SHA-256 hashes in the rollout results. The subsequent clean pilot uses the serving guard inside expert collection and retains its proposal and dispatched values separately.
