@@ -24,11 +24,14 @@ class Diagnostic:
         self.net.load_state_dict(weights)
         self.exec_steps = cfg["exec_steps"]
 
+    def geometry(self, env):
+        return poses(env)
+
     @torch.no_grad()
     def __call__(self, env, raw):
         if env.step_count == 0:
             self.motion = MotionLimiter()
-        _, x = features(state(raw), poses(env), env.spec.sentence())
+        _, x = features(state(raw), self.geometry(env), env.spec.sentence())
         pred = self.net(torch.tensor(x[None], dtype=torch.float32))[0, :self.exec_steps].numpy()
         deltas = np.clip(pred[:, :6].astype(float), -1, 1) * MAX_STEP
         guarded = self.motion.guard_chunk(raw.joint_pos, raw.joint_vel, env.step_count, deltas, .5)

@@ -1,5 +1,6 @@
 """Private 96x54 RGB heatmap diagnostic using supervised object and gripper landmarks."""
 import argparse
+import json
 from pathlib import Path
 
 import numpy as np
@@ -52,6 +53,18 @@ def samples(root, path):
                     obj_base=obj + [0, 0, TABLE_Z], opening=joints[:, 6],
                     palm=np.array([f[0] for f in frames]), rotation=np.array([f[1] for f in frames]),
                     imgs=imgs, target=relative, xy=xy.astype(np.float32), valid=valid)
+
+
+def pilot_samples(root):
+    manifest = Path(__file__).resolve().parents[2] / "docs" / "independent_bc_clean_pilot.json"
+    episodes = []
+    for split, rows in json.loads(manifest.read_text())["splits"].items():
+        for row in rows:
+            ep = samples(root, root / "spatial1" / f"{row['seed']}.npz")
+            if (ep["seed"], ep["split"]) != (row["seed"], split):
+                raise ValueError("feature cache disagrees with the accepted pilot split")
+            episodes.append(ep)
+    return sorted(episodes, key=lambda ep: ep["seed"])
 
 
 def maps(model, images):

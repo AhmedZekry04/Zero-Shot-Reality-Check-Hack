@@ -89,6 +89,8 @@ During approach the per-view object centre error averaged **4.65 / 1.22 pixels**
 
 ## Reproduction and private artifacts
 
+The [calibration audit, washer tolerance sweep and independent-scene comparison](bc_calibration_and_tolerance.md) quantify the camera and landmark errors separately.
+
 Use the pinned environment and private pilot prefix from the [clean-pilot report](clean_bc_pilot.md#reproduction). `PILOT` contains the accepted native splits, both prepared image resolutions and the H100 checkpoints. Use a fresh `WORK` directory.
 
 ```sh
