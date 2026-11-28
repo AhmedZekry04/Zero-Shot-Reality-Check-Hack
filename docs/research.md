@@ -121,6 +121,7 @@ not submission scores.
 | Matched BC | 1,035 demos / 290,030 frames | 357.74 s / H100 | 24.32 | 0.42 | 6.25% (2/32) | 14.5 ms | 2.80 s | 2,702 MiB |
 | Matched Goal-CNN | same | 521.26 s / H100 | 13.02 | 0.68 | 3.13% (1/32) | 22.3 ms | 2.79 s | 2,701 MiB |
 | Matched Goal-attention | same | 527.04 s / H100 | 14.00 | 0.37 | 3.13% (1/32) | 24.5 ms | 2.83 s | 2,702 MiB |
+| BC + DAgger iteration 1 (stops measure-only) | 1,035 demos + 96 rollouts / 323,166 frames | 274.61 s / H100 | 24.98 | 0.68 | 6.25% (2/32) | 14.5 ms | 2.82 s | 938 MiB |
 | π0.5 LoRA pilot (RTX PRO 6000 eval) | 187 demos / 50,701 frames | 340.35 s / H100 | 0.053 | 0.096 | 0% (0/32) | 168.9 ms | 77.62 s | 12,725 MiB |
 
 The leaderboard baseline is a submission reference only: the participant bundle does not
@@ -153,6 +154,18 @@ enforce these limits. A public-only A10 trial capped each joint delta at 0.035 r
 and its step-to-step change at 0.015 rad, seeded by measured joint velocity.
 It reduced notices from 8/8 to 6/8, but public points fell from 24.32 to 11.97
 and peak momentum and power increased. The limiter was not enabled.
+
+DAgger iteration 1 added 33,136 expert labels from mixed rollouts on training
+seeds 25000–25011. On the measure-only v13 harness all 32 repetitions scored;
+the only completions were `bolt_to_tray` at seeds 9000 and 9003. Compared with
+matched BC, public points rose from 24.32 to 24.98 and mock points from 0.42
+to 0.68, but the completion rate stayed at 2/32, the second public task
+scored zero, and safety notices rose from 27/32 to 28/32. This does not clear
+the 55-point reference. The 938 MiB peak is the maximum sampled GPU use in
+the one-task workers, rather than a direct memory comparison with the
+multi-task matched-policy workers. The result is on the private Modal volume
+at `v13-bc-dagger-r3-i1/bc/evaluations/result.json`. Iteration 2 was not
+started under the measure-only setup.
 
 ### Enforced protective stops
 
