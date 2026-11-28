@@ -74,6 +74,7 @@ def schedule(opt, steps):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", required=True, help="directory of expert .npz files")
+    ap.add_argument("--shards", help="JSON dataset manifest listing the selected files in --data")
     ap.add_argument("--out", required=True)
     ap.add_argument("--steps", type=int, default=15000)
     ap.add_argument("--batch", type=int, default=256)
@@ -87,7 +88,13 @@ def main():
         ap.error("--steps must be positive")
     np.random.seed(0)
     torch.manual_seed(0)
-    files = sorted(glob.glob(f"{a.data}/*.npz"))
+    if a.shards:
+        names = json.loads(Path(a.shards).read_text())["files"]
+        if len(names) != len(set(names)) or any(Path(n).name != n or not n.endswith(".npz") for n in names):
+            ap.error("--shards must list distinct .npz basenames")
+        files = [Path(a.data) / n for n in names]
+    else:
+        files = sorted(glob.glob(f"{a.data}/*.npz"))
     if not files:
         ap.error("no demo .npz files found")
     uses_goal = a.arch in GOAL_ARCHES

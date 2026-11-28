@@ -11,6 +11,18 @@ from .suite import DEFAULT_SEEDS, MOCK, PACK, PUBLIC, suite_mean, summarize
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_committed_dataset_ignores_unreceipted_shards(self):
+        from .collection import committed_dataset
+
+        with tempfile.TemporaryDirectory() as directory:
+            demos = Path(directory)
+            (demos / "a_21000-21002.json").write_text(json.dumps(dict(task="a", episodes=2, frames=100)))
+            (demos / "a_21000-21002_part00.npz").touch()
+            (demos / "a_21003-21005_part00.npz").touch()
+            (demos / "b_21000-21002.json").write_text(json.dumps(dict(task="b", episodes=0, frames=0)))
+            self.assertEqual(committed_dataset(demos), dict(
+                episodes=2, frames=100, tasks={"a": 2, "b": 0}, files=["a_21000-21002_part00.npz"]))
+
     def test_summary_includes_failed_repetitions(self):
         rows = [dict(task="a", score=80.0, success=True), dict(task="a", score=5.0, success=False),
                 dict(task="b", score=12.0, success=False)]

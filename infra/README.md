@@ -56,7 +56,7 @@ done
 ```
 
 The CPU run attempts 640 episodes (18 training-only tasks plus two public tasks, 32 seeds
-each) on at most 24 workers. Those task compositions do not duplicate the mock pack,
+each) on at most 128 workers. Those task compositions do not duplicate the mock pack,
 and seeds 20000–29999 are reserved for collection. The volume stores the generated pack,
 shard receipts, successfully solved demos and one aggregate `collection-*.json` per batch.
 Use `--tasks` to collect specific public, mock or synthetic task IDs and `--collect-gpu` to
@@ -71,6 +71,17 @@ device, use BF16 autocast, TF32 for remaining FP32 matrix/convolution work, and 
 `--data-tag` can select an existing data set while keeping new weights under a separate tag.
 The training command refuses to reuse existing weights. Use `--mode eval` for those weights
 or a fresh output tag for a new training run.
+
+To start matched BC and Goal-CNN as soon as collection reaches 300 committed successes:
+
+```sh
+modal run infra/modal_eval.py --mode interim --data-tag v13-synthetic-transit \
+  --tag v13-interim300 --minimum 300 --steps 3000 --batch 128
+```
+
+This saves one immutable list of receipted shards under the output tag, trains both
+policies against it, and evaluates them on the default 32 repetitions. Collection
+can keep adding disjoint shards without changing either learner's input.
 
 ### SimReady Hardware rendering probe
 

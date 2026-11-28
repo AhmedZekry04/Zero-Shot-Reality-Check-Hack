@@ -65,7 +65,7 @@ def demos(tag: str, train_seeds: str) -> dict:
     return {"tag": tag, "train_seeds": train_seeds, "files": sorted(p.name for p in data.glob("*.npz"))}
 
 
-@app.function(cpu=2, memory=4096, timeout=1800, max_containers=24, volumes={"/eval-data": artifacts})
+@app.function(cpu=2, memory=4096, timeout=1800, max_containers=128, volumes={"/eval-data": artifacts})
 def collect_shard(tag: str, task: str, first: int, last: int) -> dict:
     return record_shard(tag, task, first, last, "osmesa")
 
@@ -143,6 +143,32 @@ def save_collection(tag: str, receipt: str, result: dict) -> None:
     write_pack(root / "training-pack")
     (root / receipt).write_text(json.dumps(result, indent=2))
     artifacts.commit()
+
+
+@app.function(cpu=1, memory=1024, timeout=7200, volumes={"/eval-data": artifacts})
+def freeze_collection(tag: str, data_tag: str, minimum: int) -> dict:
+    import time
+
+    from infra.collection import committed_dataset
+
+    root = Path("/eval-data")
+    manifest = root / tag / "dataset.json"
+    previous = None
+    while True:
+        artifacts.reload()
+        if manifest.exists():
+            raise FileExistsError(f"{manifest} already exists; use a fresh output tag")
+        data = committed_dataset(root / data_tag / "demos")
+        counts = {k: v for k, v in data.items() if k != "files"}
+        if counts != previous:
+            print(f"Committed {json.dumps(counts, sort_keys=True)}", flush=True)
+            previous = counts
+        if data["episodes"] >= minimum:
+            manifest.parent.mkdir(parents=True, exist_ok=True)
+            manifest.write_text(json.dumps({"data_tag": data_tag, **data}, indent=2))
+            artifacts.commit()
+            return counts
+        time.sleep(20)
 
 
 def run_harness(repo: Path, weights: Path, task_arg: str, seed_arg: str, max_steps: int | None,
@@ -255,6 +281,12 @@ def train_h100(tag: str, arch: str, steps: int, batch: int, data_tag: str) -> di
     data = Path("/eval-data") / (data_tag or tag) / "demos"
     training = target / "training.json"
     weights = target / "weights"
+    manifest = root / "dataset.json"
+    shard_args = ()
+    if manifest.exists():
+        if json.loads(manifest.read_text())["data_tag"] != (data_tag or tag):
+            raise ValueError(f"{manifest} refers to a different data tag")
+        shard_args = ("--shards", str(manifest))
     if training.exists():
         raise FileExistsError(f"{training} already exists; use --mode eval or a fresh tag with --data-tag")
     done = Event()
@@ -276,7 +308,7 @@ def train_h100(tag: str, arch: str, steps: int, batch: int, data_tag: str) -> di
     start = time.monotonic()
     try:
         py("-m", "tools.train_bc", "--data", str(data), "--out", str(weights),
-           "--steps", str(steps), "--batch", str(batch), "--arch", arch, "--device-data", "--tf32")
+           "--steps", str(steps), "--batch", str(batch), "--arch", arch, "--device-data", "--tf32", *shard_args)
     finally:
         done.set()
         watch.join()
@@ -337,7 +369,8 @@ def probe_pi05() -> dict:
 @app.local_entrypoint()
 def main(mode: str = "smoke", tag: str = "v13-first", arch: str = "bc", train_seeds: str = "100-131",
          seeds: str = "9000-9003", tasks: str = "", max_steps: int = 0, steps: int = 1000,
-         batch: int = 64, output: str = "", shard_size: int = 12, data_tag: str = "", collect_gpu: bool = False) -> None:
+         batch: int = 64, output: str = "", shard_size: int = 12, data_tag: str = "", collect_gpu: bool = False,
+         minimum: int = 300) -> None:
     for name in (tag, data_tag or tag):
         if Path(name).name != name or name in {"", ".", ".."}:
             raise ValueError("tag and data-tag must be directory names")
@@ -353,12 +386,22 @@ def main(mode: str = "smoke", tag: str = "v13-first", arch: str = "bc", train_se
         result = demos.remote(tag, train_seeds)
     elif mode == "collect":
         result = collect(tag, train_seeds, shard_size, tasks, collect_gpu)
-    elif mode == "train-h100" and arch in {"goal-cnn", "goal-attention"}:
+    elif mode == "interim":
+        if not data_tag or tag == data_tag or minimum <= 0:
+            raise ValueError("interim requires distinct --tag and --data-tag and positive --minimum")
+        dataset = freeze_collection.remote(tag, data_tag, minimum)
+        arches = ("bc", "goal-cnn")
+        training = list(train_h100.starmap((tag, name, steps, batch, data_tag) for name in arches))
+        evaluations = list(experiment.starmap((tag, name, steps, batch, tasks, seeds, max_steps, False)
+                                              for name in arches))
+        result = {"data": dataset, "training": dict(zip(arches, training)),
+                  "evaluations": dict(zip(arches, evaluations))}
+    elif mode == "train-h100" and arch in {"bc", "goal-cnn", "goal-attention"}:
         result = train_h100.remote(tag, arch, steps, batch, data_tag)
     elif mode in {"experiment", "eval"} and arch in {"bc", "goal-cnn", "goal-attention"}:
         result = experiment.remote(tag, arch, steps, batch, tasks, seeds, max_steps, mode == "experiment")
     else:
-        raise ValueError("use --mode smoke, demos, collect, train-h100, pi05, pi05-probe, experiment, or eval "
+        raise ValueError("use --mode smoke, demos, collect, interim, train-h100, pi05, pi05-probe, experiment, or eval "
                          "with --arch bc, goal-cnn, or goal-attention for experiments")
     if output:
         Path(output).write_text(json.dumps(result, indent=2))
