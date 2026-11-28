@@ -672,7 +672,11 @@ class Expert:
         if for_pocket:
             if self.palm()[1][2, 2] > -0.85:
                 self.orient_for_pick()
-            for adjustment in (0.0, 0.009):
+            env = self.env
+            pocket_count = sum(env.seats[g.seat].kind == "hex_pocket"
+                               for g in env.task.goals if g.seat in env.seats)
+            shallow = pocket_count == 1 and abs(env.part_pose(name)[1][2, 2]) >= 0.9
+            for adjustment in (0.005 if shallow else 0.0, 0.009):
                 height = self.env.part_pose(name)[0][2]
                 self._grasp_part(name, adjustment)
                 if self.env.part_pose(name)[0][2] > height + 0.06:
