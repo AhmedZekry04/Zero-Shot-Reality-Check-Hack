@@ -230,6 +230,68 @@ class EvaluationTest(unittest.TestCase):
         finally:
             env.close()
 
+    def test_arm_box_geometry_matches_safety_box(self):
+        import mujoco
+        import numpy as np
+        from rc_engine.arm_limits import SafetyBox
+        from rc_engine.embodiment import HOME_Q
+        from rc_engine.tasks import builtin_catalog
+
+        from policy.skills import arm_box_margin, arm_box_path_margin, arm_box_points
+
+        env = builtin_catalog().make("bolt_to_tray")
+        box = SafetyBox(env.model)
+        try:
+            for q in (np.array(HOME_Q), np.array([-2.2, -1.7, -1.8, -1.4, 1.2, 0.5])):
+                env.data.qpos[:6] = q
+                mujoco.mj_forward(env.model, env.data)
+                np.testing.assert_allclose(arm_box_points(q), box.points(env.data), atol=1e-7)
+            self.assertGreater(arm_box_margin(HOME_Q), 0.03)
+            unsafe = np.array([-3.1951, -2.3251, -1.518, -0.9785, 1.5708, 1.9058])
+            self.assertLess(arm_box_path_margin(HOME_Q, unsafe), 0.03)
+            unsafe_j3 = np.array(HOME_Q)
+            unsafe_j3[2] = np.deg2rad(-159.9)
+            self.assertEqual(arm_box_path_margin(HOME_Q, unsafe_j3), -np.inf)
+        finally:
+            env.close()
+
+    def test_safe_branch_ik_rejects_an_unsafe_solution_path(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+        from rc_engine.embodiment import HOME_Q
+
+        from policy.skills import arm_box_path_margin, safe_branch_ik
+
+        start = np.array(HOME_Q)
+        candidate = np.array([-3.1951, -2.3251, -1.518, -0.9785, 1.5708, 1.9058])
+        self.assertLess(arm_box_path_margin(start, candidate), 0.03)
+        with patch("policy.skills.branch_ik", return_value=candidate):
+            actual = safe_branch_ik(start, np.zeros(3), np.eye(3), Mock(), Mock(), path_start=start)
+        np.testing.assert_array_equal(actual, start)
+
+    def test_waypoint_action_preserves_the_checked_arm_box_path(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.skills import arm_box_path_margin, safe_branch_ik, waypoint_action
+
+        joints = np.array([-3.5504534, -2.1262594, -0.8067246, 2.3493911, -0.59218, -1.9623364])
+        delta = np.array([-0.1010575, 0.4472511, -0.4383493, -0.3039625, 0.4125211, 0.2624099])
+        limit = np.full(6, 0.045)
+        safe_margin = arm_box_path_margin(joints, joints + delta)
+        self.assertGreater(safe_margin, 0.005)
+        self.assertLess(arm_box_path_margin(joints, joints + np.clip(delta, -limit, limit)), 0)
+
+        def ik(q, p, r):
+            return safe_branch_ik(q, p, r, Mock(), Mock(), path_start=joints, step_limit=limit)
+
+        with patch("policy.skills.branch_ik", return_value=joints + delta):
+            command, _, _ = waypoint_action(ik, joints, np.zeros(3), np.zeros(3), np.eye(3), 0.2, limit)
+        np.testing.assert_allclose(command, delta * (0.045 / np.max(np.abs(delta))))
+        self.assertGreaterEqual(arm_box_path_margin(joints, joints + command), safe_margin - 1e-9)
+
     def test_motion_limiter_caps_speed_and_slew_without_consuming_clean_label(self):
         import numpy as np
         from rc_engine.embodiment import HOME_Q
@@ -260,7 +322,7 @@ class EvaluationTest(unittest.TestCase):
         limiter = MotionLimiter()
         joints = np.zeros(6)
         target = np.array([0.05, 0., 0., 0., 0., 0.])
-        jacobian = np.eye(3, 6)
+        jacobian = 0.3 * np.eye(3, 6)
         with patch("policy.skills.flange_jacobian", side_effect=[np.zeros((3, 6))] * 3 + [jacobian]):
             for _ in range(3):
                 last = limiter.step(joints, target)
@@ -268,6 +330,70 @@ class EvaluationTest(unittest.TestCase):
         np.testing.assert_allclose(last, target)
         self.assertLessEqual(np.max(np.abs(current - last)), 0.020 + 1e-10)
         self.assertLessEqual(np.linalg.norm(jacobian @ (current - last)), 2.0 * 0.05**2 + 1e-10)
+
+    def test_motion_limiter_hard_caps_at_changed_pose_without_exceeding_slew(self):
+        from unittest.mock import patch
+
+        import numpy as np
+
+        from policy.skills import MotionLimiter
+
+        limiter = MotionLimiter()
+        joints = np.zeros(6)
+        previous_jacobian = 0.1 * np.eye(3, 6)
+        current_jacobian = np.diag([0.29, 0.07, 0.29]) @ np.eye(3, 6)
+        with patch("policy.skills.flange_jacobian", side_effect=[previous_jacobian] * 3 + [current_jacobian]):
+            for _ in range(3):
+                last = limiter.step(joints, [0.05, 0., 0., 0., 0., 0.])
+            current = limiter.step(joints + last, [0.05, 0.05, 0., 0., 0., 0.])
+        self.assertGreater(np.linalg.norm(current_jacobian @ last), 0.22 * 0.05)
+        self.assertLessEqual(np.linalg.norm(current_jacobian @ current), 0.22 * 0.05 + 1e-10)
+        self.assertLessEqual(np.linalg.norm(current_jacobian @ (current - last)), 2.0 * 0.05**2 + 1e-10)
+        self.assertLessEqual(np.max(np.abs(current - last)), 0.020 + 1e-10)
+
+    def test_servo_guard_scales_each_flange_command_and_limits_tracking_error(self):
+        import numpy as np
+        from rc_engine.embodiment import HOME_Q
+
+        from policy.skills import MotionLimiter, TRACKING_ANGLE, flange_jacobian
+
+        joints = np.array(HOME_Q)
+        delta = np.full(6, 0.05)
+        jac = flange_jacobian(joints)
+        self.assertGreater(np.linalg.norm(jac @ delta) / 0.05, 0.5)
+        motion = MotionLimiter()
+        first = motion.guard_chunk(joints, np.zeros(6), 0, [delta] * 4, 0.5)
+        self.assertGreater(np.linalg.norm(jac @ first[0]) / 0.05, 0.22)
+        self.assertLessEqual(np.linalg.norm(jac @ first[0]) / 0.05, 0.5 + 1e-10)
+        np.testing.assert_allclose(motion.targets[2], joints + first[0] + first[1])
+        prefix_target = motion.targets[2].copy()
+        motion.guard_chunk(joints, np.zeros(6), 2, [delta], 0.5)
+        np.testing.assert_array_equal(motion.targets[0], prefix_target)
+        for step in range(3, 30):
+            [command] = motion.guard_chunk(joints, np.zeros(6), step, [delta], 0.5)
+            self.assertLessEqual(np.linalg.norm(jac @ command) / 0.05, 0.5 + 1e-10)
+        self.assertTrue(np.all(np.abs(motion.targets[-1] - joints) <= TRACKING_ANGLE + 1e-10))
+
+    def test_servo_guard_blocks_joint_and_box_plane_crossings(self):
+        import numpy as np
+        from rc_engine.embodiment import HOME_Q
+
+        from policy.skills import MotionLimiter, box_safe
+
+        def guarded_target(q, request):
+            [delta] = MotionLimiter().guard_chunk(q, np.zeros(6), 0, [request], 0.5)
+            return q + delta
+
+        elbow = np.array(HOME_Q)
+        elbow[2] = np.deg2rad(-31.6)
+        request = np.array([0, 0, 0.05, 0, 0, 0])
+        self.assertFalse(box_safe(elbow + request))
+        self.assertLess(guarded_target(elbow, request)[2], np.deg2rad(-30))
+        joints = np.array([-2.286, -2.897, -2.356, 1.727, 1.113, -0.548])
+        request = np.array([0.05, 0, 0, 0, 0, 0])
+        self.assertTrue(box_safe(joints))
+        self.assertFalse(box_safe(joints + request))
+        self.assertTrue(box_safe(guarded_target(joints, request)))
 
     def test_expert_ik_keeps_negative_elbow_branch(self):
         import numpy as np
@@ -300,7 +426,7 @@ class EvaluationTest(unittest.TestCase):
             jacr[:] = np.eye(6)[3:]
 
         expert.m, expert.ikd, expert.tip = Mock(), Mock(), 0
-        with patch("tools.expert.mujoco.mj_jacSite", side_effect=jac_site):
+        with patch("mujoco.mj_jacSite", side_effect=jac_site):
             actual = expert.ik(q, target, np.eye(3), iters=35)
         self.assertEqual(expert.fk.call_count, 35)
         short = branch_ik(q, target, np.eye(3), lambda joints: (joints[:3], np.eye(3)), lambda: np.eye(6))
@@ -643,6 +769,7 @@ class EvaluationTest(unittest.TestCase):
         expert.go([0, 0], 0, np.eye(3), 1.0, hold=1, transit=True)
         self.assertEqual([call.kwargs["noisy"] for call in expert.step.call_args_list], [True, False, False])
 
+
     def test_expert_audit_trace_keeps_terminal_submitted_action_and_target_distinct(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
@@ -711,6 +838,7 @@ class EvaluationTest(unittest.TestCase):
                   for i, cam in enumerate(CAMS)}
         expert = Expert.__new__(Expert)
         expert.square_frames = 0
+        expert.audit_trace = True
         np.testing.assert_array_equal(expert.frames(frames), pixels({"images": encode_policy_images(frames, 90)}))
 
     @unittest.skipUnless(os.environ.get("RC_TEST_ORACLE_TRACE") and os.environ.get("RC_TEST_ENGINE"),
@@ -777,6 +905,206 @@ class EvaluationTest(unittest.TestCase):
             image = Image.open(io.BytesIO(base64.b64decode(black["images"]["wrist"])))
             self.assertEqual(image.size, (16, 9))
             self.assertEqual(image.getextrema(), ((0, 0), (0, 0), (0, 0)))
+
+    def test_expert_records_clean_command_before_advancing_with_noise(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.skills import Expert
+
+        expert = Expert.__new__(Expert)
+        expert.box_preview, expert.record, expert.noise = True, False, 0.03
+        expert.raw, expert.steps = object(), 12
+        expert.rng = Mock()
+        expert.rng.normal.return_value = np.full(6, 0.03)
+        clean, executed = np.full(6, 0.002), np.full(6, 0.003)
+        expert.safe_step = Mock(side_effect=[(clean, None), (executed, None)])
+        expert.advance = Mock()
+        expert.recorder = Mock()
+
+        def capture(current, delta, grip):
+            expert.advance.assert_not_called()
+            self.assertEqual((current.steps, grip), (12, 1.0))
+            np.testing.assert_array_equal(delta, clean)
+
+        expert.recorder.capture.side_effect = capture
+        expert.step(np.zeros(6), 1.0, noisy=True)
+        expert.recorder.capture.assert_called_once()
+        np.testing.assert_array_equal(expert.advance.call_args.args[0], executed)
+
+    def test_expert_labels_vertical_placement_descent(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.skills import Expert
+
+        expert = Expert.__new__(Expert)
+        expert.env = Mock()
+        expert.env.seated_pose.return_value = np.zeros(3), np.eye(3)
+        expert.env.part_pose.return_value = np.zeros(3), np.eye(3)
+        expert.env._tray_slots.return_value = {}
+        expert.env.task.part.return_value.part.length = 0.05
+        expert.palm = Mock(return_value=(np.zeros(3), np.eye(3)))
+        expert.go = Mock()
+        expert.align_bolt = expert.approach_washer_bore = expert.orient_for_descent = Mock()
+        expert.release = Mock()
+        goal = SimpleNamespace(on=None, pose="standing")
+
+        expert.place_washer("washer", goal)
+        self.assertEqual(expert.go.call_args_list[1].kwargs["label"].split()[0], "lower")
+        expert.go.reset_mock()
+        expert.place_vertical_bolt("bolt", goal)
+        self.assertEqual(expert.go.call_args.kwargs["label"].split()[0], "lower")
+        expert.go.reset_mock()
+        goal.on, goal.pose = "washer", None
+        expert.place_vertical_bolt("bolt", goal)
+        self.assertEqual([call.kwargs["label"].split()[0] for call in expert.go.call_args_list[-2:]],
+                         ["insert", "insert"])
+
+    def test_expert_retries_a_missed_washer_pickup(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, call
+
+        import numpy as np
+
+        from policy.skills import Expert
+
+        expert = Expert.__new__(Expert)
+        expert.env = Mock()
+        expert.env._parts = {"washer": SimpleNamespace(part=SimpleNamespace(shape="washer"))}
+        expert.palm = Mock(return_value=(np.zeros(3), np.eye(3)))
+        expert._grasp_part = Mock(return_value=True)
+        expert.go = Mock()
+        for height, picked in ((0.10, True), (0.01, False)):
+            with self.subTest(picked=picked):
+                expert.env.part_pose.side_effect = [(np.array([0, 0, z]), np.eye(3))
+                                                   for z in (0.0, 0.0, 0.0, height)]
+                expert._grasp_part.reset_mock()
+                expert.go.reset_mock()
+                self.assertIs(expert.pick("washer"), picked)
+                self.assertEqual(expert._grasp_part.call_args_list, [call("washer", 0.0), call("washer", 0.0)])
+                expert.go.assert_called_once()
+                self.assertEqual(expert.go.call_args.kwargs["label"], "reopen")
+
+    def test_expert_washer_retry_keeps_descend_and_close_above_table(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.skills import EXPERT_TABLE_Z, Expert
+
+        expert = Expert.__new__(Expert)
+        expert.env = Mock()
+        expert.env._parts = {"washer": SimpleNamespace(part=SimpleNamespace(shape="washer"))}
+        expert.env.part_pose.return_value = np.zeros(3), np.eye(3)
+        expert.palm = Mock(return_value=(np.zeros(3), np.eye(3)))
+        expert.pad_tip = 0.15
+        expert.go = Mock()
+
+        self.assertFalse(expert.pick("washer"))
+        grasp_heights = [call.args[1] for call in expert.go.call_args_list
+                         if call.kwargs["label"] in ("descend", "close")]
+        self.assertEqual(len(grasp_heights), 4)
+        np.testing.assert_allclose(grasp_heights, EXPERT_TABLE_Z + expert.pad_tip + 0.001)
+
+    def test_expert_eval_uses_default_safety_without_an_opt_in_flag(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from unittest.mock import Mock, patch
+
+        from . import expert_eval
+
+        env = Mock()
+        expert_type = expert_eval.Expert
+        expert = expert_type("bolt_to_tray", 0, env=env)
+        self.assertTrue(expert.safe_path_ik)
+        with patch("sys.argv", ["expert_eval", "--help"]), redirect_stdout(StringIO()) as output:
+            with self.assertRaises(SystemExit) as error:
+                expert_eval.main()
+        self.assertEqual(error.exception.code, 0)
+        self.assertNotIn("--a4979fc-guard", output.getvalue())
+
+        expert.success, expert.score, expert.steps, expert.protective_stop = True, 42.0, 100, None
+        expert.run = Mock()
+        catalog = Mock()
+        with patch("sys.argv", ["expert_eval", "--seeds", "0-0"]), patch.multiple(
+            expert_eval, Expert=Mock(return_value=expert), PUBLIC=("bolt_to_tray",),
+            MOCK=("mock",), builtin_catalog=Mock(return_value=catalog), load_packs=Mock(),
+        ), redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            expert_eval.main()
+            expert_eval.Expert.assert_any_call("bolt_to_tray", noise=0, record=False, debug=False,
+                                               catalog=catalog, max_steps=1200, headless=True)
+
+    def test_expert_inserts_m24_bolt_with_decoys(self):
+        from rc_engine.packs import load_packs
+        from rc_engine.tasks import builtin_catalog
+
+        from tools.expert import Expert
+
+        catalog = builtin_catalog()
+        load_packs(PACK, catalog)
+        expert = Expert("mock_m24_hole_decoy", 0, False, False, catalog=catalog, max_steps=1200, headless=True)
+        try:
+            self.assertEqual(expert.run(9001), "success")
+            self.assertIsNone(expert.protective_stop)
+        finally:
+            expert.env.close()
+
+    def test_expert_chooses_an_approach_for_a_washer_bore(self):
+        from rc_engine.packs import load_packs
+        from rc_engine.tasks import builtin_catalog
+
+        from tools.expert import Expert
+
+        catalog = builtin_catalog()
+        load_packs(PACK, catalog)
+        expert = Expert("mock_bolt_on_washer", 0, False, False, catalog=catalog, max_steps=1200, headless=True)
+        try:
+            self.assertEqual(expert.run(9000), "success")
+            self.assertIsNone(expert.protective_stop)
+        finally:
+            expert.env.close()
+
+    def test_expert_replaces_a_rejected_washer_bore_waypoint(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.skills import Expert
+
+        expert = Expert.__new__(Expert)
+        start, target, above = np.zeros(3), np.array([0.01, 0, 0]), np.array([0.02, 0, 0])
+        frame = np.eye(3)
+        expert.env = Mock()
+        expert.env.part_pose.return_value = start, frame
+        expert.palm = Mock(return_value=(start, frame))
+        expert.m = SimpleNamespace(jnt_range=np.tile([-2, 2], (6, 1)))
+        expert.q_tgt = np.zeros(6)
+        expert.ikd = SimpleNamespace(qpos=expert.q_tgt)
+        expert.forearm_wrist_geoms = Mock(return_value=(0, 1))
+        expert.go = Mock()
+
+        def ik(q, p, r, *, iters):
+            return np.r_[p, 0.0, 0.0, 0.0]
+
+        def fk(q):
+            expert.ikd.qpos = q
+            return q[:3], frame
+
+        expert.ik, expert.fk = ik, fk
+        with patch("mujoco.mj_geomDistance", side_effect=lambda m, d, a, b, limit, out:
+                   0.0 if np.isclose(d.qpos[0], above[0]) else limit):
+            expert.approach_washer_bore("bolt", target, above)
+
+        self.assertEqual(expert.go.call_count, 2)
+        for call in expert.go.call_args_list:
+            np.testing.assert_array_equal(np.r_[call.args[0], call.args[1]], start)
+
 
     def test_expert_threads_bolt_through_washer(self):
         from rc_engine.packs import load_packs
@@ -902,6 +1230,179 @@ class EvaluationTest(unittest.TestCase):
         np.testing.assert_array_equal(targets[0, 2:, :6], 0)
         np.testing.assert_array_equal(targets[0, 1:, 6], 1)
         np.testing.assert_array_equal(targets[2, 1:, 6], 0)
+
+    def test_recorder_v2_idle_gaps_bound_training_chunks_without_splitting_episode(self):
+        import numpy as np
+
+        from tools.recorder_v2 import IdleGate
+        from tools.train_bc import chunk_targets, contiguous_chunk_mask, load
+
+        gate = IdleGate()
+        rows = [gate.step([0.0] * 6, 0.0, "close", holding=True) for _ in range(9)]
+        self.assertEqual(rows, [(False, True)] + [(True, True)] * 5 + [(True, False)] * 3)
+        self.assertEqual(json.dumps({"raw_idle": sum(idle for idle, _ in rows)}), '{"raw_idle": 8}')
+        self.assertEqual(gate.step([0.0] * 6, 1.0, "release", holding=True), (False, True))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "episode.npz"
+            np.savez(path, imgs=np.zeros((3, 144, 256, 9), np.uint8), props=np.zeros((3, 7)),
+                     acts=np.full((3, 7), 0.05), eps=np.full(3, 60000), instr=np.full(3, "Seat the nut."),
+                     step=[3, 4, 10], chunk_start=[True, False, True])
+            data = load([path])
+        self.assertEqual(data["imgs"].shape, (3, 54, 96, 9))
+        np.testing.assert_array_equal(data["eps"], [0, 0, 0])
+        segments = np.cumsum(data["chunk_start"])
+        np.testing.assert_array_equal(chunk_targets(data["acts"], segments)[:2, :3, 0], [[1, 1, 0], [1, 0, 0]])
+        np.testing.assert_array_equal(contiguous_chunk_mask(segments)[:, :3],
+                                      [[True, True, False], [True, False, False], [True, False, False]])
+
+    def test_recorder_v2_keeps_small_transit_commands(self):
+        from tools.recorder_v2 import IDLE_RAD, IdleGate
+
+        gate = IdleGate()
+        delta = [IDLE_RAD / 2] * 6
+        rows = [gate.step(delta, 0.0, "carry", holding=False) for _ in range(12)]
+        self.assertEqual(rows, [(False, True)] + [(True, True)] * 11)
+        holds = [gate.step(delta, 0.0, "carry", holding=True) for _ in range(6)]
+        self.assertEqual(holds, [(True, True)] * 5 + [(True, False)])
+        self.assertEqual(gate.step(delta, 0.0, "carry", holding=False), (True, True))
+
+    def test_recorder_v2_probe_renders_saved_physics_not_live_state(self):
+        from unittest.mock import patch
+
+        import mujoco
+        import numpy as np
+        from rc_engine.tasks import builtin_catalog
+
+        from tools.recorder_v2 import frames, render_state
+
+        env = builtin_catalog().make("bolt_to_tray")
+        try:
+            model, data = env.model, env.data
+            env._refresh_scene_kinematics()
+            spec = mujoco.mjtState.mjSTATE_INTEGRATION
+            saved = np.empty(mujoco.mj_stateSize(model, spec))
+            mujoco.mj_getState(model, data, saved, spec)
+            camera = model.camera("wrist").id
+
+            def sample_pose(render_data, _camera, size):
+                return np.broadcast_to(render_data.cam_xpos[camera], (*size[::-1], 3)).copy()
+
+            with patch.object(env, "_grab", side_effect=sample_pose):
+                expected = frames(env)
+                data.qpos[0] += 0.2
+                env._refresh_scene_kinematics()
+                self.assertFalse(np.array_equal(frames(env), expected))
+                np.testing.assert_array_equal(render_state(env, saved), expected)
+        finally:
+            env.close()
+
+    def test_recorder_v2_official_instruction_pool_contains_no_metric_skus(self):
+        from .training_pack import pack
+
+        tasks = pack(official_instructions=True)["tasks"]
+        self.assertEqual(len(tasks), 18)
+        for task in tasks:
+            for instruction in task["instructions"]:
+                self.assertNotRegex(instruction, r"\b[Mm]\d")
+                self.assertEqual("then" in instruction, task["ordered"])
+
+    def test_recorder_v2_only_reads_shards_listed_by_matching_receipts(self):
+        import numpy as np
+        from rc_engine.cell import BASE_Z
+
+        from .recording_schema import archive_paths
+        from tools.train_pose import parts_for, read_split
+
+        task = "train_stand_0"
+        path = f"shards/{task}/60000.npz"
+        provenance = dict(engine_commit="engine", expert_commit="expert", policy_image="image", render_backend="egl")
+        row = dict(task=task, kept=1, files=[path], seed_range=[60000, 60002], **provenance)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / path).parent.mkdir(parents=True)
+            (root / path).touch()
+            (root / path).with_name("60001.npz").touch()
+            receipt = root / "receipts" / f"{task}.json"
+            receipt.parent.mkdir()
+            receipt.write_text(json.dumps(row))
+            (root / "dataset.json").write_text(json.dumps(dict(schema_version=2, tasks=[row], **provenance)))
+            self.assertEqual(archive_paths(root), [root / path])
+            images = np.zeros((2, 144, 256, 9), dtype=np.uint8)
+            images[..., :3], images[..., 3:6], images[..., 6:] = 1, 2, 3
+            np.savez(root / path, imgs=images, props=np.zeros((2, 7), dtype=np.float32), step=[0, 8],
+                     part_id=[["nut_m24", "bolt_m24x80"]] * 2, part_clutter=[[False, True]] * 2,
+                     part_pose=np.broadcast_to([0.1, 0.2, BASE_Z + 0.3, 1, 0, 0, 0], (2, 2, 7)))
+            self.assertEqual(parts_for(root), ["nut_m24"])
+            data, _ = read_split(root, ["nut_m24", "bolt_m24x80"])
+            np.testing.assert_array_equal(data["images"][:, :, 0, 0, 0], [[2, 1, 3]] * 2)
+            np.testing.assert_allclose(data["xyz"][:, 0], [[0.1, 0.2, 0.3]] * 2)
+            np.testing.assert_array_equal(data["axis"][:, 0], [[0, 0, 1]] * 2)
+            np.testing.assert_array_equal(data["seen"], [[True, False]] * 2)
+            np.testing.assert_array_equal(data["ignore"], [[False, True]] * 2)
+            np.testing.assert_array_equal(data["mode"], [0, 1])
+            self.assertFalse(data["goal"].any())
+            receipt.write_text(json.dumps({**row, "engine_commit": "different"}))
+            with self.assertRaisesRegex(ValueError, "does not match the collection card"):
+                archive_paths(root)
+
+    def test_current_only_pose_checkpoint_cannot_drive_camera_policy(self):
+        from unittest.mock import patch
+
+        import torch
+
+        from policy.camera import CameraPolicy
+        from policy.pose_estimator import PoseEstimator
+        from tools import train_pose
+
+        data = dict(images=torch.zeros((1, 3, 32, 32, 3), dtype=torch.uint8), joints=torch.zeros(1, 6),
+                    goal=torch.tensor([False]), mode=torch.tensor([0]), xyz=torch.zeros(1, 1, 3),
+                    axis=torch.tensor([[[0., 0., 1.]]]), seen=torch.tensor([[True]]),
+                    ignore=torch.tensor([[False]]))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            out = root / "weights"
+            argv = ["train_pose", "--train", str(root / "train"), "--heldout", str(root / "heldout"),
+                    "--out", str(out), "--steps", "1", "--batch", "1"]
+            with (patch("sys.argv", argv), patch.object(train_pose, "parts_for", return_value=["nut_m24"]),
+                  patch.object(train_pose, "read_split", return_value=(data, {})),
+                  patch.object(train_pose, "metrics", return_value={})):
+                train_pose.main()
+            self.assertIs(json.loads((out / "pose.json").read_text())["supports_goal"], False)
+            estimator = PoseEstimator(out, device="cpu")
+            with self.assertRaisesRegex(ValueError, "not trained on goal views"):
+                estimator.estimate({}, goal=True)
+            with patch.dict(os.environ, {"RC_WEIGHTS_DIR": str(out)}):
+                with self.assertRaisesRegex(ValueError, "requires a pose checkpoint trained on goal views"):
+                    CameraPolicy().load()
+
+    def test_keypoint_checkpoint_goal_support_uses_training_counts(self):
+        from unittest.mock import patch
+
+        from safetensors.torch import save_file
+
+        from policy.camera import CameraPolicy
+        from policy.keypoints import KeypointNet
+        from policy.pose_estimator import PoseEstimator
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            save_file(KeypointNet(1).state_dict(), root / "pose.safetensors")
+            with patch.dict(os.environ, {"RC_WEIGHTS_DIR": directory}):
+                for count in (0, 2):
+                    with self.subTest(goal_samples=count):
+                        (root / "pose.json").write_text(json.dumps({
+                            "method": "keypoints-v2", "parts": ["nut_m24"], "train_samples": {"goal": count},
+                            "heldout_samples": {"goal": 2},
+                        }))
+                        estimator = PoseEstimator(root, device="cpu")
+                        self.assertIs(estimator.supports_goal, count > 0)
+                        if count:
+                            CameraPolicy().load()
+                        else:
+                            with self.assertRaisesRegex(ValueError, "not trained on goal views"):
+                                estimator.estimate({}, goal=True)
+                            with self.assertRaisesRegex(ValueError, "requires a pose checkpoint trained on goal views"):
+                                CameraPolicy().load()
 
     def test_one_cycle_accepts_short_training_runs(self):
         import math
