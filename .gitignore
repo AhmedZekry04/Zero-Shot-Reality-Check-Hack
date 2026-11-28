@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+build/
+*.egg-info/
+.venv/
+venv/
+
+# NEVER commit weights to this repo — they live on Hugging Face.
+weights/
+*.pt
+*.safetensors
+*.ckpt
+
+# Archives are rejected at submission (and the contestant pack zip lives here locally)
+*.zip

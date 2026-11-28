@@ -1,0 +1,559 @@
+"""Camera-only assembly using the in-policy manipulation skills."""
+import base64
+from dataclasses import replace
+import re
+from threading import Lock
+from time import perf_counter
+
+import numpy as np
+from rc_sdk.policy import Policy as BasePolicy
+from scipy.spatial.transform import Rotation
+
+from .camera import CameraPlanner, WaypointTimeout, _Move
+from .fixture_pose import seat_observations
+from .instruction_parser import PartObservation, parse_instruction
+from .pose_estimator import frame_triplet
+from .scene_perception import PartPose, ScenePerception
+from .skills import (
+    CLOSING_LOCAL, DOWN, J1_RANGE, J3_RANGE, TABLE_Z, UP, MotionLimiter, arm_box_margin, arm_box_path_margin,
+    axis_turn, grasp_target,
+    ROBOT_HOME_Q, limit_joint_step, palm_kinematics, yaw,
+)
+from .topdown import inventory as topdown_inventory, merge as topdown_merge
+
+MIN_CONFIDENCE = 0.50
+# Active perception: at HOME the parked gripper hides parts from the left camera and the wrist camera sees the
+# spawn area only cut off at the bottom edge, so part recall is ~50%. Re-detect from a survey pose above the parts.
+SURVEY_HEIGHT = 0.40                       # palm above the tabletop during the survey (m)
+SURVEY_DEFAULT_XY = np.array([0.70, -0.33])  # spawn side of the nominal cell, robot base frame (m)
+SURVEY_VIEWS = (np.array([0.70, -0.33]), np.array([0.70, -0.45]))  # two views: parts occluded in one are clear in the other
+SURVEY = __import__("os").environ.get("ZS_SURVEY", "1") != "0"  # A/B switch for evaluation; on by default
+TOPDOWN = __import__("os").environ.get("ZS_TOPDOWN", "1") != "0"  # classical wrist inventory (policy/topdown.py)
+DIAG = __import__("os").environ.get("ZS_DIAG", "0") == "1"  # evaluation-only logging
+CARRIED_REFINE = __import__("os").environ.get("ZS_CARRIED_REFINE", "1") != "0"
+ACT_BUDGET = 90.0
+STOP_PLANNING = 85.0
+FLANGE_SPEED_CAP = 0.50
+_FAST = __import__("os").environ.get("ZS_FAST", "1") != "0"
+LINEAR_STEP, ANGULAR_STEP, JOINT_STEP = (0.015, 0.06, 0.04) if _FAST else (0.006, 0.04, 0.02)  # per 50 ms step
+ORDER_WORDS = re.compile(r"\\b(then|before|after|first|followed)\\b", re.I)
+FLAT_HEIGHT = {"nut_m24": 0.01075, "nut_m30": 0.0128, "nut_m36": 0.0155, "washer_m33": 0.003}
+
+
+def _usable(poses):
+    return {p.part.part_id: p for p in poses
+            if p.probability >= MIN_CONFIDENCE and np.isfinite(p.part.position).all()}
+
+
+def _merge_detections(home, survey):
+    """Union of HOME and survey detections; the survey view wins unless it is clearly less confident."""
+    merged = dict(home)
+    for sku, pose in survey.items():
+        old = merged.get(sku)
+        if old is None or pose.probability >= old.probability - 0.05:
+            merged[sku] = pose
+    return merged
+
+
+def _wrist_rgb(obs):
+    import cv2
+    data = np.frombuffer(base64.b64decode(obs["images"]["wrist"]), np.uint8)
+    return cv2.cvtColor(cv2.imdecode(data, cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
+
+
+def _topdown_detections(obs, fixture):
+    return topdown_inventory(_wrist_rgb(obs), obs["proprio"]["joint_pos"], fixture=fixture)
+
+
+def _topdown_poses(obs, fixture, *, detections=None):
+    """Measured inventory from the wrist camera, as PartPose objects keyed by SKU (best score per SKU)."""
+    found = {}
+    dets = _topdown_detections(obs, fixture) if detections is None else detections
+    for det in sorted(dets, key=lambda d: -d.score):
+        kind, size, length = re.fullmatch(r"(bolt|nut|washer)_m(\d+)(?:x(\d+))?", det.sku).groups()
+        observation = PartObservation(det.sku, kind, int(size), tuple(float(v) for v in det.position),
+                                      int(length) if length else None)
+        found.setdefault(det.sku, PartPose(observation, np.asarray(det.axis, float), det.yaw, 0.6 + 0.4 * det.score))
+    return found
+
+
+def _combine(learned, measured):
+    """Measured (top-down) detections win; a learned detection survives only where nothing was measured nearby."""
+    out = dict(measured)
+    for sku, pose in learned.items():
+        xy = np.asarray(pose.part.position, float)[:2]
+        if not np.isfinite(xy).all() or sku in out or any(
+                np.linalg.norm(xy - np.asarray(m.part.position, float)[:2]) < 0.035 for m in measured.values()):
+            continue
+        out[sku] = replace(pose, probability=min(pose.probability, 0.55))
+    for sku, m in list(out.items()):
+        if m.part.kind != "bolt":
+            continue
+        xy = np.asarray(m.part.position, float)[:2]
+        for pose in learned.values():
+            if (pose.part.kind == "bolt" and pose.axis is not None and np.isfinite(pose.axis).all() and pose.axis[2] < -0.85
+                    and np.linalg.norm(np.asarray(pose.part.position, float)[:2] - xy) < 0.07):
+                out[sku] = replace(m, axis=np.asarray(pose.axis, float),
+                                   part=replace(m.part, position=tuple(pose.part.position)))
+                break
+    return out
+
+
+def _survey_xy(poses):
+    points = [np.asarray(p.part.position, dtype=float)[:2] for p in poses
+              if p.probability >= MIN_CONFIDENCE and np.isfinite(p.part.position).all()]
+    xy = np.mean(points, axis=0) if points else SURVEY_DEFAULT_XY
+    return np.clip(xy, [0.45, -0.50], [0.85, 0.10])
+
+
+def _ik(q0, position, rotation, iterations=150):
+    """Damped least squares on the analytic palm kinematics; returns (joints, residual)."""
+    q = np.array(q0, float)
+    err = np.full(6, np.inf)
+    for _ in range(iterations):
+        p, r, jac = palm_kinematics(q)
+        err = np.r_[position - p, 0.5 * sum(np.cross(r[:, i], rotation[:, i]) for i in range(3))]
+        if np.linalg.norm(err) < 1e-4:
+            break
+        q = q + jac.T @ np.linalg.solve(jac @ jac.T + 1e-3 * np.eye(6), err)
+    return q, float(np.linalg.norm(err))
+
+
+def _pose_margin(q0, poses):
+    """Worst safety margin (m, or rad scaled) reaching `poses` in sequence from q0; -inf if unreachable/unsafe."""
+    worst, q = np.inf, np.array(q0, float)
+    for position, rotation in poses:
+        q_next, residual = _ik(q, position, rotation)
+        if residual > 3e-3:
+            return -np.inf
+        joint_margin = min(q_next[0] - J1_RANGE[0], J1_RANGE[1] - q_next[0],
+                           q_next[2] - J3_RANGE[0], J3_RANGE[1] - q_next[2]) * 0.3
+        worst = min(worst, joint_margin, arm_box_margin(q_next), arm_box_path_margin(q, q_next))
+        q = q_next
+    return worst
+
+
+def _axis(part):
+    if part.axis is not None:
+        return part.axis if np.isfinite(part.axis).all() else None
+    height = FLAT_HEIGHT.get(part.part.part_id)
+    if height is not None and abs(part.part.position[2] - TABLE_Z - height) <= 0.010:
+        return UP
+    return None
+
+
+def _destination(step, item, seats, support, fixture, grasp_axis):
+    seat = seats.get(step.target_seat_id)
+    if step.on_part_id and support is None:
+        return None
+    if seat is None:
+        if support is None or item.kind != "washer" or support.part.kind != "bolt":
+            return None
+        axis = _axis(support)
+        if axis is None or axis[2] > -0.85 or support.part.length_mm is None:
+            return None
+        center = np.asarray(support.part.position) + abs(support.part.length_mm / 2000
+                                                         - support.part.size_mm * 0.00032) * axis
+        return center + 0.003 * UP, UP, None
+    center = np.asarray(seat.position).copy()
+    if item.kind == "bolt":
+        length = item.length_mm / 1000
+        head = 0.64 * item.size_mm / 1000
+        if seat.kind == "hole_vertical":
+            center[2] += 0.5 * (length - head) + (0.006 if support is not None else 0.0)
+            return center, UP, None
+        if seat.kind == "tray" and step.pose == "standing":
+            return center + 0.5 * (length + head) * UP, DOWN, None
+        if seat.kind == "tray":
+            axis = yaw(fixture[2])[:, 1]
+            if axis @ grasp_axis < 0:
+                axis = -axis
+            return center + 0.0008 * item.size_mm * UP, axis, None
+    height = FLAT_HEIGHT.get(item.part_id)
+    if height is None:
+        return None
+    if seat.kind == "hex_pocket" and item.kind == "nut":
+        return center + (height - 0.017) * UP, UP, fixture[2] + np.pi / 6
+    if seat.kind in ("tray", "hole_vertical") and item.kind == "washer":
+        return center + height * UP, UP, None
+    return None
+
+
+class AssemblyPlanner(CameraPlanner):
+    def __init__(self, perception):
+        super().__init__(None)
+        self.perception = perception
+        self.stop_reason = None
+
+    def _frames(self, obs):
+        native_wrist = getattr(self.perception, "native_wrist", False) is True
+        return frame_triplet(obs["images"], native_wrist=native_wrist)
+
+    def _command_delta(self, _joints, waypoint):
+        position, rotation, jacobian = palm_kinematics(self.commanded)
+        linear = waypoint.position - position
+        angular = Rotation.from_matrix(waypoint.rotation @ rotation.T).as_rotvec()
+        linear *= min(0.5, LINEAR_STEP / max(np.linalg.norm(linear), 1e-9))
+        angular *= min(0.5, ANGULAR_STEP / max(np.linalg.norm(angular), 1e-9))
+        delta = jacobian.T @ np.linalg.solve(jacobian @ jacobian.T + 1e-4 * np.eye(6),
+                                            np.r_[linear, angular])
+        return limit_joint_step(delta, JOINT_STEP)
+
+    def _stop(self, reason):
+        if self.stop_reason is None:
+            self.stop_reason = reason
+            print(f"[assembly] episode={self.episode} hold={reason}", flush=True)
+            if DIAG and self.waypoint is not None:
+                print(f"[diag] hold at waypoint pos={np.round(self.waypoint.position, 3).tolist()} grip={self.waypoint.grip}",
+                      flush=True)
+
+    def _note(self, reason):
+        """Record a step failure without ending the episode (later steps still earn partial credit)."""
+        self.failures.append(reason)
+        print(f"[assembly] episode={self.episode} step_failed={reason}", flush=True)
+        self.stop_reason = None
+
+    def _abandon(self, obs):
+        """After a failed step: lift clear and open the gripper so the next step starts empty-handed."""
+        palm, rotation, _ = palm_kinematics(obs["proprio"]["joint_pos"])
+        lift = palm.copy()
+        lift[2] = max(palm[2], TABLE_Z + 0.20)
+        obs = yield _Move(lift, rotation, float(obs["proprio"]["gripper"] > 0.5))
+        obs = yield _Move(lift, rotation, 1.0, hold=8)
+        return obs
+
+    def _survey(self, obs, xy):
+        """Palm-down survey pose (HOME orientation, gripper open) ~0.40 m above xy; returns the settled obs."""
+        rotation = palm_kinematics(ROBOT_HOME_Q)[1]
+        point = np.array([xy[0], xy[1], TABLE_Z + SURVEY_HEIGHT])
+        obs = yield _Move(point, rotation, 1.0, tolerance=0.02)
+        obs = yield _Move(point, rotation, 1.0, hold=3)
+        return obs
+
+    def _refine_topdown(self, obs, part):
+        """Re-measure `part` from the hover view; same kind, nearest within 3 cm of the expected position."""
+        if not TOPDOWN:
+            return None
+        try:
+            measured = _topdown_poses(obs, None).values()
+        except Exception:
+            return None
+        expected = np.asarray(part.part.position, float)[:2]
+        near = [m for m in measured if m.part.kind == part.part.kind
+                and np.linalg.norm(np.asarray(m.part.position, float)[:2] - expected) < 0.03]
+        if not near:
+            return None
+        best = min(near, key=lambda m: np.linalg.norm(np.asarray(m.part.position, float)[:2] - expected))
+        # keep the planned identity (SKU) and confidence; take the measured pose
+        return replace(part, part=replace(part.part, position=best.part.position), axis=best.axis,
+                       yaw_rad=best.yaw_rad if best.yaw_rad is not None else part.yaw_rad)
+
+    def _sequence(self, obs):
+        self.stop_reason = None
+        self.failures = []
+        try:
+            current, seats, goal = self.perception.start(obs)
+        except (OSError, KeyError, ValueError):
+            self._stop("invalid_images_or_perception")
+            return
+        # Survey: move the palm above the parts and detect again with unobstructed views.
+        self._survey_point = SURVEY_VIEWS[0]
+        if SURVEY:
+            try:
+                learned, views = {p.part.part_id: p for p in current}, []
+                for point in SURVEY_VIEWS if TOPDOWN else SURVEY_VIEWS[:1]:
+                    obs = yield from self._survey(obs, point)
+                    learned = _merge_detections(learned, self.perception.coarse(self._frames(obs),
+                                                                                obs["proprio"]["joint_pos"]))
+                    if TOPDOWN:
+                        views.append(_topdown_detections(obs, self.perception.fixture))
+                measured = _topdown_poses(obs, None, detections=topdown_merge(*views)) if views else {}
+                current = list(_combine(learned, measured).values())
+            except (OSError, KeyError, ValueError):
+                pass  # keep the HOME detections
+        current, goal = _usable(current), _usable(goal)
+        steps = parse_instruction(obs["instruction"], [p.part for p in current.values()], seats,
+                                  [p.part for p in goal.values()],
+                                  goal_motion=getattr(self.perception, "goal_motion", None))
+        if DIAG:
+            seen = {k: (round(p.probability, 2), None if p.axis is None else [round(float(x), 2) for x in p.axis],
+                        None if p.yaw_rad is None else round(float(p.yaw_rad), 2)) for k, p in current.items()}
+            print(f"[diag] detected={seen} goal={sorted(goal)} plan={[(s.part_id, s.target_seat_id, s.on_part_id, s.pose) for s in steps]}",
+                  flush=True)
+        if not steps:
+            self._stop("no_reliable_plan")
+            return
+        unordered = obs.get("task_id") == "bolt_and_nut_to_fixture" or not ORDER_WORDS.search(obs["instruction"])
+        if unordered and len(steps) > 1:
+            def insertion(s):
+                return s.part_id.startswith("bolt_") and s.target_seat_id.startswith("bore_") and not s.on_part_id
+            steps = [s for s in steps if not insertion(s)] + [s for s in steps if insertion(s)]
+        prior, placed = {}, {}
+        for index, step in enumerate(steps):
+            joints = obs["proprio"]["joint_pos"]
+            if index:
+                if SURVEY:
+                    obs = yield from self._survey(obs, self._survey_point)
+                    joints = obs["proprio"]["joint_pos"]
+                learned = self.perception.coarse(self._frames(obs), joints)
+                measured = _topdown_poses(obs, None) if (SURVEY and TOPDOWN) else {}
+                current = _usable(_combine(learned, measured).values())
+            part = current.get(step.part_id)
+            support = current.get(step.on_part_id)
+            if step.on_part_id in prior:
+                support = support if support is not None and np.linalg.norm(
+                    np.asarray(support.part.position) - prior[step.on_part_id]) < 0.020 else None
+            if step.on_part_id and support is None and step.on_part_id in prior and step.on_part_id in placed:
+                placed_pose = placed[step.on_part_id]
+                support = replace(placed_pose, part=replace(placed_pose.part, position=tuple(prior[step.on_part_id])))
+            if part is None or (step.on_part_id and support is None):
+                self._note("missing_target_or_support")
+                continue
+            failed = False
+            for attempt in range(4):
+                try:
+                    obs, center, retry_part, reason = yield from self._try_step(obs, step, part, support, seats, attempt)
+                except (OSError, KeyError, ValueError):
+                    self._note("invalid_images_or_perception")
+                    failed = True
+                    break
+                except WaypointTimeout:
+                    self._note("waypoint_timeout")
+                    failed = True
+                    break
+                if center is not None:
+                    prior[step.part_id] = center
+                    placed[step.part_id] = part
+                    break
+                if reason is None:          # _try_step already recorded why it gave up
+                    failed = True
+                    break
+                if attempt == 3:
+                    self._note(reason)
+                    failed = True
+                    break
+                if reason == "placement_miss" and not self._can_regrasp(retry_part):
+                    self._note("placement_miss_unsafe_regrasp")
+                    failed = True
+                    break
+                part = retry_part
+                palm, rotation, _ = palm_kinematics(obs["proprio"]["joint_pos"])
+                obs = yield _Move(palm, rotation, 1.0, hold=10)
+                if attempt == 2 or reason == "placement_miss":
+                    raised = palm.copy()
+                    raised[2] = max(palm[2], TABLE_Z + .32)
+                    obs = yield _Move(raised, rotation, 1.0)
+            if failed:
+                try:
+                    obs = yield from self._abandon(obs)
+                except WaypointTimeout:
+                    pass
+        self._stop("plan_complete" if not self.failures else "plan_complete_with_failures")
+
+    def _can_regrasp(self, part):
+        fixture = self.perception.fixture
+        if fixture is None:
+            return False
+        position = np.asarray(part.part.position)
+        local = (position[:2] - fixture[:2]) @ yaw(fixture[2])[:2, :2]
+        # This controller's top-down pickup is calibrated for the bench, not the fixture.
+        return (TABLE_Z <= position[2] <= TABLE_Z + .07
+                and np.any(np.abs(local) > np.array([.125, .115]) + .06))
+
+    def _missed_placement(self, obs, step, center, fixture):
+        frames = self._frames(obs)
+        joints = obs["proprio"]["joint_pos"]
+        candidate = self.perception.coarse(frames, joints).get(step.part_id)
+        if candidate is None or candidate.probability < MIN_CONFIDENCE:
+            return None
+
+        def off_target(part):
+            point = np.asarray(part.part.position)
+            if not np.isfinite(point).all():
+                return False
+            if step.target_seat_id == "tray" and not step.pose and fixture is not None:
+                local = (point[:2] - center[:2]) @ yaw(fixture[2])[:2, :2]
+                return np.any(np.abs(local) > [.058, .12])
+            return np.linalg.norm(point - center) > .03
+
+        if not off_target(candidate):
+            return None
+        observed = self.perception.refine_part(frames, joints, candidate)
+        if observed is not candidate and observed.probability >= MIN_CONFIDENCE and off_target(observed):
+            return observed
+        return None
+
+    def _try_step(self, obs, step, part, support, seats, attempt):
+        joints = obs["proprio"]["joint_pos"]
+        _, reference, _ = palm_kinematics(joints)
+        axis = _axis(part)
+        stack = part.part.kind == "bolt" and bool(step.on_part_id)
+        grasp = grasp_target(step.part_id, np.asarray(part.part.position), axis, reference,
+                             near_head=stack) if axis is not None else None
+        if grasp is None:
+            hover = np.asarray(part.part.position) + 0.20 * UP
+            obs = yield _Move(hover, reference, 1.0)
+        else:
+            target, rotation = grasp
+            obs = yield _Move(target + 0.10 * UP, rotation, 1.0)
+        frames = self._frames(obs)
+        joints = obs["proprio"]["joint_pos"]
+        refined = self._refine_topdown(obs, part) or self.perception.refine_part(frames, joints, part)
+        if attempt and (refined is part or refined.probability < MIN_CONFIDENCE):
+            self._note("unreliable_retry_pose")
+            return obs, None, None, None
+        axis = _axis(refined)
+        _, reference, _ = palm_kinematics(joints)
+        grasp = grasp_target(step.part_id, np.asarray(refined.part.position), axis, reference,
+                             near_head=stack) if axis is not None else None
+        if grasp is None:
+            self._note("unreliable_grasp_orientation")
+            return obs, None, None, None
+        part = refined
+        fixture = self.perception.fixture
+        dest = _destination(step, part.part, {s.seat_id: s for s in seats}, support, fixture, axis)
+        if dest is None:
+            self._note("unresolved_destination")
+            return obs, None, None, None
+        center, desired_axis, desired_yaw = dest
+        if desired_yaw is not None and part.yaw_rad is None:
+            self._note("unreliable_nut_yaw")
+            return obs, None, None, None
+        target, rotation = grasp
+        if attempt == 2:
+            direction = (rotation @ CLOSING_LOCAL).copy()
+            direction[2] = 0.0
+            target = target + .003 * direction
+        obs = yield _Move(target, rotation, 1.0, tolerance=0.004)
+        obs = yield _Move(target, rotation, 0.0, hold=18)
+        # Contact can stop the palm short of the planned grasp height; the palm-to-part offset must come from where
+        # the palm actually closed (after a 90-degree turn a vertical shortfall becomes a horizontal miss).
+        grasp_palm = palm_kinematics(obs["proprio"]["joint_pos"])[0]
+        obs = yield _Move(target + 0.17 * UP, rotation, 0.0)
+        if obs["proprio"]["gripper"] <= 0.02:
+            return obs, None, part, "empty_grasp"
+        palm, carried_rotation, _ = palm_kinematics(obs["proprio"]["joint_pos"])
+        turn = axis_turn(axis, desired_axis, carried_rotation @ CLOSING_LOCAL)
+        if desired_yaw is not None:
+            symmetry = np.pi / 3
+            turn = yaw((desired_yaw - part.yaw_rad + symmetry / 2) % symmetry - symmetry / 2) @ turn
+        clearance = max(0.085, (part.part.length_mm or 0) / 1000 + 0.025)
+        # Free rotation about the vertical: a vertical bolt or a washer is unchanged by any yaw, a nut by 60 degrees,
+        # a bolt lying along the tray by 180. Pick the variant whose hover and placement poses keep the arm inside
+        # the J1/J3 ranges and the safety box with the largest margin (the elbow otherwise hits its -160 deg limit).
+        if desired_yaw is not None:
+            candidates = [k * np.pi / 3 for k in range(6)]
+        elif abs(desired_axis[2]) < 0.5:
+            candidates = [0.0, np.pi]
+        else:
+            candidates = [k * np.pi / 4 for k in range(8)]
+        best = None
+        for psi in candidates:
+            spin = yaw(psi) @ turn
+            off = spin @ (grasp_palm - part.part.position)
+            rot = spin @ carried_rotation
+            hov = center + off + clearance * UP
+            hov[2] = max(hov[2], TABLE_Z + 0.32)
+            margin = _pose_margin(self.commanded, [(hov, rot), (center + off + 0.01 * UP, rot)])
+            if best is None or margin > best[0] + 1e-3:
+                best = (margin, off, rot, hov)
+        _, offset, rotation, hover = best
+        if DIAG:
+            print(f"[diag] carry yaw options={len(candidates)} best_margin={best[0]:.3f}", flush=True)
+        raised = palm + 0.055 * UP
+        raised[2] = max(raised[2], hover[2])
+        obs = yield _Move(raised, carried_rotation, 0.0)
+        obs = yield _Move(hover, rotation, 0.0)
+        frames = self._frames(obs)
+        joints = obs["proprio"]["joint_pos"]
+        if CARRIED_REFINE and step.target_seat_id and part.part.kind in ("bolt", "washer"):
+            palm, _, _ = palm_kinematics(joints)
+            carried_center = palm - offset
+            carried = replace(part, part=replace(part.part, position=tuple(carried_center)))
+            observed = self.perception.refine_part(frames, joints, carried, expected_z=carried_center[2])
+            if (observed.probability >= MIN_CONFIDENCE
+                    and np.linalg.norm(np.asarray(observed.part.position) - carried_center) <= 0.020):
+                offset = palm - observed.part.position
+        fixture = self.perception.refine_fixture(frames, joints)
+        if step.target_seat_id:
+            if fixture is None:
+                self._note("missing_fixture")
+                return obs, None, None, None
+            fitted = {s.seat_id: s for s in seat_observations(fixture)}
+            updated = _destination(step, part.part, fitted, support, fixture, axis)
+            if updated is None:
+                self._note("unresolved_destination")
+                return obs, None, None, None
+            center, _, seat_yaw = updated
+            if seat_yaw is not None:
+                correction = yaw(seat_yaw - desired_yaw)
+                offset, rotation = correction @ offset, correction @ rotation
+        elif support is not None:
+            support = self.perception.refine_part(frames, joints, support)
+            updated = _destination(step, part.part, {}, support, fixture, axis)
+            if updated is None:
+                self._note("unreliable_support")
+                return obs, None, None, None
+            center, _, _ = updated
+        tray = step.target_seat_id == "tray" and not step.pose
+        release_clearance = 0.045 if tray else 0.006 if (
+            part.part.kind == "washer" and step.target_seat_id) else 0.002
+        lower = center + offset + release_clearance * UP
+        obs = yield _Move(lower, rotation, 0.0, tolerance=0.005)
+        obs = yield _Move(lower, rotation, 1.0, hold=18)
+        obs = yield _Move(lower + 0.10 * UP, rotation, 1.0)
+        missed = self._missed_placement(obs, step, center, fixture)
+        if missed is not None:
+            return obs, None, missed, "placement_miss"
+        return obs, center, None, None
+
+
+class Policy(BasePolicy):
+    def load(self):
+        import cv2
+        import torch
+
+        cv2.setNumThreads(1)
+        torch.set_num_threads(2)
+        self._initialize(ScenePerception(device="cpu"))
+
+    def _initialize(self, perception):
+        self.planner = AssemblyPlanner(perception)
+        self.lock = Lock()
+        self.episode = None
+
+    def act(self, obs):
+        started = perf_counter()
+        with self.lock:
+            episode, step = obs["episode_id"], obs["step"]
+            joints = np.asarray(obs["proprio"]["joint_pos"], dtype=float)
+            if episode != self.episode:
+                self.episode, self.motion, self.act_seconds = episode, MotionLimiter(), 0.0
+                self.responses = {}
+            if step in self.responses:
+                result = self.responses[step]
+            else:
+                if self.act_seconds >= STOP_PLANNING:
+                    self.planner.waypoint = None
+                    self.planner._stop("act_budget_reserve")
+                    action = {"actions": [], "type": "action_chunk"}
+                else:
+                    action = self.planner.act(obs)
+                if self.planner.waypoint is None:
+                    self.planner._stop("waypoint_timeout")
+                    grip = float(obs["proprio"]["gripper"])
+                    actions = [{"type": "joint_delta", "values": [0.0] * 6, "gripper": grip}] * 16
+                elif action["type"] == "joint_delta":
+                    actions = [action]
+                else:
+                    actions = action["actions"]
+                velocity = np.asarray(obs["proprio"]["joint_vel"], dtype=float)
+                deltas = self.motion.guard_chunk(joints, velocity, step,
+                                                 (a["values"] for a in actions), FLANGE_SPEED_CAP)
+                result = {"type": "action_chunk", "actions": [
+                    dict(a, values=delta.tolist()) for a, delta in zip(actions, deltas, strict=True)]}
+                self.planner.commanded = self.motion.targets[-1]
+                self.responses[step] = result
+            self.act_seconds += perf_counter() - started
+            assert self.act_seconds < ACT_BUDGET, "cumulative /act compute exceeded 90 seconds"
+            return result
