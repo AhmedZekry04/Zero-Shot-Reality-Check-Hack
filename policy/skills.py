@@ -1133,12 +1133,14 @@ class Expert:
             count = max(1, math.ceil(abs(angle) / 0.15), math.ceil(np.linalg.norm(above - start) / 0.03))
             waypoints = [(start + f * (above - start) + yaw(angle * f) @ offset, yaw(angle * f) @ r)
                          for f in np.linspace(0, 1, count + 1)]
-            for p, orient in (*waypoints, (target + yaw(angle) @ offset, yaw(angle) @ r)):
+            for index, (p, orient) in enumerate((*waypoints, (target + yaw(angle) @ offset, yaw(angle) @ r))):
                 next_q = self.ik(q, p, orient, iters=20)
                 actual, frame = self.fk(next_q)
                 if min(forearm, wrist) >= 0 and mujoco.mj_geomDistance(
                         self.m, self.ikd, forearm, wrist, wrist_clearance, None) < wrist_clearance:
                     actual, frame = self.fk(q)
+                    if index < len(waypoints):
+                        waypoints[index] = (actual, frame)
                 else:
                     q = next_q
                 score += (20 * np.linalg.norm(actual - p) + np.linalg.norm(frame - orient)

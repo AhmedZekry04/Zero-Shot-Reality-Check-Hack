@@ -917,6 +917,42 @@ class EvaluationTest(unittest.TestCase):
         finally:
             expert.env.close()
 
+    def test_expert_replaces_a_rejected_washer_bore_waypoint(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.skills import Expert
+
+        expert = Expert.__new__(Expert)
+        start, target, above = np.zeros(3), np.array([0.01, 0, 0]), np.array([0.02, 0, 0])
+        frame = np.eye(3)
+        expert.env = Mock()
+        expert.env.part_pose.return_value = start, frame
+        expert.palm = Mock(return_value=(start, frame))
+        expert.m = SimpleNamespace(jnt_range=np.tile([-2, 2], (6, 1)))
+        expert.q_tgt = np.zeros(6)
+        expert.ikd = SimpleNamespace(qpos=expert.q_tgt)
+        expert.forearm_wrist_geoms = Mock(return_value=(0, 1))
+        expert.go = Mock()
+
+        def ik(q, p, r, *, iters):
+            return np.r_[p, 0.0, 0.0, 0.0]
+
+        def fk(q):
+            expert.ikd.qpos = q
+            return q[:3], frame
+
+        expert.ik, expert.fk = ik, fk
+        with patch("mujoco.mj_geomDistance", side_effect=lambda m, d, a, b, limit, out:
+                   0.0 if np.isclose(d.qpos[0], above[0]) else limit):
+            expert.approach_washer_bore("bolt", target, above)
+
+        self.assertEqual(expert.go.call_count, 2)
+        for call in expert.go.call_args_list:
+            np.testing.assert_array_equal(np.r_[call.args[0], call.args[1]], start)
+
     def test_expert_threads_bolt_through_washer(self):
         from rc_engine.packs import load_packs
         from rc_engine.tasks import builtin_catalog
