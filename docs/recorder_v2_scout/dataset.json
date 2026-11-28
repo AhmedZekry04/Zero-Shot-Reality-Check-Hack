@@ -1,7 +1,7 @@
 {
   "tag": "a4979fc-recorder-v2-5k-01aea73",
   "schema_version": 2,
-  "collection_status": "scout_complete",
+  "collection_status": "paused_scout_qa",
   "engine_commit": "a4979fcf6edbb147c6e76ac9f7c1f22112e00589",
   "expert_commit": "01aea73012defa1f08f00316203fc1abe9ce847b",
   "policy_image": "ghcr.io/lucasucal/rc-policy@sha256:35798e9e7beb1bad67e375b3b8b6ad4173672dd4bd72c33e182bfba9ea3850f4",
@@ -64,7 +64,7 @@
   "idle_command_rad": 0.001,
   "seed_range_half_open": [
     60688,
-    60904
+    61282
   ],
   "smoke_reserved_range": [
     60684,
@@ -73,51 +73,51 @@
   "seed_limit_exclusive": 70000,
   "goal_kept": 5000,
   "wall_seconds": 2031.3,
-  "raw_idle_fraction": 0.29014937827076737,
-  "kept_idle_fraction": 0.22921775440462475,
+  "raw_idle_fraction": 0.3153169651759516,
+  "kept_idle_fraction": 0.25332416119297,
   "low_keep_rate_families": [],
   "families": {
     "stand": {
-      "attempted": 36,
-      "kept": 28,
+      "attempted": 110,
+      "kept": 88,
+      "failed": 22,
       "stops": 0,
-      "failed": 8,
-      "raw_frames": 18987,
-      "raw_idle": 5784,
-      "kept_frames": 17157,
-      "kept_idle": 3954,
+      "raw_frames": 58922,
+      "raw_idle": 18739,
+      "kept_frames": 53143,
+      "kept_idle": 12960,
       "quota": 834,
-      "keep_rate": 0.7777777777777778
+      "keep_rate": 0.8
     },
     "washer_hole": {
-      "attempted": 36,
-      "kept": 33,
+      "attempted": 102,
+      "kept": 93,
+      "failed": 9,
       "stops": 0,
-      "failed": 3,
-      "raw_frames": 11317,
-      "raw_idle": 3388,
-      "kept_frames": 10285,
-      "kept_idle": 2356,
+      "raw_frames": 31735,
+      "raw_idle": 9536,
+      "kept_frames": 28810,
+      "kept_idle": 6611,
       "quota": 834,
-      "keep_rate": 0.9166666666666666
+      "keep_rate": 0.9117647058823529
     },
     "washer_bolt": {
-      "attempted": 36,
-      "kept": 36,
-      "stops": 0,
+      "attempted": 96,
+      "kept": 96,
       "failed": 0,
-      "raw_frames": 13830,
-      "raw_idle": 3648,
-      "kept_frames": 12712,
-      "kept_idle": 2530,
+      "stops": 0,
+      "raw_frames": 36769,
+      "raw_idle": 9716,
+      "kept_frames": 33787,
+      "kept_idle": 6734,
       "quota": 833,
       "keep_rate": 1.0
     },
     "stack": {
       "attempted": 36,
       "kept": 33,
-      "stops": 0,
       "failed": 3,
+      "stops": 0,
       "raw_frames": 34943,
       "raw_idle": 7172,
       "kept_frames": 32600,
@@ -126,39 +126,39 @@
       "keep_rate": 0.9166666666666666
     },
     "insert_decoy": {
-      "attempted": 36,
-      "kept": 34,
+      "attempted": 106,
+      "kept": 92,
+      "failed": 14,
       "stops": 0,
-      "failed": 2,
-      "raw_frames": 18269,
-      "raw_idle": 7493,
-      "kept_frames": 17060,
-      "kept_idle": 6284,
+      "raw_frames": 49989,
+      "raw_idle": 20673,
+      "kept_frames": 46686,
+      "kept_idle": 17370,
       "quota": 833,
-      "keep_rate": 0.9444444444444444
+      "keep_rate": 0.8679245283018868
     },
     "multi_nut": {
-      "attempted": 36,
-      "kept": 36,
-      "stops": 0,
+      "attempted": 93,
+      "kept": 93,
       "failed": 0,
-      "raw_frames": 12911,
-      "raw_idle": 4506,
-      "kept_frames": 11727,
-      "kept_idle": 3322,
+      "stops": 0,
+      "raw_frames": 33363,
+      "raw_idle": 11644,
+      "kept_frames": 30294,
+      "kept_idle": 8575,
       "quota": 833,
       "keep_rate": 1.0
     }
   },
   "totals": {
-    "attempted": 216,
-    "kept": 200,
+    "attempted": 543,
+    "kept": 495,
+    "failed": 48,
     "stops": 0,
-    "failed": 16,
-    "raw_frames": 110257,
-    "raw_idle": 31991,
-    "kept_frames": 101541,
-    "kept_idle": 23275
+    "raw_frames": 245721,
+    "raw_idle": 77480,
+    "kept_frames": 225320,
+    "kept_idle": 57079
   },
   "tasks": [
     {
@@ -166,9 +166,9 @@
       "family": "insert_decoy",
       "seed_range": [
         60832,
-        60844
+        61162
       ],
-      "quota": 12,
+      "quota": 32,
       "engine_commit": "a4979fcf6edbb147c6e76ac9f7c1f22112e00589",
       "expert_commit": "01aea73012defa1f08f00316203fc1abe9ce847b",
       "policy_image": "ghcr.io/lucasucal/rc-policy@sha256:35798e9e7beb1bad67e375b3b8b6ad4173672dd4bd72c33e182bfba9ea3850f4",
@@ -185,26 +185,56 @@
         "shards/train_insert_decoy_0/60840.npz",
         "shards/train_insert_decoy_0/60841.npz",
         "shards/train_insert_decoy_0/60842.npz",
-        "shards/train_insert_decoy_0/60843.npz"
+        "shards/train_insert_decoy_0/60843.npz",
+        "shards/train_insert_decoy_0/61138.npz",
+        "shards/train_insert_decoy_0/61139.npz",
+        "shards/train_insert_decoy_0/61140.npz",
+        "shards/train_insert_decoy_0/61141.npz",
+        "shards/train_insert_decoy_0/61142.npz",
+        "shards/train_insert_decoy_0/61143.npz",
+        "shards/train_insert_decoy_0/61144.npz",
+        "shards/train_insert_decoy_0/61145.npz",
+        "shards/train_insert_decoy_0/61146.npz",
+        "shards/train_insert_decoy_0/61148.npz",
+        "shards/train_insert_decoy_0/61149.npz",
+        "shards/train_insert_decoy_0/61150.npz",
+        "shards/train_insert_decoy_0/61151.npz",
+        "shards/train_insert_decoy_0/61153.npz",
+        "shards/train_insert_decoy_0/61154.npz",
+        "shards/train_insert_decoy_0/61155.npz",
+        "shards/train_insert_decoy_0/61156.npz",
+        "shards/train_insert_decoy_0/61157.npz",
+        "shards/train_insert_decoy_0/61158.npz",
+        "shards/train_insert_decoy_0/61159.npz"
       ],
       "stop_rows": [],
-      "attempted": 12,
-      "kept": 12,
+      "attempted": 34,
+      "kept": 32,
       "stops": 0,
-      "failed": 0,
-      "raw_frames": 6097,
-      "raw_idle": 2394,
-      "kept_frames": 5689,
-      "kept_idle": 1986
+      "failed": 2,
+      "raw_frames": 16480,
+      "raw_idle": 6434,
+      "kept_frames": 15353,
+      "kept_idle": 5307,
+      "seed_intervals": [
+        [
+          60832,
+          60844
+        ],
+        [
+          61138,
+          61162
+        ]
+      ]
     },
     {
       "task": "train_insert_decoy_1",
       "family": "insert_decoy",
       "seed_range": [
         60844,
-        60856
+        61186
       ],
-      "quota": 12,
+      "quota": 32,
       "engine_commit": "a4979fcf6edbb147c6e76ac9f7c1f22112e00589",
       "expert_commit": "01aea73012defa1f08f00316203fc1abe9ce847b",
       "policy_image": "ghcr.io/lucasucal/rc-policy@sha256:35798e9e7beb1bad67e375b3b8b6ad4173672dd4bd72c33e182bfba9ea3850f4",
@@ -220,26 +250,55 @@
         "shards/train_insert_decoy_1/60851.npz",
         "shards/train_insert_decoy_1/60852.npz",
         "shards/train_insert_decoy_1/60853.npz",
-        "shards/train_insert_decoy_1/60855.npz"
+        "shards/train_insert_decoy_1/60855.npz",
+        "shards/train_insert_decoy_1/61162.npz",
+        "shards/train_insert_decoy_1/61163.npz",
+        "shards/train_insert_decoy_1/61164.npz",
+        "shards/train_insert_decoy_1/61167.npz",
+        "shards/train_insert_decoy_1/61168.npz",
+        "shards/train_insert_decoy_1/61169.npz",
+        "shards/train_insert_decoy_1/61170.npz",
+        "shards/train_insert_decoy_1/61171.npz",
+        "shards/train_insert_decoy_1/61172.npz",
+        "shards/train_insert_decoy_1/61173.npz",
+        "shards/train_insert_decoy_1/61174.npz",
+        "shards/train_insert_decoy_1/61175.npz",
+        "shards/train_insert_decoy_1/61176.npz",
+        "shards/train_insert_decoy_1/61177.npz",
+        "shards/train_insert_decoy_1/61178.npz",
+        "shards/train_insert_decoy_1/61181.npz",
+        "shards/train_insert_decoy_1/61182.npz",
+        "shards/train_insert_decoy_1/61184.npz",
+        "shards/train_insert_decoy_1/61185.npz"
       ],
       "stop_rows": [],
-      "attempted": 12,
-      "kept": 11,
+      "attempted": 36,
+      "kept": 30,
       "stops": 0,
-      "failed": 1,
-      "raw_frames": 6617,
-      "raw_idle": 2764,
-      "kept_frames": 6251,
-      "kept_idle": 2398
+      "failed": 6,
+      "raw_frames": 18411,
+      "raw_idle": 7900,
+      "kept_frames": 17411,
+      "kept_idle": 6900,
+      "seed_intervals": [
+        [
+          60844,
+          60856
+        ],
+        [
+          61162,
+          61186
+        ]
+      ]
     },
     {
       "task": "train_insert_decoy_2",
       "family": "insert_decoy",
       "seed_range": [
         60856,
-        60868
+        61210
       ],
-      "quota": 12,
+      "quota": 32,
       "engine_commit": "a4979fcf6edbb147c6e76ac9f7c1f22112e00589",
       "expert_commit": "01aea73012defa1f08f00316203fc1abe9ce847b",
       "policy_image": "ghcr.io/lucasucal/rc-policy@sha256:35798e9e7beb1bad67e375b3b8b6ad4173672dd4bd72c33e182bfba9ea3850f4",
@@ -255,26 +314,55 @@
         "shards/train_insert_decoy_2/60863.npz",
         "shards/train_insert_decoy_2/60864.npz",
         "shards/train_insert_decoy_2/60866.npz",
-        "shards/train_insert_decoy_2/60867.npz"
+        "shards/train_insert_decoy_2/60867.npz",
+        "shards/train_insert_decoy_2/61187.npz",
+        "shards/train_insert_decoy_2/61188.npz",
+        "shards/train_insert_decoy_2/61189.npz",
+        "shards/train_insert_decoy_2/61190.npz",
+        "shards/train_insert_decoy_2/61191.npz",
+        "shards/train_insert_decoy_2/61192.npz",
+        "shards/train_insert_decoy_2/61193.npz",
+        "shards/train_insert_decoy_2/61194.npz",
+        "shards/train_insert_decoy_2/61195.npz",
+        "shards/train_insert_decoy_2/61196.npz",
+        "shards/train_insert_decoy_2/61197.npz",
+        "shards/train_insert_decoy_2/61200.npz",
+        "shards/train_insert_decoy_2/61201.npz",
+        "shards/train_insert_decoy_2/61202.npz",
+        "shards/train_insert_decoy_2/61203.npz",
+        "shards/train_insert_decoy_2/61204.npz",
+        "shards/train_insert_decoy_2/61205.npz",
+        "shards/train_insert_decoy_2/61206.npz",
+        "shards/train_insert_decoy_2/61208.npz"
       ],
       "stop_rows": [],
-      "attempted": 12,
-      "kept": 11,
+      "attempted": 36,
+      "kept": 30,
       "stops": 0,
-      "failed": 1,
-      "raw_frames": 5555,
-      "raw_idle": 2335,
-      "kept_frames": 5120,
-      "kept_idle": 1900
+      "failed": 6,
+      "raw_frames": 15098,
+      "raw_idle": 6339,
+      "kept_frames": 13922,
+      "kept_idle": 5163,
+      "seed_intervals": [
+        [
+          60856,
+          60868
+        ],
+        [
+          61186,
+          61210
+        ]
+      ]
     },
     {
       "task": "train_multi_nut_0",
       "family": "multi_nut",
       "seed_range": [
         60868,
-        60880
+        61234
       ],
-      "quota": 12,
+      "quota": 31,
       "engine_commit": "a4979fcf6edbb147c6e76ac9f7c1f22112e00589",
       "expert_commit": "01aea73012defa1f08f00316203fc1abe9ce847b",
       "policy_image": "ghcr.io/lucasucal/rc-policy@sha256:35798e9e7beb1bad67e375b3b8b6ad4173672dd4bd72c33e182bfba9ea3850f4",
@@ -291,26 +379,55 @@
         "shards/train_multi_nut_0/60876.npz",
         "shards/train_multi_nut_0/60877.npz",
         "shards/train_multi_nut_0/60878.npz",
-        "shards/train_multi_nut_0/60879.npz"
+        "shards/train_multi_nut_0/60879.npz",
+        "shards/train_multi_nut_0/61210.npz",
+        "shards/train_multi_nut_0/61211.npz",
+        "shards/train_multi_nut_0/61212.npz",
+        "shards/train_multi_nut_0/61213.npz",
+        "shards/train_multi_nut_0/61214.npz",
+        "shards/train_multi_nut_0/61215.npz",
+        "shards/train_multi_nut_0/61216.npz",
+        "shards/train_multi_nut_0/61217.npz",
+        "shards/train_multi_nut_0/61218.npz",
+        "shards/train_multi_nut_0/61219.npz",
+        "shards/train_multi_nut_0/61220.npz",
+        "shards/train_multi_nut_0/61221.npz",
+        "shards/train_multi_nut_0/61222.npz",
+        "shards/train_multi_nut_0/61223.npz",
+        "shards/train_multi_nut_0/61224.npz",
+        "shards/train_multi_nut_0/61225.npz",
+        "shards/train_multi_nut_0/61226.npz",
+        "shards/train_multi_nut_0/61227.npz",
+        "shards/train_multi_nut_0/61228.npz"
       ],
       "stop_rows": [],
-      "attempted": 12,
-      "kept": 12,
+      "attempted": 31,
+      "kept": 31,
       "stops": 0,
       "failed": 0,
-      "raw_frames": 4287,
-      "raw_idle": 1636,
-      "kept_frames": 3876,
-      "kept_idle": 1225
+      "raw_frames": 11023,
+      "raw_idle": 4223,
+      "kept_frames": 9956,
+      "kept_idle": 3156,
+      "seed_intervals": [
+        [
+          60868,
+          60880
+        ],
+        [
+          61210,
+          61234
+        ]
+      ]
     },
     {
       "task": "train_multi_nut_1",
       "family": "multi_nut",
       "seed_range": [
         60880,
-        60892
+        61258
       ],
-      "quota": 12,
+      "quota": 31,
       "engine_commit": "a4979fcf6edbb147c6e76ac9f7c1f22112e00589",
       "expert_commit": "01aea73012defa1f08f00316203fc1abe9ce847b",
       "policy_image": "ghcr.io/lucasucal/rc-policy@sha256:35798e9e7beb1bad67e375b3b8b6ad4173672dd4bd72c33e182bfba9ea3850f4",
@@ -327,26 +444,55 @@
         "shards/train_multi_nut_1/60888.npz",
         "shards/train_multi_nut_1/60889.npz",
         "shards/train_multi_nut_1/60890.npz",
-        "shards/train_multi_nut_1/60891.npz"
+        "shards/train_multi_nut_1/60891.npz",
+        "shards/train_multi_nut_1/61234.npz",
+        "shards/train_multi_nut_1/61235.npz",
+        "shards/train_multi_nut_1/61236.npz",
+        "shards/train_multi_nut_1/61237.npz",
+        "shards/train_multi_nut_1/61238.npz",
+        "shards/train_multi_nut_1/61239.npz",
+        "shards/train_multi_nut_1/61240.npz",
+        "shards/train_multi_nut_1/61241.npz",
+        "shards/train_multi_nut_1/61242.npz",
+        "shards/train_multi_nut_1/61243.npz",
+        "shards/train_multi_nut_1/61244.npz",
+        "shards/train_multi_nut_1/61245.npz",
+        "shards/train_multi_nut_1/61246.npz",
+        "shards/train_multi_nut_1/61247.npz",
+        "shards/train_multi_nut_1/61248.npz",
+        "shards/train_multi_nut_1/61249.npz",
+        "shards/train_multi_nut_1/61250.npz",
+        "shards/train_multi_nut_1/61251.npz",
+        "shards/train_multi_nut_1/61252.npz"
       ],
       "stop_rows": [],
-      "attempted": 12,
-      "kept": 12,
+      "attempted": 31,
+      "kept": 31,
       "stops": 0,
       "failed": 0,
-      "raw_frames": 4293,
-      "raw_idle": 1642,
-      "kept_frames": 3882,
-      "kept_idle": 1231
+      "raw_frames": 11133,
+      "raw_idle": 4230,
+      "kept_frames": 10071,
+      "kept_idle": 3168,
+      "seed_intervals": [
+        [
+          60880,
+          60892
+        ],
+        [
+          61234,
+          61258
+        ]
+      ]
     },
     {
       "task": "train_multi_nut_2",
       "family": "multi_nut",
       "seed_range": [
         60892,
-        60904
+        61282
       ],
-      "quota": 12,
+      "quota": 31,
       "engine_commit": "a4979fcf6edbb147c6e76ac9f7c1f22112e00589",
       "expert_commit": "01aea73012defa1f08f00316203fc1abe9ce847b",
       "policy_image": "ghcr.io/lucasucal/rc-policy@sha256:35798e9e7beb1bad67e375b3b8b6ad4173672dd4bd72c33e182bfba9ea3850f4",
@@ -363,17 +509,46 @@
         "shards/train_multi_nut_2/60900.npz",
         "shards/train_multi_nut_2/60901.npz",
         "shards/train_multi_nut_2/60902.npz",
-        "shards/train_multi_nut_2/60903.npz"
+        "shards/train_multi_nut_2/60903.npz",
+        "shards/train_multi_nut_2/61258.npz",
+        "shards/train_multi_nut_2/61259.npz",
+        "shards/train_multi_nut_2/61260.npz",
+        "shards/train_multi_nut_2/61261.npz",
+        "shards/train_multi_nut_2/61262.npz",
+        "shards/train_multi_nut_2/61263.npz",
+        "shards/train_multi_nut_2/61264.npz",
+        "shards/train_multi_nut_2/61265.npz",
+        "shards/train_multi_nut_2/61266.npz",
+        "shards/train_multi_nut_2/61267.npz",
+        "shards/train_multi_nut_2/61268.npz",
+        "shards/train_multi_nut_2/61269.npz",
+        "shards/train_multi_nut_2/61270.npz",
+        "shards/train_multi_nut_2/61271.npz",
+        "shards/train_multi_nut_2/61272.npz",
+        "shards/train_multi_nut_2/61273.npz",
+        "shards/train_multi_nut_2/61274.npz",
+        "shards/train_multi_nut_2/61275.npz",
+        "shards/train_multi_nut_2/61276.npz"
       ],
       "stop_rows": [],
-      "attempted": 12,
-      "kept": 12,
+      "attempted": 31,
+      "kept": 31,
       "stops": 0,
       "failed": 0,
-      "raw_frames": 4331,
-      "raw_idle": 1228,
-      "kept_frames": 3969,
-      "kept_idle": 866
+      "raw_frames": 11207,
+      "raw_idle": 3191,
+      "kept_frames": 10267,
+      "kept_idle": 2251,
+      "seed_intervals": [
+        [
+          60892,
+          60904
+        ],
+        [
+          61258,
+          61282
+        ]
+      ]
     },
     {
       "task": "train_stack_0",
@@ -485,9 +660,9 @@
       "family": "stand",
       "seed_range": [
         60688,
-        60700
+        60934
       ],
-      "quota": 12,
+      "quota": 32,
       "engine_commit": "a4979fcf6edbb147c6e76ac9f7c1f22112e00589",
       "expert_commit": "01aea73012defa1f08f00316203fc1abe9ce847b",
       "policy_image": "ghcr.io/lucasucal/rc-policy@sha256:35798e9e7beb1bad67e375b3b8b6ad4173672dd4bd72c33e182bfba9ea3850f4",
@@ -502,26 +677,56 @@
         "shards/train_stand_0/60696.npz",
         "shards/train_stand_0/60697.npz",
         "shards/train_stand_0/60698.npz",
-        "shards/train_stand_0/60699.npz"
+        "shards/train_stand_0/60699.npz",
+        "shards/train_stand_0/60904.npz",
+        "shards/train_stand_0/60906.npz",
+        "shards/train_stand_0/60907.npz",
+        "shards/train_stand_0/60909.npz",
+        "shards/train_stand_0/60910.npz",
+        "shards/train_stand_0/60911.npz",
+        "shards/train_stand_0/60912.npz",
+        "shards/train_stand_0/60913.npz",
+        "shards/train_stand_0/60914.npz",
+        "shards/train_stand_0/60915.npz",
+        "shards/train_stand_0/60916.npz",
+        "shards/train_stand_0/60918.npz",
+        "shards/train_stand_0/60919.npz",
+        "shards/train_stand_0/60920.npz",
+        "shards/train_stand_0/60921.npz",
+        "shards/train_stand_0/60923.npz",
+        "shards/train_stand_0/60925.npz",
+        "shards/train_stand_0/60926.npz",
+        "shards/train_stand_0/60927.npz",
+        "shards/train_stand_0/60928.npz"
       ],
       "stop_rows": [],
-      "attempted": 12,
-      "kept": 10,
+      "attempted": 37,
+      "kept": 30,
       "stops": 0,
-      "failed": 2,
-      "raw_frames": 6485,
-      "raw_idle": 1879,
-      "kept_frames": 5850,
-      "kept_idle": 1244
+      "failed": 7,
+      "raw_frames": 18280,
+      "raw_idle": 5481,
+      "kept_frames": 16413,
+      "kept_idle": 3614,
+      "seed_intervals": [
+        [
+          60688,
+          60700
+        ],
+        [
+          60904,
+          60934
+        ]
+      ]
     },
     {
       "task": "train_stand_1",
       "family": "stand",
       "seed_range": [
         60700,
-        60712
+        60964
       ],
-      "quota": 12,
+      "quota": 32,
       "engine_commit": "a4979fcf6edbb147c6e76ac9f7c1f22112e00589",
       "expert_commit": "01aea73012defa1f08f00316203fc1abe9ce847b",
       "policy_image": "ghcr.io/lucasucal/rc-policy@sha256:35798e9e7beb1bad67e375b3b8b6ad4173672dd4bd72c33e182bfba9ea3850f4",
@@ -536,26 +741,56 @@
         "shards/train_stand_1/60707.npz",
         "shards/train_stand_1/60709.npz",
         "shards/train_stand_1/60710.npz",
-        "shards/train_stand_1/60711.npz"
+        "shards/train_stand_1/60711.npz",
+        "shards/train_stand_1/60934.npz",
+        "shards/train_stand_1/60935.npz",
+        "shards/train_stand_1/60937.npz",
+        "shards/train_stand_1/60938.npz",
+        "shards/train_stand_1/60939.npz",
+        "shards/train_stand_1/60940.npz",
+        "shards/train_stand_1/60942.npz",
+        "shards/train_stand_1/60943.npz",
+        "shards/train_stand_1/60944.npz",
+        "shards/train_stand_1/60945.npz",
+        "shards/train_stand_1/60946.npz",
+        "shards/train_stand_1/60948.npz",
+        "shards/train_stand_1/60950.npz",
+        "shards/train_stand_1/60951.npz",
+        "shards/train_stand_1/60952.npz",
+        "shards/train_stand_1/60954.npz",
+        "shards/train_stand_1/60955.npz",
+        "shards/train_stand_1/60956.npz",
+        "shards/train_stand_1/60957.npz",
+        "shards/train_stand_1/60958.npz"
       ],
       "stop_rows": [],
-      "attempted": 12,
-      "kept": 10,
+      "attempted": 37,
+      "kept": 30,
       "stops": 0,
-      "failed": 2,
-      "raw_frames": 6946,
-      "raw_idle": 2084,
-      "kept_frames": 6273,
-      "kept_idle": 1411
+      "failed": 7,
+      "raw_frames": 19743,
+      "raw_idle": 6100,
+      "kept_frames": 17781,
+      "kept_idle": 4138,
+      "seed_intervals": [
+        [
+          60700,
+          60712
+        ],
+        [
+          60934,
+          60964
+        ]
+      ]
     },
     {
       "task": "train_stand_2",
       "family": "stand",
       "seed_range": [
         60712,
-        60724
+        60994
       ],
-      "quota": 12,
+      "quota": 32,
       "engine_commit": "a4979fcf6edbb147c6e76ac9f7c1f22112e00589",
       "expert_commit": "01aea73012defa1f08f00316203fc1abe9ce847b",
       "policy_image": "ghcr.io/lucasucal/rc-policy@sha256:35798e9e7beb1bad67e375b3b8b6ad4173672dd4bd72c33e182bfba9ea3850f4",
@@ -568,26 +803,56 @@
         "shards/train_stand_2/60719.npz",
         "shards/train_stand_2/60721.npz",
         "shards/train_stand_2/60722.npz",
-        "shards/train_stand_2/60723.npz"
+        "shards/train_stand_2/60723.npz",
+        "shards/train_stand_2/60964.npz",
+        "shards/train_stand_2/60966.npz",
+        "shards/train_stand_2/60967.npz",
+        "shards/train_stand_2/60968.npz",
+        "shards/train_stand_2/60969.npz",
+        "shards/train_stand_2/60970.npz",
+        "shards/train_stand_2/60971.npz",
+        "shards/train_stand_2/60972.npz",
+        "shards/train_stand_2/60973.npz",
+        "shards/train_stand_2/60974.npz",
+        "shards/train_stand_2/60975.npz",
+        "shards/train_stand_2/60977.npz",
+        "shards/train_stand_2/60978.npz",
+        "shards/train_stand_2/60979.npz",
+        "shards/train_stand_2/60980.npz",
+        "shards/train_stand_2/60981.npz",
+        "shards/train_stand_2/60984.npz",
+        "shards/train_stand_2/60985.npz",
+        "shards/train_stand_2/60986.npz",
+        "shards/train_stand_2/60987.npz"
       ],
       "stop_rows": [],
-      "attempted": 12,
-      "kept": 8,
+      "attempted": 36,
+      "kept": 28,
       "stops": 0,
-      "failed": 4,
-      "raw_frames": 5556,
-      "raw_idle": 1821,
-      "kept_frames": 5034,
-      "kept_idle": 1299
+      "failed": 8,
+      "raw_frames": 20899,
+      "raw_idle": 7158,
+      "kept_frames": 18949,
+      "kept_idle": 5208,
+      "seed_intervals": [
+        [
+          60712,
+          60724
+        ],
+        [
+          60964,
+          60994
+        ]
+      ]
     },
     {
       "task": "train_washer_bolt_0",
       "family": "washer_bolt",
       "seed_range": [
         60760,
-        60772
+        61090
       ],
-      "quota": 12,
+      "quota": 32,
       "engine_commit": "a4979fcf6edbb147c6e76ac9f7c1f22112e00589",
       "expert_commit": "01aea73012defa1f08f00316203fc1abe9ce847b",
       "policy_image": "ghcr.io/lucasucal/rc-policy@sha256:35798e9e7beb1bad67e375b3b8b6ad4173672dd4bd72c33e182bfba9ea3850f4",
@@ -604,26 +869,56 @@
         "shards/train_washer_bolt_0/60768.npz",
         "shards/train_washer_bolt_0/60769.npz",
         "shards/train_washer_bolt_0/60770.npz",
-        "shards/train_washer_bolt_0/60771.npz"
+        "shards/train_washer_bolt_0/60771.npz",
+        "shards/train_washer_bolt_0/61066.npz",
+        "shards/train_washer_bolt_0/61067.npz",
+        "shards/train_washer_bolt_0/61068.npz",
+        "shards/train_washer_bolt_0/61069.npz",
+        "shards/train_washer_bolt_0/61070.npz",
+        "shards/train_washer_bolt_0/61071.npz",
+        "shards/train_washer_bolt_0/61072.npz",
+        "shards/train_washer_bolt_0/61073.npz",
+        "shards/train_washer_bolt_0/61074.npz",
+        "shards/train_washer_bolt_0/61075.npz",
+        "shards/train_washer_bolt_0/61076.npz",
+        "shards/train_washer_bolt_0/61077.npz",
+        "shards/train_washer_bolt_0/61078.npz",
+        "shards/train_washer_bolt_0/61079.npz",
+        "shards/train_washer_bolt_0/61080.npz",
+        "shards/train_washer_bolt_0/61081.npz",
+        "shards/train_washer_bolt_0/61082.npz",
+        "shards/train_washer_bolt_0/61083.npz",
+        "shards/train_washer_bolt_0/61084.npz",
+        "shards/train_washer_bolt_0/61085.npz"
       ],
       "stop_rows": [],
-      "attempted": 12,
-      "kept": 12,
+      "attempted": 32,
+      "kept": 32,
       "stops": 0,
       "failed": 0,
-      "raw_frames": 4783,
-      "raw_idle": 1241,
-      "kept_frames": 4416,
-      "kept_idle": 874
+      "raw_frames": 12657,
+      "raw_idle": 3266,
+      "kept_frames": 11687,
+      "kept_idle": 2296,
+      "seed_intervals": [
+        [
+          60760,
+          60772
+        ],
+        [
+          61066,
+          61090
+        ]
+      ]
     },
     {
       "task": "train_washer_bolt_1",
       "family": "washer_bolt",
       "seed_range": [
         60772,
-        60784
+        61114
       ],
-      "quota": 12,
+      "quota": 32,
       "engine_commit": "a4979fcf6edbb147c6e76ac9f7c1f22112e00589",
       "expert_commit": "01aea73012defa1f08f00316203fc1abe9ce847b",
       "policy_image": "ghcr.io/lucasucal/rc-policy@sha256:35798e9e7beb1bad67e375b3b8b6ad4173672dd4bd72c33e182bfba9ea3850f4",
@@ -640,26 +935,56 @@
         "shards/train_washer_bolt_1/60780.npz",
         "shards/train_washer_bolt_1/60781.npz",
         "shards/train_washer_bolt_1/60782.npz",
-        "shards/train_washer_bolt_1/60783.npz"
+        "shards/train_washer_bolt_1/60783.npz",
+        "shards/train_washer_bolt_1/61090.npz",
+        "shards/train_washer_bolt_1/61091.npz",
+        "shards/train_washer_bolt_1/61092.npz",
+        "shards/train_washer_bolt_1/61093.npz",
+        "shards/train_washer_bolt_1/61094.npz",
+        "shards/train_washer_bolt_1/61095.npz",
+        "shards/train_washer_bolt_1/61096.npz",
+        "shards/train_washer_bolt_1/61097.npz",
+        "shards/train_washer_bolt_1/61098.npz",
+        "shards/train_washer_bolt_1/61099.npz",
+        "shards/train_washer_bolt_1/61100.npz",
+        "shards/train_washer_bolt_1/61101.npz",
+        "shards/train_washer_bolt_1/61102.npz",
+        "shards/train_washer_bolt_1/61103.npz",
+        "shards/train_washer_bolt_1/61104.npz",
+        "shards/train_washer_bolt_1/61105.npz",
+        "shards/train_washer_bolt_1/61106.npz",
+        "shards/train_washer_bolt_1/61107.npz",
+        "shards/train_washer_bolt_1/61108.npz",
+        "shards/train_washer_bolt_1/61109.npz"
       ],
       "stop_rows": [],
-      "attempted": 12,
-      "kept": 12,
+      "attempted": 32,
+      "kept": 32,
       "stops": 0,
       "failed": 0,
-      "raw_frames": 4480,
-      "raw_idle": 1162,
-      "kept_frames": 4129,
-      "kept_idle": 811
+      "raw_frames": 11948,
+      "raw_idle": 3123,
+      "kept_frames": 11006,
+      "kept_idle": 2181,
+      "seed_intervals": [
+        [
+          60772,
+          60784
+        ],
+        [
+          61090,
+          61114
+        ]
+      ]
     },
     {
       "task": "train_washer_bolt_2",
       "family": "washer_bolt",
       "seed_range": [
         60784,
-        60796
+        61138
       ],
-      "quota": 12,
+      "quota": 32,
       "engine_commit": "a4979fcf6edbb147c6e76ac9f7c1f22112e00589",
       "expert_commit": "01aea73012defa1f08f00316203fc1abe9ce847b",
       "policy_image": "ghcr.io/lucasucal/rc-policy@sha256:35798e9e7beb1bad67e375b3b8b6ad4173672dd4bd72c33e182bfba9ea3850f4",
@@ -676,26 +1001,56 @@
         "shards/train_washer_bolt_2/60792.npz",
         "shards/train_washer_bolt_2/60793.npz",
         "shards/train_washer_bolt_2/60794.npz",
-        "shards/train_washer_bolt_2/60795.npz"
+        "shards/train_washer_bolt_2/60795.npz",
+        "shards/train_washer_bolt_2/61114.npz",
+        "shards/train_washer_bolt_2/61115.npz",
+        "shards/train_washer_bolt_2/61116.npz",
+        "shards/train_washer_bolt_2/61117.npz",
+        "shards/train_washer_bolt_2/61118.npz",
+        "shards/train_washer_bolt_2/61119.npz",
+        "shards/train_washer_bolt_2/61120.npz",
+        "shards/train_washer_bolt_2/61121.npz",
+        "shards/train_washer_bolt_2/61122.npz",
+        "shards/train_washer_bolt_2/61123.npz",
+        "shards/train_washer_bolt_2/61124.npz",
+        "shards/train_washer_bolt_2/61125.npz",
+        "shards/train_washer_bolt_2/61126.npz",
+        "shards/train_washer_bolt_2/61127.npz",
+        "shards/train_washer_bolt_2/61128.npz",
+        "shards/train_washer_bolt_2/61129.npz",
+        "shards/train_washer_bolt_2/61130.npz",
+        "shards/train_washer_bolt_2/61131.npz",
+        "shards/train_washer_bolt_2/61132.npz",
+        "shards/train_washer_bolt_2/61133.npz"
       ],
       "stop_rows": [],
-      "attempted": 12,
-      "kept": 12,
+      "attempted": 32,
+      "kept": 32,
       "stops": 0,
       "failed": 0,
-      "raw_frames": 4567,
-      "raw_idle": 1245,
-      "kept_frames": 4167,
-      "kept_idle": 845
+      "raw_frames": 12164,
+      "raw_idle": 3327,
+      "kept_frames": 11094,
+      "kept_idle": 2257,
+      "seed_intervals": [
+        [
+          60784,
+          60796
+        ],
+        [
+          61114,
+          61138
+        ]
+      ]
     },
     {
       "task": "train_washer_hole_0",
       "family": "washer_hole",
       "seed_range": [
         60724,
-        60736
+        61018
       ],
-      "quota": 12,
+      "quota": 32,
       "engine_commit": "a4979fcf6edbb147c6e76ac9f7c1f22112e00589",
       "expert_commit": "01aea73012defa1f08f00316203fc1abe9ce847b",
       "policy_image": "ghcr.io/lucasucal/rc-policy@sha256:35798e9e7beb1bad67e375b3b8b6ad4173672dd4bd72c33e182bfba9ea3850f4",
@@ -712,26 +1067,56 @@
         "shards/train_washer_hole_0/60732.npz",
         "shards/train_washer_hole_0/60733.npz",
         "shards/train_washer_hole_0/60734.npz",
-        "shards/train_washer_hole_0/60735.npz"
+        "shards/train_washer_hole_0/60735.npz",
+        "shards/train_washer_hole_0/60994.npz",
+        "shards/train_washer_hole_0/60995.npz",
+        "shards/train_washer_hole_0/60996.npz",
+        "shards/train_washer_hole_0/60997.npz",
+        "shards/train_washer_hole_0/60998.npz",
+        "shards/train_washer_hole_0/60999.npz",
+        "shards/train_washer_hole_0/61000.npz",
+        "shards/train_washer_hole_0/61001.npz",
+        "shards/train_washer_hole_0/61002.npz",
+        "shards/train_washer_hole_0/61003.npz",
+        "shards/train_washer_hole_0/61004.npz",
+        "shards/train_washer_hole_0/61005.npz",
+        "shards/train_washer_hole_0/61006.npz",
+        "shards/train_washer_hole_0/61007.npz",
+        "shards/train_washer_hole_0/61008.npz",
+        "shards/train_washer_hole_0/61009.npz",
+        "shards/train_washer_hole_0/61010.npz",
+        "shards/train_washer_hole_0/61012.npz",
+        "shards/train_washer_hole_0/61013.npz",
+        "shards/train_washer_hole_0/61014.npz"
       ],
       "stop_rows": [],
-      "attempted": 12,
-      "kept": 12,
+      "attempted": 33,
+      "kept": 32,
       "stops": 0,
-      "failed": 0,
-      "raw_frames": 4159,
-      "raw_idle": 1263,
-      "kept_frames": 3791,
-      "kept_idle": 895
+      "failed": 1,
+      "raw_frames": 10794,
+      "raw_idle": 3262,
+      "kept_frames": 9841,
+      "kept_idle": 2309,
+      "seed_intervals": [
+        [
+          60724,
+          60736
+        ],
+        [
+          60994,
+          61018
+        ]
+      ]
     },
     {
       "task": "train_washer_hole_1",
       "family": "washer_hole",
       "seed_range": [
         60736,
-        60748
+        61042
       ],
-      "quota": 12,
+      "quota": 32,
       "engine_commit": "a4979fcf6edbb147c6e76ac9f7c1f22112e00589",
       "expert_commit": "01aea73012defa1f08f00316203fc1abe9ce847b",
       "policy_image": "ghcr.io/lucasucal/rc-policy@sha256:35798e9e7beb1bad67e375b3b8b6ad4173672dd4bd72c33e182bfba9ea3850f4",
@@ -745,26 +1130,56 @@
         "shards/train_washer_hole_1/60743.npz",
         "shards/train_washer_hole_1/60745.npz",
         "shards/train_washer_hole_1/60746.npz",
-        "shards/train_washer_hole_1/60747.npz"
+        "shards/train_washer_hole_1/60747.npz",
+        "shards/train_washer_hole_1/61018.npz",
+        "shards/train_washer_hole_1/61019.npz",
+        "shards/train_washer_hole_1/61021.npz",
+        "shards/train_washer_hole_1/61022.npz",
+        "shards/train_washer_hole_1/61023.npz",
+        "shards/train_washer_hole_1/61025.npz",
+        "shards/train_washer_hole_1/61026.npz",
+        "shards/train_washer_hole_1/61027.npz",
+        "shards/train_washer_hole_1/61028.npz",
+        "shards/train_washer_hole_1/61029.npz",
+        "shards/train_washer_hole_1/61031.npz",
+        "shards/train_washer_hole_1/61033.npz",
+        "shards/train_washer_hole_1/61034.npz",
+        "shards/train_washer_hole_1/61035.npz",
+        "shards/train_washer_hole_1/61036.npz",
+        "shards/train_washer_hole_1/61037.npz",
+        "shards/train_washer_hole_1/61038.npz",
+        "shards/train_washer_hole_1/61039.npz",
+        "shards/train_washer_hole_1/61040.npz",
+        "shards/train_washer_hole_1/61041.npz"
       ],
       "stop_rows": [],
-      "attempted": 12,
-      "kept": 9,
+      "attempted": 36,
+      "kept": 29,
       "stops": 0,
-      "failed": 3,
-      "raw_frames": 2990,
-      "raw_idle": 881,
-      "kept_frames": 2729,
-      "kept_idle": 620
+      "failed": 7,
+      "raw_frames": 9937,
+      "raw_idle": 2947,
+      "kept_frames": 9041,
+      "kept_idle": 2051,
+      "seed_intervals": [
+        [
+          60736,
+          60748
+        ],
+        [
+          61018,
+          61042
+        ]
+      ]
     },
     {
       "task": "train_washer_hole_2",
       "family": "washer_hole",
       "seed_range": [
         60748,
-        60760
+        61066
       ],
-      "quota": 12,
+      "quota": 32,
       "engine_commit": "a4979fcf6edbb147c6e76ac9f7c1f22112e00589",
       "expert_commit": "01aea73012defa1f08f00316203fc1abe9ce847b",
       "policy_image": "ghcr.io/lucasucal/rc-policy@sha256:35798e9e7beb1bad67e375b3b8b6ad4173672dd4bd72c33e182bfba9ea3850f4",
@@ -781,17 +1196,51 @@
         "shards/train_washer_hole_2/60756.npz",
         "shards/train_washer_hole_2/60757.npz",
         "shards/train_washer_hole_2/60758.npz",
-        "shards/train_washer_hole_2/60759.npz"
+        "shards/train_washer_hole_2/60759.npz",
+        "shards/train_washer_hole_2/61042.npz",
+        "shards/train_washer_hole_2/61043.npz",
+        "shards/train_washer_hole_2/61044.npz",
+        "shards/train_washer_hole_2/61045.npz",
+        "shards/train_washer_hole_2/61046.npz",
+        "shards/train_washer_hole_2/61048.npz",
+        "shards/train_washer_hole_2/61049.npz",
+        "shards/train_washer_hole_2/61050.npz",
+        "shards/train_washer_hole_2/61051.npz",
+        "shards/train_washer_hole_2/61052.npz",
+        "shards/train_washer_hole_2/61053.npz",
+        "shards/train_washer_hole_2/61054.npz",
+        "shards/train_washer_hole_2/61055.npz",
+        "shards/train_washer_hole_2/61056.npz",
+        "shards/train_washer_hole_2/61057.npz",
+        "shards/train_washer_hole_2/61058.npz",
+        "shards/train_washer_hole_2/61059.npz",
+        "shards/train_washer_hole_2/61060.npz",
+        "shards/train_washer_hole_2/61061.npz",
+        "shards/train_washer_hole_2/61062.npz"
       ],
       "stop_rows": [],
-      "attempted": 12,
-      "kept": 12,
+      "attempted": 33,
+      "kept": 32,
       "stops": 0,
-      "failed": 0,
-      "raw_frames": 4168,
-      "raw_idle": 1244,
-      "kept_frames": 3765,
-      "kept_idle": 841
+      "failed": 1,
+      "raw_frames": 11004,
+      "raw_idle": 3327,
+      "kept_frames": 9928,
+      "kept_idle": 2251,
+      "seed_intervals": [
+        [
+          60748,
+          60760
+        ],
+        [
+          61042,
+          61066
+        ]
+      ]
     }
+  ],
+  "wall_seconds_by_wave": [
+    2031.3,
+    1390.41
   ]
 }
