@@ -38,7 +38,7 @@ class EvaluationTest(unittest.TestCase):
         hold = {"type": "joint_delta", "values": [0.0] * 6, "gripper": 1.0}
         learner = Mock()
         learner.predict.return_value = [hold] * 4
-        expert = MixedExpert("bolt_to_tray", builtin_catalog(), learner, beta=0, max_steps=12, drift=0.001)
+        expert = MixedExpert("bolt_to_tray", builtin_catalog(), learner, beta=0, max_steps=12)
         try:
             with patch.object(expert.env, "_grab", return_value=np.zeros((54, 96, 3), dtype=np.uint8)):
                 expert.run(25000)
@@ -46,6 +46,7 @@ class EvaluationTest(unittest.TestCase):
             self.assertGreater(expert.stats.learner_steps, 0)
             self.assertGreater(expert.stats.recoveries, 0)
             self.assertGreater(expert.stats.expert_steps, 0)
+            self.assertLessEqual(expert.buf_expert.index(True), 4)
             self.assertFalse(expert.buf_expert[0])
             self.assertGreater(np.linalg.norm(expert.buf_act[0][:6]), 0.01)
             np.testing.assert_allclose(learner.predict.call_args_list[0][0][0], expert.buf_img[0])

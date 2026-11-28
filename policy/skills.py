@@ -117,13 +117,17 @@ def square_rgb(image, size):
     return ImageOps.pad(image, (size, size), method=Image.Resampling.BILINEAR)
 
 
-def waypoint_action(ik, joints, origin, waypoint, rotation, speed, limit):
+def waypoint_setpoint(origin, waypoint, speed):
     delta = waypoint - origin
     distance = float(np.linalg.norm(delta))
     stride = speed * 0.05
-    setpoint = waypoint if distance <= stride else origin + delta * (stride / distance)
+    return (waypoint, True) if distance <= stride else (origin + delta * (stride / distance), False)
+
+
+def waypoint_action(ik, joints, origin, waypoint, rotation, speed, limit):
+    setpoint, arrived = waypoint_setpoint(origin, waypoint, speed)
     action = np.clip(ik(joints, setpoint, rotation) - joints, -limit, limit)
-    return action, setpoint, distance <= stride
+    return action, setpoint, arrived
 
 
 def grasp_lost(anchor, grip_at_pickup, relative, grip, touching):

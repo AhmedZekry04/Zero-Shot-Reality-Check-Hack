@@ -12,7 +12,7 @@ import numpy as np
 from infra.suite import MOCK, PACK, PUBLIC
 from infra.training_pack import FIRST_SEED, LAST_SEED
 from policy.bc import BCPolicy
-from policy.skills import grasp_lost
+from policy.skills import grasp_lost, waypoint_setpoint
 from tools.expert import Expert, parse_range
 
 
@@ -47,11 +47,16 @@ class MixedExpert(Expert):
         self.grasp = None
         return super().run(seed)
 
-    def go(self, *args, hold=0, **kwargs):
+    def go(self, xy, z, rotation, grip, hold=0, vmax=0.30, tol=0.010, **kwargs):
         self.holding = bool(hold)
+        self.waypoint = np.array([*xy, z])
+        self.reference = self.palm()[0]
+        self.distance = np.linalg.norm(self.waypoint - self.reference)
+        self.speed, self.tolerance = vmax, tol
+        self.stalled_steps = 0
         if self.holding:
             self.pending.clear()
-        return super().go(*args, hold=hold, **kwargs)
+        return super().go(xy, z, rotation, grip, hold=hold, vmax=vmax, tol=tol, **kwargs)
 
     def pick(self, name, **kwargs):
         self.stats.pickup_attempts += 1
@@ -115,16 +120,27 @@ class MixedExpert(Expert):
             self.recovery_steps = max(0, self.recovery_steps - 1)
             self.advance(dq, grip)
             self._check_grasp()
+            if not self.recovery_steps:
+                self.reference = waypoint_setpoint(self.reference, self.waypoint, self.speed)[0]
+                self.distance = np.linalg.norm(self.waypoint - self.palm()[0])
+            self.stalled_steps = 0
             return
 
         self.stats.learner_steps += 1
         action, _, _ = clamp_action(self.pending.popleft(), self.q_tgt.tolist())
         self.advance(action["values"], action["gripper"])
         self._check_grasp()
-        if np.linalg.norm(self.palm()[0] - self.setp) > self.drift:
+        current = self.palm()[0]
+        self.reference = waypoint_setpoint(self.reference, self.waypoint, self.speed)[0]
+        remaining = np.linalg.norm(self.waypoint - current)
+        stalled = remaining > self.tolerance and self.distance - remaining < 0.001
+        self.stalled_steps = self.stalled_steps + 1 if stalled else 0
+        self.distance = remaining
+        if np.linalg.norm(current - self.reference) > self.drift or self.stalled_steps >= 4:
             self.stats.recoveries += 1
             self.recovery_steps = 8
             self.pending.clear()
+            self.reference = current
         self.setp = self.fk(self.q_tgt)[0]
 
 
