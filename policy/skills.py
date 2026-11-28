@@ -1040,8 +1040,9 @@ class Expert:
             return False
         self.go(p_now[:2], p_now[2], r_v, 1.0, hold=15, label="release")
         back = p_now - 0.06 * (r_v[:, 2])                    # back off along the approach axis, then up
-        self.go(back[:2], back[2], r_v, 1.0, vmax=0.15, label="back off")
-        self.go(back[:2], back[2] + 0.10, r_v, 1.0, label="retreat")
+        retreat_steps = 45 if any(g.part != name and not env._goal_ok(g) for g in env.task.goals) else 180
+        self.go(back[:2], back[2], r_v, 1.0, vmax=0.15, max_steps=retreat_steps, label="back off")
+        self.go(back[:2], back[2] + 0.10, r_v, 1.0, max_steps=retreat_steps, label="retreat")
         return True
 
     def place_washer(self, name, goal):

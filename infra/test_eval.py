@@ -1151,6 +1151,16 @@ class EvaluationTest(unittest.TestCase):
         finally:
             expert.env.close()
 
+    def test_expert_keeps_time_for_the_nut_when_bolt_retreat_stalls(self):
+        from tools.expert import Expert
+
+        expert = Expert("bolt_and_nut_to_fixture", 0, False, False, max_steps=1200, headless=True)
+        try:
+            self.assertEqual(expert.run(10), "success")
+            self.assertIsNone(expert.protective_stop)
+        finally:
+            expert.env.close()
+
     def test_expert_clears_the_table_before_tilting_a_lying_bolt_upright(self):
         from rc_engine.packs import load_packs
         from rc_engine.tasks import builtin_catalog
