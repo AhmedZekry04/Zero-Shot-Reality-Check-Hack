@@ -157,11 +157,16 @@ class ShadowScene:
             self.seats[seat.seat_id] = SimpleNamespace(xy=(x, y), kind=seat.kind, top_z=z, floor_z=floor,
                                                        yaw=angle, radius=radius, chamfer=.008)
 
-    def observe_part(self, item):
+    @staticmethod
+    def observation_rotation(item):
         sku = item.part.part_id
         if sku not in PARTS or item.probability < MIN_CONFIDENCE or not np.isfinite(item.part.position).all():
-            return False
-        rotation = part_rotation(item)
+            return None
+        return part_rotation(item)
+
+    def observe_part(self, item):
+        sku = item.part.part_id
+        rotation = self.observation_rotation(item)
         if rotation is None:
             return False
         self._parts[sku] = SimpleNamespace(part=Part.from_sku(sku))
@@ -298,13 +303,16 @@ class ObservedExpert(Expert):
         position, measured = self.palm()
         return np.linalg.norm(position - target) <= .018 and np.linalg.norm(rotation_error(rotation, measured)) <= .08
 
-    def _survey(self, current, end):
+    def _survey_views(self, centers, label):
         views = []
-        for center in SURVEY_CENTERS:
-            if self._wrist_down(center, SURVEY_HEIGHT, "survey"):
+        for center in centers:
+            if self._wrist_down(center, SURVEY_HEIGHT, label):
                 frames = frame_triplet(self.obs["images"], native_wrist=True)
                 views.append((frames, self.obs["proprio"]["joint_pos"]))
-        return self.perception.survey(views, current, end)
+        return views
+
+    def _survey(self, current, end):
+        return self.perception.survey(self._survey_views(SURVEY_CENTERS, "survey"), current, end)
 
     def _refine_fixture(self):
         if not self._wrist_down(self.env.fixture[:2], .40, "hover fixture"):
@@ -492,6 +500,24 @@ class ObservedExpert(Expert):
         super().align_bolt(name, direction)
         self._refine(held=True)
 
+    def _plan(self, instruction, current, seats, end):
+        pending = {}
+        accepted = []
+        for item in current:
+            if self.env.observation_rotation(item) is not None:
+                accepted.append(item.part)
+                continue
+            sku = item.part.part_id
+            if (getattr(self.perception, "native_wrist", False) is True and sku in PARTS
+                    and item.part.kind == "bolt" and item.axis is None and item.rotation is None
+                    and item.probability >= MIN_CONFIDENCE and np.isfinite(item.part.position).all()):
+                pending[sku] = item
+                accepted.append(item.part)
+        plan = parse_instruction(instruction, accepted, seats,
+                                 [p.part for p in end if p.probability >= MIN_CONFIDENCE],
+                                 goal_motion=getattr(self.perception, "goal_motion", None), require_complete=True)
+        return plan, pending
+
     def run_observed(self, obs, target):
         self.mirror(obs, target)
         self.setp = self.fk(self.q_tgt)[0]
@@ -502,25 +528,19 @@ class ObservedExpert(Expert):
         fixture = self.perception.fixture
         if fixture is None or not np.isfinite(fixture).all():
             return "no_reliable_plan"
-        if getattr(self.perception, "native_wrist", False) is True:
+        survey = getattr(self.perception, "native_wrist", False) is True
+        if survey:
             current = self._survey(current, end)
         self.env.observe_fixture(fixture, seats)
-        pending = {}
-        for item in current:
-            if self.env.observe_part(item):
-                continue
-            sku = item.part.part_id
-            if (getattr(self.perception, "native_wrist", False) is True and sku in PARTS
-                    and item.part.kind == "bolt" and item.axis is None and item.rotation is None
-                    and item.probability >= MIN_CONFIDENCE and np.isfinite(item.part.position).all()):
-                pending[sku] = item
-        plan = parse_instruction(obs["instruction"],
-                                 [p.part for p in current if p.part.part_id in self.env.poses
-                                  or p.part.part_id in pending],
-                                 seats, [p.part for p in end if p.probability >= MIN_CONFIDENCE],
-                                 goal_motion=getattr(self.perception, "goal_motion", None))
+        plan, pending = self._plan(obs["instruction"], current, seats, end)
+        if not plan and survey:
+            views = self._survey_views(self.perception.survey_regions(), "survey goal change")
+            current = self.perception.resurvey(views, current, end)
+            plan, pending = self._plan(obs["instruction"], current, seats, end)
         if not plan:
             return "no_reliable_plan"
+        for item in current:
+            self.env.observe_part(item)
         if getattr(self.perception, "native_wrist", False) is True and any(step.target_seat_id for step in plan):
             self._refine_fixture()
         self.env.goals = tuple(Goal(s.part_id, s.target_seat_id, s.on_part_id, s.pose) for s in plan)

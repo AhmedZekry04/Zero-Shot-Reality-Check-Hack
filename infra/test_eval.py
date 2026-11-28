@@ -2974,6 +2974,7 @@ class InstructionParserTest(unittest.TestCase):
                         continue
                     with self.subTest(task=task, seed=seed, text=text):
                         plan = parse_instruction(text, current, seats)
+                        self.assertEqual(parse_instruction(text, current, seats, require_complete=True), plan)
                         ordered = expected
                         if not env.task.ordered and len(expected) > 1:
                             ordered = sorted(expected, key=lambda item: text.lower().index(item[0].split("_")[0]))
@@ -2996,6 +2997,7 @@ class InstructionParserTest(unittest.TestCase):
         self.assertEqual([step.pair for step in plan], [step[:2] for step in expected_steps(env)])
         self.assertEqual([s.used_goal for s in plan], [True, False])
         self.assertEqual([s.pair for s in parse_instruction(text, current, seats)], [expected_steps(env)[1][:2]])
+        self.assertEqual(parse_instruction(text, current, seats, require_complete=True), [])
 
     def test_goal_fallback_does_not_override_explicit_size_or_move_unchanged_parts(self):
         from policy.instruction_parser import parse_instruction

@@ -131,6 +131,7 @@ def parse_instruction(
     goal: Sequence[PartObservation] = (),
     *,
     goal_motion: dict[str, bool] | None = None,
+    require_complete: bool = False,
 ) -> list[PlanStep]:
     """Resolve explicit references first, then use goal poses and pixel evidence for ambiguity."""
     motion = {} if goal_motion is None else goal_motion
@@ -143,9 +144,11 @@ def parse_instruction(
     goal_by_id = {part.part_id: part for part in goal}
     steps: list[PlanStep] = []
     used = set(excluded)
+    required = 0
     for verb, subject, context in clauses:
         if verb == "leave" and re.search(r"\b(?:out|untouched|alone)\b", context):
             continue
+        required += 1
         context_without_ref = _TRAY_REF.sub("", context)
         candidates = [p for p in _parts(subject, context, current, tray) if p.part_id not in used]
         explicit_part = bool(_PART.search(subject)) and len(candidates) == 1
@@ -182,4 +185,4 @@ def parse_instruction(
         pose = "standing" if verb == "stand" else ""
         steps.append(PlanStep(part.part_id, seat_id, on, pose, used_goal))
         used.add(part.part_id)
-    return steps
+    return [] if require_complete and len(steps) != required else steps

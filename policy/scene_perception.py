@@ -307,6 +307,46 @@ class ScenePerception:
         self.goal_motion = self.goal_motion | updated_motion
         return list(found.values())
 
+    def survey_regions(self):
+        """Use changed RGB regions to aim a wrist observation at the bench."""
+        current, goal, cameras = self._home_views
+        height, width = current.shape[1:3]
+        x, y = np.meshgrid(np.arange(.43, .88, .008), np.arange(-.49, .34, .008))
+        points = np.stack((x, y, np.full_like(x, TABLE_Z + .02)), axis=-1)
+        view_support = []
+        for i in (0, 2):
+            changed = np.max(cv2.absdiff(current[i], goal[i]), axis=-1) > 20
+            fraction = cv2.blur(changed.astype(np.float32), (5, 5))
+            uv, visible = project(points, cameras[i])
+            pixels = (uv * [width, height] - .5).astype(np.float32)
+            view_support.append(cv2.remap(fraction, pixels, None, cv2.INTER_LINEAR) * visible)
+        support = np.minimum(*view_support)
+        centers = []
+        for _ in range(2):
+            idx = np.unravel_index(support.argmax(), support.shape)
+            if support[idx] < .2:
+                break
+            center = points[idx][:2]
+            centers.append(center)
+            support[np.linalg.norm(points[..., :2] - center, axis=-1) < .10] = 0.
+        return centers
+
+    def resurvey(self, views, current, goal):
+        if not views:
+            return current
+        # A fresh two-view fit including the wrist can disambiguate co-located sizes.
+        fresh = self.survey(views, [], goal)
+        fresh_ids = {p.part.part_id for p in fresh}
+        for old in current:
+            if old.part.part_id in fresh_ids:
+                continue
+            conflict = any(p.part.kind == old.part.kind and
+                           np.linalg.norm(np.subtract(p.part.position, old.part.position)) < .025
+                           for p in fresh)
+            if not conflict:
+                fresh.append(old)
+        return fresh
+
     def refine_part(self, frames, joints, coarse: PartPose, *, expected_z: float | None = None,
                     search_radius: float = _REFINE_RADIUS) -> PartPose:
         """Use measured hover joints and exact wrist rays; keep coarse on inconsistent views."""
