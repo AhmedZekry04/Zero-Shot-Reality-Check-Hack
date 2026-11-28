@@ -91,19 +91,21 @@ prototype should be expected to solve language order without richer labels and d
 Public profile on 9000–9003, 1,200 steps, headless, ground-truth part, fixture and contact state.
 There is no policy wall time or latency measurement for this row.
 
-| Task | Completed | Mean points |
+| Task | Pilot completed / mean points | Round 2 completed / mean points |
 |---|---:|---:|
-| `bolt_to_tray` | 4/4 | 104.13 |
-| `bolt_and_nut_to_fixture` | 1/4 | 26.58 |
-| `mock_m24_hole_decoy` | 0/4 | 3.63 |
-| `mock_m36_then_m24` | 3/4 | 66.26 |
-| `mock_washer_over_hole` | 0/4 | 0.00 |
-| `mock_washer_on_standing_bolt` | 0/4 | 0.00 |
-| `mock_bolt_on_washer` | 0/4 | 0.00 |
-| `mock_bolt_standing_tray` | 0/4 | 0.00 |
+| `bolt_to_tray` | 4/4 · 104.13 | 4/4 · 104.19 |
+| `bolt_and_nut_to_fixture` | 1/4 · 26.58 | 1/4 · 25.98 |
+| `mock_m24_hole_decoy` | 0/4 · 3.63 | 3/4 · 65.36 |
+| `mock_m36_then_m24` | 3/4 · 66.26 | 3/4 · 65.45 |
+| `mock_washer_over_hole` | 0/4 · 0.00 | 4/4 · 100.28 |
+| `mock_washer_on_standing_bolt` | 0/4 · 0.00 | 4/4 · 99.69 |
+| `mock_bolt_on_washer` | 0/4 · 0.00 | 0/4 · 5.25 |
+| `mock_bolt_standing_tray` | 0/4 · 0.00 | 4/4 · 91.75 |
 
-Public mean **65.35**, mock mean **11.65**. The four zero rows contain unsupported primitives
-and are training coverage gaps, not evidence that the goals are unsolvable.
+Round 2 public mean **65.09** (5/8 completions), mock mean **71.30** (18/24, versus 3/24).
+Bolt-through-washer insertion is implemented but not reliable: the expert completed none of
+those held-out repetitions. This remains a coverage gap, rather than evidence the goal is
+unsolvable.
 
 ### Matched-data Modal pilot
 
@@ -141,6 +143,45 @@ stopping enabled: judged-sim telemetry is not evidence of real-arm safety.
 
 Raw artifacts are in the private `zeroshot-eval-artifacts` volume under
 `v13-pilot/<architecture>/result.json`. These mock results do not measure official hidden tasks.
+
+### Round 2 training runbook
+
+The separate training generator produces 18 compositions spanning six skill families. It
+adds extra goals, changes parts or seats, randomizes positions and yaw, and varies clutter,
+ordering and spawn swapping. Neither the six mock definitions nor their seeds are used
+for training. See [the Modal runbook](../infra/README.md#synthetic-training-and-h100) for
+parallel CPU DART collection and the matched H100 and held-out evaluation commands.
+
+| H100 preflight (not a score) | Data | Updates × batch | Train wall | Loop samples/s | Sampled VRAM | Mean GPU util |
+|---|---|---:|---:|---:|---:|---:|
+| Goal-CNN, BF16 / TF32, cached `uint8` | Pilot, 13 demos | 20 × 256 | 13.73 s | 3,030 | 6,265 MiB | 8.9% |
+
+The short run passed the weighted self-test. GPU utilization is sampled across the training
+process, including initialization and data load; it does not measure steady-state utilization.
+At [Modal's public H100 rate](https://modal.com/pricing), GPU-only time during the measured
+training process was about $0.015, excluding warmup, self-test, CPU, RAM and volume charges.
+
+### Isaac Sim path-tracing follow-up
+
+Keep MuJoCo as the source of expert trajectories and contact labels. First test Isaac Sim
+as a renderer for replayed scene states; changing physics and rendering together would make
+any transfer result hard to interpret. [Isaac Lab's container guidance](https://isaac-sim.github.io/IsaacLab/main/source/isaaclab/installation.html)
+describes the Isaac Sim backend. Use an RTX-capable worker with Vulkan/graphics driver
+support (for example, L40S), not an H100 training worker. This CPU VM has no GPU devices.
+
+For the pilot, export a few trajectories with object and link poses, camera intrinsics and
+extrinsics, and timestamps. Import them into a version-pinned Isaac Sim stage. Render
+the same frozen states in [RTX Real-Time 2.0 and RTX Interactive (Path Tracing)](https://docs.omniverse.nvidia.com/materials-and-rendering/latest/rtx-renderer.html).
+Verify camera framing, object scale, and the wrist pose before scaling. Compare throughput
+and cost per usable three-view timestep at a few sample counts, with fresh accumulation
+after each state change. Use real-time for current-frame scale and consider path tracing
+for goal images or an ablation subset only if it improves held-out transfer.
+
+For the agent consuming the data, keep render metadata (image/config version, mode,
+sample count, camera calibration, and seed) linked to the original actions rather than
+relabeling the trajectory. Package a tiny example with the three current views, three
+goal views, proprioception, instructions and aligned actions on the team volume;
+do not put rendered datasets in Git. Isaac rendering was not run or visually verified here.
 
 ### π0.5 feasibility
 

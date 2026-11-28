@@ -64,7 +64,6 @@ class Expert:
         self.render_width = render_width
         self.max_steps = max_steps
         self.noise, self.record, self.debug = noise, record, debug
-        self.rng = np.random.default_rng(0)
 
     def bind_model(self):
         self.m, self.tip = self.env.model, self.env.tip
@@ -147,6 +146,7 @@ class Expert:
             images = raw.images
             if self.render_width:
                 width = self.render_width
+                self.env.model.vis.quality.shadowsize = 512
                 images = {cam.name: self.env._grab(self.env.data, cam.name,
                           (width, round(width * cam.height / cam.width))) for cam in self.env.spec.cameras}
             self.buf_img.append(self.frames(images))
@@ -393,6 +393,7 @@ class Expert:
     # ------------------------------------------------------------------ episode
     def run(self, seed):
         env = self.env
+        self.rng = np.random.default_rng(seed)
         self.raw = env.reset(seed, {"profile": "public"})
         self.bind_model()
         self.q_tgt = env.target.copy()
@@ -451,6 +452,8 @@ def main():
     ap.add_argument("--max-steps", type=int, default=MAX_STEPS)
     ap.add_argument("--render-width", type=int, choices=(192, 320, 640))
     a = ap.parse_args()
+    if a.render_width and (not a.out or a.keep != "success"):
+        ap.error("--render-width requires --out and --keep success")
     catalog = builtin_catalog()
     if a.task_packs:
         from rc_engine.packs import load_packs
@@ -478,7 +481,15 @@ def main():
             buf.clear()
 
     for seed in parse_range(a.seeds):
-        result = ex.run(seed)
+        if a.render_width:
+            ex.record = False
+            result = ex.run(seed)
+            if result == "success":
+                ex.record = True
+                if ex.run(seed) != result:
+                    raise RuntimeError(f"rendered replay diverged for {a.task} seed {seed}")
+        else:
+            result = ex.run(seed)
         stats[result] = stats.get(result, 0) + 1
         met = getattr(ex.env.last_eval, "counted", "?") if ex.env.last_eval is not None else "?"
         print(f"{a.task} seed {seed:4d} {result:7s} steps {ex.steps:4d} score {ex.score:6.2f} met {met} | {ex.instruction}",

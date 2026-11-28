@@ -221,7 +221,7 @@ def experiment(tag: str, arch: str, steps: int, batch: int, tasks: str, seeds: s
 
 
 @app.function(gpu="H100", cpu=8, memory=65536, timeout=7200, volumes={"/eval-data": artifacts})
-def train_h100(tag: str, arch: str, steps: int, batch: int) -> dict:
+def train_h100(tag: str, arch: str, steps: int, batch: int, data_tag: str) -> dict:
     import subprocess
     import time
     from threading import Event, Thread
@@ -229,7 +229,8 @@ def train_h100(tag: str, arch: str, steps: int, batch: int) -> dict:
     setup()
     root = Path("/eval-data") / tag
     target = root / arch
-    target.mkdir(exist_ok=True)
+    target.mkdir(parents=True, exist_ok=True)
+    data = Path("/eval-data") / (data_tag or tag) / "demos"
     training = target / "training.json"
     weights = target / "weights"
     if training.exists():
@@ -252,14 +253,14 @@ def train_h100(tag: str, arch: str, steps: int, batch: int) -> dict:
     watch.start()
     start = time.monotonic()
     try:
-        py("-m", "tools.train_bc", "--data", str(root / "demos"), "--out", str(weights),
+        py("-m", "tools.train_bc", "--data", str(data), "--out", str(weights),
            "--steps", str(steps), "--batch", str(batch), "--arch", arch, "--device-data", "--tf32")
     finally:
         done.set()
         watch.join()
     train_s = time.monotonic() - start
     py("scripts/selftest.py", "--weights", str(weights))
-    result = {"train_s": train_s, **json.loads((weights / "config.json").read_text())}
+    result = {"train_s": train_s, "data_tag": data_tag or tag, **json.loads((weights / "config.json").read_text())}
     if samples:
         util, memory, power = list(zip(*samples))
         result.update(gpu_util_pct_mean=sum(util) / len(util), gpu_peak_mib=max(memory),
@@ -314,9 +315,10 @@ def probe_pi05() -> dict:
 @app.local_entrypoint()
 def main(mode: str = "smoke", tag: str = "v13-first", arch: str = "bc", train_seeds: str = "100-131",
          seeds: str = "9000-9003", tasks: str = "", max_steps: int = 0, steps: int = 1000,
-         batch: int = 64, output: str = "", shard_size: int = 12) -> None:
-    if Path(tag).name != tag or tag in {"", ".", ".."}:
-        raise ValueError("tag must be a directory name")
+         batch: int = 64, output: str = "", shard_size: int = 12, data_tag: str = "") -> None:
+    for name in (tag, data_tag or tag):
+        if Path(name).name != name or name in {"", ".", ".."}:
+            raise ValueError("tag and data-tag must be directory names")
     if not 0 <= max_steps <= 1200:
         raise ValueError("max-steps must be 0 (full run) or 1–1200")
     if mode == "smoke":
@@ -330,7 +332,7 @@ def main(mode: str = "smoke", tag: str = "v13-first", arch: str = "bc", train_se
     elif mode == "collect":
         result = collect(tag, train_seeds, shard_size)
     elif mode == "train-h100" and arch in {"goal-cnn", "goal-attention"}:
-        result = train_h100.remote(tag, arch, steps, batch)
+        result = train_h100.remote(tag, arch, steps, batch, data_tag)
     elif mode in {"experiment", "eval"} and arch in {"bc", "goal-cnn", "goal-attention"}:
         result = experiment.remote(tag, arch, steps, batch, tasks, seeds, max_steps, mode == "experiment")
     else:

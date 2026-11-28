@@ -11,7 +11,8 @@ reported separately, not combined into a predicted leaderboard score.
 `eval.py` uses the official runner's startup/warmup and episode loop over the engine HTTP API.
 Defaults: three 640×360 current views and three goal views, 1,200 control steps, 90 s cumulative
 `/act` including transport, no retries, one policy process start and three unscored warmup calls
-per task. The engine calculates all points. A short `--max-steps` run is a plumbing check, not a
+per task. An in-flight timeout restarts and warms the policy before the next repetition. The
+engine calculates all points. A short `--max-steps` run is a plumbing check, not a
 benchmark. The pinned image's loader is used, but this harness doesn't reproduce the official
 separate policy container's network isolation, scratch reset, memory enforcement or whole-run
 deadline. `policy_peak_rss_bytes` is policy-process CPU RSS; `sandbox_peak_gpu_mib` samples
@@ -31,15 +32,39 @@ modal run infra/modal_eval.py --mode experiment --tag v13-first --arch goal-atte
 modal run infra/modal_eval.py --mode pi05 --output /path/to/pi05-probe.json
 ```
 
-All functions prefer L4s with A10G fallback, and end when the command exits. The image uses the amd64 platform digest
+The above evaluations prefer L4s with A10G fallback, and end when the command exits. The image uses the amd64 platform digest
 from the bundle's `runtime/release.json`. The `demos` function records the two public tasks, retaining
 successes and useful partial trajectories (`--keep all`, DART noise 0.03); all three candidates
 train on the same data, for 1,000 optimizer steps, batch 64, with four of 16 predicted actions
 executed. The private Modal Volume `zeroshot-eval-artifacts` stores demos, weights, logs and JSON
 under the tag. Use a fresh tag for a fresh demo set; experiment candidates under a tag
 use separate directories. Use `--mode eval` to re-evaluate a checkpoint in that volume without
-retraining. Neither HF credentials nor a model upload is needed. Do not put
+retraining; its logs and report live in a new `evaluations/run-*` directory. Neither HF credentials
+nor a model upload is needed. Do not put
 checkpoints or datasets in the Git tree.
+
+### Synthetic training and H100
+
+```sh
+modal run infra/modal_eval.py --mode collect --tag v13-synthetic-r2-fast \
+  --train-seeds 20000-20031 --shard-size 8
+for arch in goal-cnn goal-attention; do
+  modal run infra/modal_eval.py --mode train-h100 --tag v13-synthetic-r2-fast \
+    --arch "$arch" --steps 3000 --batch 256
+  modal run infra/modal_eval.py --mode eval --tag v13-synthetic-r2-fast --arch "$arch"
+done
+```
+
+The CPU run attempts 640 episodes (18 training-only tasks plus two public tasks, 32 seeds
+each) on at most 24 workers. Those task compositions do not duplicate the mock pack,
+and seeds 20000–29999 are reserved for collection. The volume stores the generated pack,
+shard receipts, successfully solved demos and the aggregate `collection.json`. The noisy
+control trajectory is screened headless and deterministically replayed for recording, with
+three 192×108 renders resized to the existing 96×54 input and full-size engine goal views.
+Retained demonstration counts depend on expert completion. Use a fresh tag when changing
+the pack, scene settings or shard layout. H100 workers cache decoded `uint8` frames on
+device, use BF16 autocast, TF32 for remaining FP32 matrix/convolution work, and fused AdamW.
+`--data-tag` can select an existing data set while keeping new weights under a separate tag.
 
 The π0.5 probe first downloads the pinned public checkpoint (14.47 GB) and OpenPI tokenizer
 into the private volume using a CPU worker. Use `--mode pi05-probe` to reuse them. The GPU
