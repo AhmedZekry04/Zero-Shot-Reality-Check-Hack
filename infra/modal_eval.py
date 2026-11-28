@@ -54,7 +54,8 @@ def bc_submission():
     repo = Path(tempfile.mkdtemp(prefix="bc-", dir="/scratch"))
     shutil.copytree("/submission/policy", repo / "policy", ignore=shutil.ignore_patterns("__pycache__"))
     (repo / "scripts").mkdir()
-    shutil.copyfile("/submission/scripts/selftest.py", repo / "scripts/selftest.py")
+    for script in ("selftest.py", "make_example_weights.py"):
+        shutil.copyfile(f"/submission/scripts/{script}", repo / "scripts" / script)
     (repo / "manifest.json").write_text(json.dumps({"contract": "v0", "schema_version": 3,
                                                    "entry_point": "policy.bc:BCPolicy"}))
     return repo
