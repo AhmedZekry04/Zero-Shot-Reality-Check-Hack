@@ -55,18 +55,18 @@ def _best(items, key, *, largest=False):
 
 # The kit (RULES "The parts"): task parts are these sizes; smaller nuts and washers (M12-M20) are clutter.
 KIT_SIZES = {"bolt": (16, 24, 30), "nut": (24, 30, 36), "washer": (33,)}
-_KIND = re.compile(r"\b(bolts?|nuts?|washers?|screws?)\b")
+_KIND = re.compile(r"\b(bolts?|nuts?|washers?|screws?|rings?|spacers?)\b")
 _PRONOUN = re.compile(r"\b(?:it|one|ones|other|others|remaining|them|both)\b")
-_PLURAL = re.compile(r"\b(?:both|each|every|all|two|three|their|them)\b|\b(?:bolts|nuts|washers)\b")
+_PLURAL = re.compile(r"\b(?:both|each|every|all|two|three|their|them)\b|\b(?:bolts|nuts|washers|screws|rings|spacers)\b")
 _SMALL = re.compile(r"\b(?:small(?:er|est)?|little|tin(?:y|ier|iest)|narrow(?:er|est)?|thin(?:ner|nest)?|light(?:er|est))\b")
 _LARGE = re.compile(r"\b(?:larg(?:e|er|est)|big(?:ger|gest)?|wid(?:e|er|est)|thick(?:er|est)?|heav(?:y|ier|iest))\b")
 _SHORT = re.compile(r"\bshort(?:er|est)?\b")
 _LONG = re.compile(r"\blong(?:er|est)?\b")
 _NEAR_TRAY = re.compile(r"\b(?:near(?:er|est)?|clos(?:e|er|est)|next)\s+(?:to\s+)?(?:the\s+)?tray\b")
 _FAR_TRAY = re.compile(r"\b(?:far(?:ther|thest)?|fur(?:ther|thest)|away)\s+(?:away\s+)?(?:from\s+)?(?:the\s+)?tray\b")
-_TRAY = re.compile(r"\btray\b")
-_POCKET = re.compile(r"\b(?:pockets?|recess(?:es)?|sockets?)\b")
-_HOLE = re.compile(r"\b(?:holes?|bores?)\b")
+_TRAY = re.compile(r"\b(?:tray|bin)\b")
+_POCKET = re.compile(r"\b(?:pockets?|recess(?:es)?|sockets?|slots?|hex(?:agonal)? (?:holes?|cavit(?:y|ies)))\b")
+_HOLE = re.compile(r"\b(?:holes?|bores?|openings?)\b")
 _STANDING = re.compile(r"\b(?:standing|stand(?:s)?\s+up|upright|on its head|head[\s-]down|shank[\s-]up|vertical(?:ly)?)\b")
 _OWN = re.compile(r"\bmatch\w*\b|\b(?:its|their) (?:own )?\b|\bown\b|\bcorrect\b|\bright\b|\bfits?\b")
 _LEAVE = re.compile(r"\b(?:out|untouched|alone|where (?:it|they) (?:is|are)|in place)\b")
@@ -78,7 +78,7 @@ _SUPPORT_WORDS = re.compile(r"\b(?:down|around|onto|on|over|on to)\b")
 
 def _kind(word):
     word = word.rstrip("s")
-    return "bolt" if word == "screw" else word
+    return {"screw": "bolt", "ring": "washer", "spacer": "washer"}.get(word, word)
 
 
 def _clauses(instruction):
@@ -189,6 +189,7 @@ def parse_instruction(
     goal: Sequence[PartObservation] = (),
     *,
     goal_motion: dict[str, bool] | None = None,
+    confidence: dict[str, float] | None = None,
 ) -> list[PlanStep]:
     """Resolve each clause's part(s) and destination.
 
@@ -220,6 +221,9 @@ def parse_instruction(
                 continue  # "pick up the X and place it ..." is folded into the clause that names X
         candidates = [p for p in _referents(subject, context, kind, current, tray) if p.part_id not in used]
         guessed = False
+        if not plural and len(candidates) > 1 and confidence:
+            top = max(confidence.get(p.part_id, 0.0) for p in candidates)
+            candidates = [p for p in candidates if confidence.get(p.part_id, 0.0) >= top - 0.2]
         if not plural and len(candidates) > 1:
             chosen = _goal_part(candidates, goal_by_id, motion)
             guessed = True

@@ -287,7 +287,8 @@ class AssemblyPlanner(CameraPlanner):
         current, goal = _usable(current), _usable(goal)
         steps = parse_instruction(obs["instruction"], [p.part for p in current.values()], seats,
                                   [p.part for p in goal.values()],
-                                  goal_motion=getattr(self.perception, "goal_motion", None))
+                                  goal_motion=getattr(self.perception, "goal_motion", None),
+                                  confidence={k: float(p.probability) for k, p in current.items()})
         if DIAG:
             seen = {k: (round(p.probability, 2), None if p.axis is None else [round(float(x), 2) for x in p.axis],
                         None if p.yaw_rad is None else round(float(p.yaw_rad), 2)) for k, p in current.items()}

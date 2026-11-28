@@ -30,7 +30,7 @@ NUTS = {"nut_m12": (18, 10.8), "nut_m16": (24, 14.8), "nut_m20": (30, 18.0),
 WASHERS = {"washer_m12": (24, 2.5), "washer_m16": (30, 3.0), "washer_m20": (37, 3.0), "washer_m33": (60, 5.0)}
 
 V_MIN = 110                     # minimum brightness of a (possibly shadowed) part pixel
-WORKSPACE = ((0.35, 1.02), (-0.66, 0.42))   # reachable bench area, base frame x and y (m)
+WORKSPACE = ((0.43, 1.02), (-0.66, 0.42))   # bench area, base frame x and y (m); x < 0.43 holds a bolt-like room feature at (0.40, -0.20)
 MIN_SCORE = 0.15
 MIN_AREA_PX = 30
 HEX_HARMONIC = 0.085            # 6th-harmonic amplitude / mean radius separating a hexagon from a circle
