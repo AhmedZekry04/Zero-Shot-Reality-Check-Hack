@@ -200,6 +200,53 @@ Only after confirmation and a successful preflight, re-run the same command with
 
 ## Reproduce
 
+### Independent exact-command pilot
+
+The independent collector reuses the original attached-pack expert and command envelope rather than importing any RL-ground-zero artifacts. It runs the `a4979fc` v13 engine (equivalent to `60b22ac`) and expert harness `46885d9` with `RC_SAFETY_STOP=enforce`. The four training compositions are M24 bolt to tray, M30 nut to tray, M16 bolt to bore and M36 nut to hex pocket, with quotas 45/35/20/20. Spawn XY, yaw and pose use task-pack parameters; the official public profile supplies appearance, camera, room and fixture variation. All task definitions are checked against the six mock compositions, and training seeds are restricted to 61000–61999. No noise is added.
+
+Workers screen seeds without rendering, then replay only the successful action streams with EGL. Each replay must match the original pre-step proprioception, post-step commanded target, measured joints and final official points, with no protective stop. The v3 export contains all six camera streams, language, the exact submitted six deltas and gripper command, separate before/after controller targets and measured positions, and a hashed manifest with per-episode receipts. The original SmolVLA recipe still uses only the current views, instruction and proprioception; the pilot records goal images without introducing a goal-conditioned model change.
+
+```sh
+modal run smolvla/modal_run.py::independent_pilot --tag <new-pilot-tag>
+modal run smolvla/modal_run.py::train_final \
+  --dataset-uri 'smolvla-independent-pilot-1795877809:/<new-pilot-tag>/lerobot' \
+  --manifest-sha256 '<passing-preflight-sha256>' --action-mode delta \
+  --dataset-ready --tag <new-pilot-tag>
+modal run smolvla/modal_run.py::rescore --tag '<checkpoint-tag-from-train-final>' \
+  --output /path/to/independent-pilot-benchmark.json
+```
+
+The generation app requests one GPU (H100 → A100 → A10G) with 16 CPUs and uses up to 16 simulation workers. CPU-only LeRobot export and preflight run after the generation container. In the first four-worker EGL smoke, three of nine attempts succeeded (one per tray/hex task; M30 bore 0/6, including five force stops); the diversity gate correctly refused to export. A headless comparison over 20 identical seeds each yielded 7/20 for M16 bore, 0/20 for M24 bore, and 0/20 for M30 bore. The pilot uses the M16 composition rather than weakening any safety limit.
+
+[Generation run `pilot-egl-r2`](https://modal.com/apps/zeroshot/main/ap-EgnvJd7Nv2AWoMiWxFBY0I): Modal fulfilled the H100 request with an H200; all 16 workers reported the NVIDIA H200 OpenGL renderer. The workers produced **120 replay-verified episodes from 172 attempts (69.8%)** in **198.3 s (36.3 demos/min)**, including raw staging but not queue time, volume commit or LeRobot export. Mean sampled GPU utilization was **80.3%**; child processes averaged **12.6 of 16 requested CPU cores**. Estimated generation compute for that interval was **$0.31** at [published Modal rates](https://modal.com/pricing), excluding CPU export, startup/commit time and storage.
+
+| Composition | Accepted / attempted | Rejected for protective stop |
+|---|---:|---:|
+| M24 bolt to tray | 45 / 45 | 0 |
+| M30 nut to tray | 35 / 36 | 0 |
+| M16 bolt to bore | 20 / 71 | 22 TCP force |
+| M36 nut to hex pocket | 20 / 20 | 0 |
+
+This curated set covers just four single-object compositions; successful-only screening selects for poses the expert can solve and does not teach recovery from rejected approaches. Training on it changes quantity, task mix and visual coverage together, so the benchmark cannot isolate those contributions.
+
+**Planning checkpoint, Sat 28 Nov 17:46 London.** The 120-episode run is a throughput measurement for the previous expert and task mix, not the newly requested 200-episode pilot. Its CPU export had started encoding about 75 of the 120 episodes after roughly eight minutes; full export validation was still pending. No independent checkpoint or new official score exists. The retained benchmark reference is the synthetic feedback checkpoint at **0.182 estimated weighted score**.
+
+| Phase | Optimistic | Realistic | Worst case if capacity eventually becomes available |
+|---|---:|---:|---:|
+| Pin and smoke-test the requested RL-ground-zero expert, expanded task mix and capture pipeline | 30 min | 60–90 min | 3 h |
+| Generate and replay 200 successful episodes | 6–10 min | 15–30 min | 60–90 min |
+| Convert and validate the 200-episode dataset | 18–22 min | 25–35 min | 60 min |
+| Initial fine-tune, including staging and checkpoint writes | 8–12 min | 15–25 min | 60 min |
+| One full 32-repetition closed-loop evaluation and official scoring | 17–22 min | 30–50 min | 90 min |
+| Scale 200 → 500, including replay and export | 35–45 min | 60–95 min | 3 h |
+| Scale 500 → 1,000, including replay and export | 55–75 min | 1.5–2.5 h | 5 h |
+| One further fit and up to two full checkpoint comparisons | 45–60 min | 1.5–2.5 h | 4 h |
+| Final offline packaging, attached self-test and submission review | 20–30 min | 45–60 min | 90 min |
+
+Generation estimates use 36.3 replayed demos/min as the ceiling observed on the simple mix and budget for lower expert success and longer episodes in insertion, sequencing and recovery. Conversion estimates use the observed roughly nine episodes/min; the prior 43-episode fit took 355.8 s on A100 80 GB and the prior eight-way feedback rescore took about 17 min, including startup and self-test. Less evaluation concurrency, larger videos or queued accelerators increase wall time; no estimate bounds a GPU outage. Re-estimate after the requested expert's smoke and after the 200-episode score. Skip scaling and optional optimisation if the new policy does not show a clear closed-loop gain. Freeze the best eligible checkpoint by **09:30 London on Sunday 29 November**, leaving three hours before **12:30** for final evaluation, validation and an approved submission, if any.
+
+### Baseline reproduction
+
 Create a separate SmolVLA worktree (pin `5ded73f` to reproduce the original adapter results) and a detached reference worktree at `46885d9`. Set `RC_BUNDLE` to the extracted pack at `a4979fc`, and `RC_REFERENCE` to the reference worktree. Provision the team's Modal credentials through the environment. In the SmolVLA worktree:
 
 ```sh

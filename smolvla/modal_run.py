@@ -67,6 +67,8 @@ if modal.is_local():
 app = modal.App("smolvla-ur12e-1795877809", image=image)
 data_volume = modal.Volume.from_name("smolvla-ur12e-data-1795877809", create_if_missing=True)
 model_volume = modal.Volume.from_name("smolvla-ur12e-models-1795877809", create_if_missing=True)
+pilot_volume = modal.Volume.from_name("smolvla-independent-pilot-1795877809", create_if_missing=True)
+PILOT = Path("/smolvla-pilot")
 
 
 def run_python(*args: str, env: dict | None = None) -> None:
@@ -137,6 +139,97 @@ def collect_all(tag: str, first: int, last: int, tasks: str, shard_size: int) ->
         episodes += result["episodes"]
         frames += result["frames"]
     print(f"{tag}: {episodes} successful episodes, {frames} frames", flush=True)
+
+
+@app.function(gpu=["H100", "A100", "A10G"], cpu=16, memory=32768, timeout=7200, max_containers=1,
+              volumes={str(PILOT): pilot_volume})
+def pilot_render(tag: str, jobs: list) -> dict:
+    import resource
+    from threading import Event, Thread
+
+    start = time.monotonic()
+    gpu = subprocess.check_output(
+        ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], text=True).strip()
+    samples, finished = [], Event()
+
+    def sample_gpu():
+        while not finished.is_set():
+            output = subprocess.check_output(["nvidia-smi", "--query-gpu=utilization.gpu",
+                                              "--format=csv,noheader,nounits"], text=True)
+            samples.extend(int(n) for n in output.splitlines())
+            finished.wait(2)
+
+    probe = Thread(target=sample_gpu, daemon=True)
+    probe.start()
+    try:
+        with TemporaryDirectory(prefix="smolvla-pilot-", dir="/scratch") as work:
+            scratch = Path(work)
+            env = {**os.environ, "MUJOCO_GL": "egl", "PYOPENGL_PLATFORM": "egl",
+                   "RC_SAFETY_STOP": "enforce", "OMP_NUM_THREADS": "1"}
+            children = [
+                subprocess.Popen([sys.executable, "-m", "smolvla.independent_data", task, str(first), str(last),
+                                  str(limit), str(scratch / f"{task}-{first}"),
+                                  "--mock-suite", "/reference/infra/mock_tasks/suite.json"], cwd=SOURCE, env=env)
+                for task, first, last, limit in jobs
+            ]
+            failures = [child.wait() for child in children]
+            if any(failures):
+                raise RuntimeError(f"pilot workers failed: {failures}")
+            target = PILOT / valid_tag(tag) / "raw"
+            shutil.copytree(scratch, target)
+            receipts = {p.parent.name: json.loads(p.read_text()) for p in target.glob("*/receipt.json")}
+            successes = sum(row.get("success", 0) for row in receipts.values())
+            attempts = sum(sum(row.values()) for row in receipts.values())
+            elapsed = time.monotonic() - start
+            usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+            result = {"gpu": gpu, "seconds": elapsed, "mean_gpu_util_pct": sum(samples) / len(samples) if samples else None,
+                      "mean_used_child_cpu_cores": (usage.ru_utime + usage.ru_stime) / elapsed,
+                      "successes": successes, "successes_per_minute": successes * 60 / elapsed, "workers": len(jobs),
+                      "attempts": attempts, "success_rate": successes / attempts, "receipts": receipts}
+            (target.parent / "generation.json").write_text(json.dumps(result, indent=2) + "\n")
+            pilot_volume.commit()
+            return result
+    finally:
+        finished.set()
+        probe.join(timeout=20)
+
+
+@app.function(cpu=12, memory=32768, timeout=7200, block_network=True, volumes={str(PILOT): pilot_volume})
+def pilot_export(tag: str, minimum: int) -> dict:
+    from smolvla.independent_data import QUOTAS, export
+
+    root = PILOT / valid_tag(tag)
+    paths = sorted((root / "raw").glob("*/*.npz"))
+    if len(paths) < minimum or len(paths) > 200 or not all(
+            any(p.parent.name.startswith(task + "-") for p in paths) for task in QUOTAS):
+        raise ValueError(f"need {minimum}–200 successes covering all four tasks, collected {len(paths)}")
+    uri = f"smolvla-independent-pilot-1795877809:/{tag}/lerobot"
+    mocks = json.loads(Path("/reference/infra/mock_tasks/suite.json").read_text())["tasks"]
+    with TemporaryDirectory(prefix="smolvla-pilot-export-", dir="/scratch") as work:
+        output = Path(work) / "lerobot"
+        report = export(paths, output, uri, mocks)
+        shutil.copytree(output, root / "lerobot")
+    (root / "preflight.json").write_text(json.dumps(report, indent=2) + "\n")
+    pilot_volume.commit()
+    return report
+
+
+@app.local_entrypoint()
+def independent_pilot(tag: str, smoke: bool = False) -> None:
+    from smolvla.independent_data import FIRST_SEED, QUOTAS
+
+    valid_tag(tag)
+    jobs = []
+    for i, (task, quota) in enumerate(QUOTAS.items()):
+        start = FIRST_SEED + 250 * i
+        if smoke:
+            jobs.append((task, start, start + 19, 1))
+        else:
+            for j in range(4):
+                first = start + 60 * j
+                jobs.append((task, first, first + 59, quota // 4 + (j < quota % 4)))
+    print(json.dumps(pilot_render.remote(tag, jobs), indent=2), flush=True)
+    print(json.dumps(pilot_export.remote(tag, 4 if smoke else 100), indent=2), flush=True)
 
 
 @app.function(cpu=2, memory=4096, timeout=1800, volumes={str(ARTIFACTS): model_volume})
