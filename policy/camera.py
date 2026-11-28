@@ -23,17 +23,24 @@ def infer_order(instruction, current, goal):
     visible = {name for name, pose in goal.items()
                if pose.probability >= 0.5 and current[name].probability >= 0.5}
     displacement = {name: np.linalg.norm(goal[name].position - current[name].position) for name in visible}
-    segments = re.split(r"[.;]|\b(?:then|before|and|next)\b", instruction.lower())
+    segments = re.split(r"([.;]|\b(?:then|before|and|next)\b)", instruction.lower())
     ordered = []
     excluded = set()
-    for segment in segments:
+    governed = False
+    for i in range(0, len(segments), 2):
+        segment = segments[i]
         part = re.search(r"\b(bolt|washer|nut)\b", segment)
+        inherited = i > 0 and segments[i - 1] == "and" and governed
         if part is None:
+            governed = False
             continue
         kind = part[1]
         context = segment[:part.start()]
-        if not re.search(r"\b(?:stand|lay|cent(?:er|re)|slid\w*|seat\w*|insert\w*|put|plac\w*|leave|drop|move|carry|pick|set)\b",
-                         context):
+        governed = bool(re.search(
+            r"\b(?:stand|lay|cent(?:er|re)|slid\w*|seat\w*|insert\w*|put|plac\w*|leave|drop|move|carry|pick|set)\b",
+            context,
+        )) or inherited
+        if not governed:
             continue
         candidates = [name for name in visible if name.startswith(kind + "_")]
         size = re.search(r"\bm(\d+)\b", context)

@@ -55,6 +55,18 @@ class EvaluationTest(unittest.TestCase):
         self.assertTrue(all(len(row["values"]) == 6 and np.max(np.abs(row["values"])) <= .05
                             for row in action["actions"]))
 
+    def test_camera_order_preserves_both_public_objects_with_shared_verb(self):
+        from numpy import array
+
+        from policy.camera import infer_order
+        from policy.pose_estimator import PoseEstimate
+
+        names = ("bolt_m16x50", "bolt_m24x70", "nut_m30")
+        current = {name: PoseEstimate(1.0, array([.7, -.22, -.15]), array([0., 0., 1.])) for name in names}
+        goal = {name: PoseEstimate(1.0, array([.8, -.17, -.10]), array([0., 0., 1.])) for name in names}
+        self.assertEqual(infer_order("Seat the smaller bolt in its matching hole and the nut in its matching hex pocket.",
+                                     current, goal), ["bolt_m16x50", "nut_m30"])
+
     def test_robot_only_kinematics_matches_observed_palm(self):
         import mujoco
         import numpy as np
