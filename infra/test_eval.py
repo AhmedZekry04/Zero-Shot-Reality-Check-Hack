@@ -563,6 +563,21 @@ class EvaluationTest(unittest.TestCase):
         self.assertIsNone(suite_mean(scores, ("a", "b")))
         self.assertIsNone(suite_mean(scores, ("a", "c")))
 
+    def test_local_policy_scratch_relocates_caches_not_selected_inputs(self):
+        from unittest.mock import patch
+
+        from infra.eval import policy_env
+
+        repo, weights = Path("/scratch/submission"), Path("/scratch/checkpoint")
+        scratch = Path("/scratch/audit/scratch")
+        with patch.object(Path, "mkdir"):
+            env = policy_env(repo, weights, scratch)
+        self.assertEqual(env["RC_SUBMISSION_DIR"], str(repo.resolve()))
+        self.assertEqual(env["RC_WEIGHTS_DIR"], str(weights.resolve()))
+        self.assertEqual(env["HOME"], str(scratch.resolve() / "home"))
+        self.assertEqual(env["HF_HUB_CACHE"], str(scratch.resolve() / "hf/hub"))
+        self.assertEqual(env["RC_SCRATCH"], str(scratch.resolve()))
+
     def test_pending_policy_is_stopped_before_next_repetition(self):
         from unittest.mock import Mock, patch
 

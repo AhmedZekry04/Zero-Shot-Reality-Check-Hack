@@ -34,12 +34,12 @@ def policy_env(repo: Path, weights: Path, scratch: Path | None = None) -> dict:
     env = {k: v for k, v in os.environ.items() if k in {"PATH", "LD_LIBRARY_PATH", "LANG", "TZ", "MUJOCO_GL",
                                                         "OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS"}
            or k.startswith(("NVIDIA_", "CUDA_"))}
-    env.update(POLICY_ENV)
-    env.update(RC_SUBMISSION_DIR=str(repo.resolve()), RC_WEIGHTS_DIR=str(weights.resolve()))
+    defaults = dict(POLICY_ENV)
     if scratch is not None:
-        for name, value in env.items():
+        for name, value in defaults.items():
             if value == "/scratch" or value.startswith("/scratch/"):
-                env[name] = str(scratch.resolve()) + value[len("/scratch"):]
+                defaults[name] = str(scratch.resolve()) + value[len("/scratch"):]
+    env.update(defaults, RC_SUBMISSION_DIR=str(repo.resolve()), RC_WEIGHTS_DIR=str(weights.resolve()))
     for name in (env["HOME"], env["TMPDIR"]):
         Path(name).mkdir(parents=True, exist_ok=True)
     return env
