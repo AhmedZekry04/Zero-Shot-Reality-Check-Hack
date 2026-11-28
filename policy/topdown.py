@@ -110,6 +110,8 @@ def _width_profile(points, axis2d):
 
 # Lying-bolt blob size vs kit dimensions, fitted on 84 validation bolts: length ~1.07 x (L + head), width ~1.10 x head AF.
 LEN_FACTOR, WIDTH_FACTOR = 1.07, 1.10
+# Nuts on edge seen from the survey poses: equivalent blob diameter (mm), from 48 rendered edge nuts.
+EDGE_EQD = {"nut_m24": 37.0, "nut_m30": 47.0, "nut_m36": 57.0}
 
 
 def _bolt_cost(total, width, sku, scale=0.0):
@@ -118,7 +120,7 @@ def _bolt_cost(total, width, sku, scale=0.0):
         (math.log(max(width, 1.0) / (WIDTH_FACTOR * af)) - scale) / 0.09) ** 2
 
 
-def classify_blob(camera, contour, filled_area_px, hole_area_px, image_shape, prefer=None):
+def classify_blob(camera, contour, filled_area_px, hole_area_px, image_shape, prefer=None, edge_nuts=False):
     """Return a Detection for one blob, or None if it does not look like a kit part."""
     px = contour.reshape(-1, 2).astype(float)
     if len(px) < 8:
@@ -200,6 +202,18 @@ def classify_blob(camera, contour, filled_area_px, hole_area_px, image_shape, pr
         return Detection(sku, "washer", "flat", np.array([xy[0], xy[1], TABLE_Z + th / 2000]),
                          np.array([0.0, 0.0, 1.0]), None, {"eq_d": eq_d, "amp6": amp6},
                          float(np.clip(1.0 - 3 * err, 0.0, 1.0)))
+    # big, round-ish and no hole: a flat kit nut or washer this size always shows its hole at survey range, so
+    # it is a nut standing on a flat seen obliquely (validation: 48 of ~60 such blobs; flat clutter is <= 30 mm)
+    if edge_nuts and eq_d >= 33:
+        sku = min(EDGE_EQD, key=lambda k: abs(EDGE_EQD[k] - eq_d))
+        af, th = NUTS[sku]
+        z_c = TABLE_Z + 0.5 * af / 1000
+        pc = _on_plane(camera, px, image_shape, z_c)[:, :2]
+        evals, evecs = np.linalg.eigh(np.cov((pc - pc.mean(axis=0)).T))
+        minor = evecs[:, 0]  # the thickness direction: the nut's axis
+        xy = pc.mean(axis=0)
+        return Detection(sku, "nut", "edge", np.array([xy[0], xy[1], z_c]), np.array([minor[0], minor[1], 0.0]), None,
+                         {"eq_d": eq_d, "amp6": amp6, "unresolved_hole": 1.0, "aspect": aspect}, 0.45)
     # round without a hole and no vertical evidence: a small part whose hole is not resolved at this range
     if amp6 >= HEX_HARMONIC:
         sku = min(NUTS, key=lambda k: abs(NUTS[k][0] * 1.02 - eq_d))
@@ -211,10 +225,10 @@ def classify_blob(camera, contour, filled_area_px, hole_area_px, image_shape, pr
         kind = "washer"
     xy = _on_plane(camera, px, image_shape, TABLE_Z + th / 1000)[:, :2].mean(axis=0)
     return Detection(sku, kind, "flat", np.array([xy[0], xy[1], TABLE_Z + th / 2000]), np.array([0.0, 0.0, 1.0]),
-                     None, {"eq_d": eq_d, "amp6": amp6, "unresolved_hole": 1.0}, 0.25)
+                     None, {"eq_d": eq_d, "amp6": amp6, "unresolved_hole": 1.0, "aspect": aspect, "length": length, "width": width}, 0.25)
 
 
-def inventory(rgb, joints, *, fixture=None, camera=None, prefer=None):
+def inventory(rgb, joints, *, fixture=None, camera=None, prefer=None, edge_nuts=False):
     """All kit parts visible in a wrist image taken at `joints`. `fixture` (x, y, yaw) masks the fixture footprint."""
     camera = camera_rig(np.asarray(joints, float))[1] if camera is None else camera
     mask = part_mask(rgb)
@@ -233,7 +247,7 @@ def inventory(rgb, joints, *, fixture=None, camera=None, prefer=None):
         while child != -1:
             hole += cv2.contourArea(contours[child])
             child = hierarchy[0][child][0]
-        det = classify_blob(camera, contour, filled, hole, rgb.shape, prefer)
+        det = classify_blob(camera, contour, filled, hole, rgb.shape, prefer, edge_nuts)
         if det is None:
             continue
         (x0, x1), (y0, y1) = WORKSPACE

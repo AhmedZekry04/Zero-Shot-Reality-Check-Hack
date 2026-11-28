@@ -43,7 +43,7 @@ ORDER_WORDS = re.compile(r"\\b(then|before|after|first|followed)\\b", re.I)
 FLAT_HEIGHT = {"nut_m24": 0.01075, "nut_m30": 0.0128, "nut_m36": 0.0155, "washer_m33": 0.003}
 
 
-RING_PREFER = {"value": None}  # "nut" / "washer": which big ring (M36 nut, M33 washer) the instruction asks for
+RING_PREFER = {"value": None, "nuts": False}  # big ring the instruction asks for; whether it asks for a nut
 
 
 def _ring_preference(instruction):
@@ -76,7 +76,7 @@ def _wrist_rgb(obs):
 
 def _topdown_detections(obs, fixture):
     return topdown_inventory(_wrist_rgb(obs), obs["proprio"]["joint_pos"], fixture=fixture,
-                             prefer=RING_PREFER["value"])
+                             prefer=RING_PREFER["value"], edge_nuts=RING_PREFER["nuts"])
 
 
 def _topdown_poses(obs, fixture, *, detections=None):
@@ -310,6 +310,7 @@ class AssemblyPlanner(CameraPlanner):
         self.stop_reason = None
         self.failures = []
         RING_PREFER["value"] = _ring_preference(obs.get("instruction", ""))
+        RING_PREFER["nuts"] = bool(re.search(r"\bnuts?\b", obs.get("instruction", "").lower()))
         try:
             current, seats, goal = self.perception.start(obs)
         except (OSError, KeyError, ValueError):
