@@ -1604,3 +1604,114 @@ class EvaluationTest(unittest.TestCase):
         self.assertTrue(all(row["steps"] == 3 and row["end_reason"] == "step_limit" for row in result["episodes"]))
         self.assertEqual(result["failures"], {})
         self.assertEqual(result["act"]["calls"], 24)
+
+
+def point(x, y, z):
+    from rc_engine import cell
+
+    return float(x), float(y), float(z) - cell.BASE_Z
+
+
+def observations(env, data):
+    import re
+
+    from policy.instruction_parser import PartObservation
+
+    parts = []
+    for name in (*[part.name for part in env.task.parts], *env.active_clutter):
+        sku = env._parts[name].part.part_id
+        match = re.fullmatch(r"(bolt|nut|washer)_m(\d+)(?:x(\d+))?", sku)
+        kind, size, length = match.groups()
+        parts.append(PartObservation(sku, kind, int(size), point(*env.part_pose(name, data)[0]),
+                                     int(length) if length else None))
+    return parts
+
+
+def seat_observations(env):
+    import re
+
+    from policy.instruction_parser import SeatObservation
+
+    return [SeatObservation(seat.seat_id, seat.kind,
+                            int(size[1]) if (size := re.search(r"m(\d+)$", seat.seat_id)) else None,
+                            point(*seat.xy, seat.floor_z if seat.kind == "tray" else seat.top_z))
+            for seat in env.seats.values()]
+
+
+def expected_steps(env):
+    def sku(name):
+        return env.task.part(name).part.part_id if name else ""
+
+    return [(sku(g.part), g.seat, sku(g.on), g.pose) for g in env.task.goals]
+
+
+class InstructionParserTest(unittest.TestCase):
+    def setUp(self):
+        from rc_engine.packs import load_packs
+        from rc_engine.tasks import builtin_catalog
+
+        self.catalog = builtin_catalog()
+        load_packs(PACK, self.catalog)
+
+    def environment(self, task):
+        env = self.catalog.make(task)
+        env.render = False
+        env.configure_episode("three_view", 1200)
+        self.addCleanup(env.close)
+        return env
+
+    def test_all_official_public_and_mock_phrasings(self):
+        from rc_engine.tasks import variation
+
+        from policy.instruction_parser import parse_instruction
+
+        counts = {}
+        for task in (*PUBLIC, *MOCK):
+            env = self.environment(task)
+            tested = set()
+            for seed in (50200, 50201):
+                env.reset(seed, {"profile": "public"})
+                current = observations(env, env.data)
+                seats = seat_observations(env)
+                expected = expected_steps(env)
+                scene = {p.name: (p.part, env.part_pose(p.name)[0][:2]) for p in env.task.parts}
+                for entry in env.task.pool:
+                    text, conditions = (entry, ()) if isinstance(entry, str) else (entry["text"], entry["when"])
+                    if not variation.check_conditions(conditions, scene, env.seats["tray"].xy):
+                        continue
+                    with self.subTest(task=task, seed=seed, text=text):
+                        plan = parse_instruction(text, current, seats)
+                        ordered = expected
+                        if not env.task.ordered and len(expected) > 1:
+                            ordered = sorted(expected, key=lambda item: text.lower().index(item[0].split("_")[0]))
+                        self.assertEqual([(s.part_id, s.target_seat_id, s.on_part_id, s.pose) for s in plan],
+                                         ordered)
+                        self.assertFalse(any(step.used_goal for step in plan))
+                        tested.add(text)
+            counts[task] = len(tested)
+        self.assertEqual(counts, {PUBLIC[0]: 16, PUBLIC[1]: 9, **dict.fromkeys(MOCK, 1)})
+
+    def test_goal_pose_fallback_selects_moved_part_and_nearest_compatible_seat(self):
+        from policy.instruction_parser import parse_instruction
+
+        env = self.environment(PUBLIC[1])
+        env.reset(50200, {"profile": "public"})
+        current, goal = observations(env, env.data), observations(env, env._goal_data)
+        seats = seat_observations(env)
+        text = "Insert the bolt into a hole, then seat the nut in its matching pocket."
+        plan = parse_instruction(text, current, seats, goal)
+        self.assertEqual([step.pair for step in plan], [step[:2] for step in expected_steps(env)])
+        self.assertEqual([s.used_goal for s in plan], [True, False])
+        self.assertEqual([s.pair for s in parse_instruction(text, current, seats)], [expected_steps(env)[1][:2]])
+
+    def test_goal_fallback_does_not_override_explicit_size_or_move_unchanged_parts(self):
+        from policy.instruction_parser import parse_instruction
+
+        env = self.environment(PUBLIC[1])
+        env.reset(50200, {"profile": "public"})
+        current, goal = observations(env, env.data), observations(env, env._goal_data)
+        seats = seat_observations(env)
+        self.assertEqual(parse_instruction("Insert the M20 bolt into a hole.", current, seats, goal), [])
+        self.assertEqual(parse_instruction("Insert the bolt into a hole.", current, seats, current), [])
+        self.assertEqual(parse_instruction("Leave the smaller bolt alone.", current, seats, goal), [])
+        self.assertEqual(parse_instruction("", current, seats, goal), [])
