@@ -33,9 +33,9 @@ DIAG = __import__("os").environ.get("ZS_DIAG", "0") == "1"  # evaluation-only lo
 CARRIED_REFINE = __import__("os").environ.get("ZS_CARRIED_REFINE", "1") != "0"
 ACT_BUDGET = 90.0
 STOP_PLANNING = 85.0
-FLANGE_SPEED_CAP = 0.50
+FLANGE_SPEED_CAP = 0.40  # actual flange speed overshoots the commanded cap on abrupt changes; stop is 0.6
 _FAST = __import__("os").environ.get("ZS_FAST", "1") != "0"
-LINEAR_STEP, ANGULAR_STEP, JOINT_STEP = (0.015, 0.06, 0.04) if _FAST else (0.006, 0.04, 0.02)  # per 50 ms step
+LINEAR_STEP, ANGULAR_STEP, JOINT_STEP = (0.015, 0.045, 0.025) if _FAST else (0.006, 0.04, 0.02)  # per 50 ms step; big joint steps peak the flange over 0.6 m/s between 5 ms checks
 ORDER_WORDS = re.compile(r"\\b(then|before|after|first|followed)\\b", re.I)
 FLAT_HEIGHT = {"nut_m24": 0.01075, "nut_m30": 0.0128, "nut_m36": 0.0155, "washer_m33": 0.003}
 
@@ -131,6 +131,19 @@ def _pose_margin(q0, poses):
         worst = min(worst, joint_margin, arm_box_margin(q_next), arm_box_path_margin(q, q_next))
         q = q_next
     return worst
+
+
+def _flats_reference(reference, part):
+    """For a flat nut with a known yaw, turn the palm about vertical so the fingers close on a pair of flats
+    (nearest pair to the current closing direction). Closing on corners spins the nut up to 30 degrees in the
+    grasp and the pocket alignment is lost."""
+    if part.part.kind != "nut" or part.yaw_rad is None:
+        return reference
+    closing = reference @ CLOSING_LOCAL
+    current = np.arctan2(closing[1], closing[0])
+    best = min((part.yaw_rad + k * np.pi / 3 for k in range(6)),
+               key=lambda a: abs((a - current + np.pi) % (2 * np.pi) - np.pi))
+    return yaw((best - current + np.pi) % (2 * np.pi) - np.pi) @ reference
 
 
 def _axis(part):
@@ -388,7 +401,7 @@ class AssemblyPlanner(CameraPlanner):
         _, reference, _ = palm_kinematics(joints)
         axis = _axis(part)
         stack = part.part.kind == "bolt" and bool(step.on_part_id)
-        grasp = grasp_target(step.part_id, np.asarray(part.part.position), axis, reference,
+        grasp = grasp_target(step.part_id, np.asarray(part.part.position), axis, _flats_reference(reference, part),
                              near_head=stack) if axis is not None else None
         if grasp is None:
             hover = np.asarray(part.part.position) + 0.20 * UP
@@ -404,7 +417,7 @@ class AssemblyPlanner(CameraPlanner):
             return obs, None, None, None
         axis = _axis(refined)
         _, reference, _ = palm_kinematics(joints)
-        grasp = grasp_target(step.part_id, np.asarray(refined.part.position), axis, reference,
+        grasp = grasp_target(step.part_id, np.asarray(refined.part.position), axis, _flats_reference(reference, refined),
                              near_head=stack) if axis is not None else None
         if grasp is None:
             self._note("unreliable_grasp_orientation")
