@@ -11,7 +11,7 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 from unittest.mock import patch
 
 import modal
@@ -311,6 +311,8 @@ def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
     from infra.modal_eval import run_harness, setup
     from rc_runner.practice import act_timing
 
+    from smolvla.eval_diagnostics import episode_diagnostics, read_diagnostics
+
     setup()
     example = tag == "base-example"
     repo = prepare_submission(work / "repo", example=example)
@@ -337,6 +339,7 @@ def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
     frames = {}
     progress = {}
     chunks = {}
+    episode_ids = []
     run_episode = harness.run_episode
     engine_client = harness.EngineClient
     policy_client = harness.PolicyClient
@@ -388,6 +391,7 @@ def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
             if motion == "raw":
                 chunk_starts, policy.chunk_starts = policy.chunk_starts, None
         act_ms.extend(result.act_ms)
+        episode_ids.append(result.episode_id)
         progress[result.seed] = (result.doneness, client.peak_doneness if result.steps else None)
         if motion == "raw":
             chunks[result.seed] = chunk_starts
@@ -407,22 +411,30 @@ def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
 
     def with_observer(command, *args, **kwargs):
         if isinstance(command, list) and command[:3] == [sys.executable, "-m", "rc_engine"]:
-            command = [*command[:2], "smolvla.motion_trace", *command[3:]]
-            kwargs["env"] = {**os.environ, "SMOLVLA_MOTION_TRACE": str(motion_trace)}
+            command = [*command[:2], "smolvla.eval_diagnostics", *command[3:]]
+            fd = diagnostic_stream.fileno()
+            env = {**os.environ, "SMOLVLA_DIAGNOSTIC_FD": str(fd)}
+            if motion:
+                env["SMOLVLA_MOTION_TRACE"] = str(motion_trace)
+            kwargs.update(env=env, pass_fds=(fd,))
         return popen(command, *args, **kwargs)
 
     try:
-        with patch.object(subprocess, "Popen", with_observer if motion else popen):
-            result = run_harness(repo, weights, task, seeds, max_steps or None, work / "logs")
+        with TemporaryFile(mode="w+t", dir=work) as diagnostic_stream:
+            with patch.object(subprocess, "Popen", with_observer):
+                result = run_harness(repo, weights, task, seeds, max_steps or None, work / "logs")
+            diagnostic_stream.seek(0)
+            diagnostics = read_diagnostics(diagnostic_stream)
     finally:
         harness.run_episode = run_episode
         harness.EngineClient = engine_client
         harness.PolicyClient = policy_client
-    for row in result["episodes"]:
+    for row, episode_id in zip(result["episodes"], episode_ids, strict=True):
         row["final_doneness"], row["peak_sampled_doneness"] = progress[row["seed"]]
         if row["end_reason"] == "protective_stop" and row["seed"] in stops:
             row["protective_stop"] = stops[row["seed"]]
             print(f"{task} seed={row['seed']} protective_stop={row['protective_stop']}", flush=True)
+        row["diagnostics"] = episode_diagnostics(diagnostics.get(episode_id), row)
     result["act"] = {**act_timing(act_ms), "mean_ms": sum(act_ms) / len(act_ms) if act_ms else None}
     result["act_samples_ms"] = act_ms
     if trace:
