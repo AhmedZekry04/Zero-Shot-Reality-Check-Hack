@@ -20,7 +20,7 @@ class EvaluationTest(unittest.TestCase):
         from policy.instruction_parser import PartObservation
         from policy.scene_model import load_scene_model
         from policy.scene_perception import PartPose
-        from policy.shadow_expert import ObservedExpert, ShadowScene
+        from policy.shadow_expert import HeldPartDropped, ObservedExpert, ShadowScene
         from policy.skills import ROBOT_HOME_Q
 
         fixture = np.array([.59, 0., 0.])
@@ -30,23 +30,52 @@ class EvaluationTest(unittest.TestCase):
                           np.array([0., 0., 1.]), None, .9)
         obs = dict(instruction="Center the washer over the largest hole, then insert the M30 bolt through it.",
                    proprio=dict(joint_pos=ROBOT_HOME_Q, joint_vel=[0.] * 6, gripper=1.))
-        for observed in (False, True):
-            with self.subTest(observed=observed):
+        for observed, reobserved, dropped in ((True, False, False), (False, True, False),
+                                               (False, False, False), (False, False, True)):
+            with self.subTest(observed=observed, reobserved=reobserved, dropped=dropped):
                 perception = Mock(fixture=fixture, native_wrist=False, goal_motion=None)
                 perception.start.return_value = ([bolt, washer], seat_observations(fixture), [])
                 expert = ObservedExpert(ShadowScene(load_scene_model()), perception, Mock())
                 expert.pick = Mock(return_value=True)
+                expert._confirm_release = Mock(return_value=reobserved)
 
                 def place(name, goal, kind):
+                    if dropped:
+                        raise HeldPartDropped
                     target, _ = expert.env.seated_pose(goal)
                     rotation = np.eye(3) if name == "washer_m33" else np.array([[0, 0, -1], [0, 1, 0], [1, 0, 0]])
                     expert.env.set_pose(name, target, rotation)
                     expert.measured_release = observed
 
                 expert.place = place
-                want = "plan_complete" if observed else "unconfirmed_release"
+                completed = observed or reobserved
+                want = "held_part_dropped" if dropped else "plan_complete" if completed else "unconfirmed_release"
                 self.assertEqual(expert.run_observed(obs, ROBOT_HOME_Q), want)
-                self.assertEqual(expert.pick.call_count, 2 if observed else 1)
+                self.assertEqual(expert.pick.call_count, 2 if completed else 1)
+                self.assertEqual(expert._confirm_release.call_count, 0 if observed or dropped else 2 if completed else 1)
+
+    def test_release_confirmation_refines_only_from_a_reached_hover(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.scene_model import load_scene_model
+        from policy.shadow_expert import ObservedExpert, ShadowScene
+
+        expert = ObservedExpert(ShadowScene(load_scene_model()), Mock(), Mock())
+        goal = Mock()
+        expected = np.array([.6, .1, .12])
+        expert._release_position = Mock(return_value=expected)
+        expert._wrist_down = Mock(side_effect=[False, True])
+        expert._refine = Mock(return_value=True)
+        expert.grasp = (np.zeros(3), np.eye(3))
+        self.assertFalse(expert._confirm_release(goal))
+        expert._wrist_down.assert_not_called()
+        expert.grasp = None
+        self.assertFalse(expert._confirm_release(goal))
+        expert._refine.assert_not_called()
+        self.assertTrue(expert._confirm_release(goal))
+        expert._refine.assert_called_once_with(held=False, expected_position=expected)
 
     def test_position_only_bolt_reaches_hover_but_needs_axis_to_pick(self):
         from dataclasses import replace
@@ -66,7 +95,7 @@ class EvaluationTest(unittest.TestCase):
                    proprio=dict(joint_pos=ROBOT_HOME_Q, joint_vel=[0.] * 6, gripper=1.))
         fixture = np.array([.59, 0., 0.])
         for refined, ready, reason in (
-            (replace(pose, axis=np.array([1., 0., 0.])), True, "plan_complete"),
+            (replace(pose, axis=np.array([1., 0., 0.])), True, "unconfirmed_release"),
             (pose, True, "missing_target_or_support"),
             (ValueError("invalid image"), True, "missing_target_or_support"),
             (pose, False, "missing_target_or_support"),
@@ -81,10 +110,11 @@ class EvaluationTest(unittest.TestCase):
                 expert._refine_fixture = Mock()
                 expert.pick = Mock(return_value=True)
                 expert.place = Mock(return_value=True)
+                expert._confirm_release = Mock(return_value=False)
                 with patch("policy.shadow_expert.frame_triplet", return_value="wrist"):
                     self.assertEqual(expert.run_observed(obs, ROBOT_HOME_Q), reason)
                 expert._wrist_down.assert_called_once()
-                self.assertEqual(expert.pick.call_count, int(reason == "plan_complete"))
+                self.assertEqual(expert.pick.call_count, int(reason == "unconfirmed_release"))
 
     def test_observed_fixture_uses_wrist_fit_and_keeps_home_on_missing_fit(self):
         from unittest.mock import Mock, patch
@@ -136,8 +166,9 @@ class EvaluationTest(unittest.TestCase):
                 expert = ObservedExpert(ShadowScene(load_scene_model()), perception, Mock())
                 expert.pick = Mock(side_effect=lambda *args, **kw: expert._refine(held=False))
                 expert.place = Mock()
+                expert._confirm_release = Mock(return_value=False)
                 with patch("policy.shadow_expert.frame_triplet", return_value="wrist"):
-                    want = "unconfirmed_nut_yaw" if measured is None else "plan_complete"
+                    want = "unconfirmed_nut_yaw" if measured is None else "unconfirmed_release"
                     self.assertEqual(expert.run_observed(obs, ROBOT_HOME_Q), want)
                 self.assertIsNone(perception.refine_part.call_args.args[2].yaw_rad)
                 self.assertEqual(expert.place.call_count, int(measured is not None))
@@ -1026,7 +1057,7 @@ class EvaluationTest(unittest.TestCase):
         import numpy as np
 
         from policy.scene_model import WORLD_FROM_BASE, load_scene_model
-        from policy.shadow_expert import ObservedExpert, ShadowScene
+        from policy.shadow_expert import HeldPartDropped, ObservedExpert, ShadowScene
 
         perception = Mock(native_wrist=True)
         expert = ObservedExpert(ShadowScene(load_scene_model()), perception, Mock())
@@ -1044,7 +1075,10 @@ class EvaluationTest(unittest.TestCase):
             moved = start - [0., 0., .045]
             perception.refine_part.side_effect = lambda _, __, guess, **options: replace(
                 guess, part=replace(guess.part, position=tuple(moved - WORLD_FROM_BASE)))
-            self.assertTrue(expert._refine(held=True))
+            with patch("policy.skills.Expert.go") as go, self.assertRaises(HeldPartDropped):
+                expert.go(label="carry")
+                expert.go(label="lower")
+            go.assert_called_once_with(label="carry")
         self.assertIsNone(expert.grasp)
         np.testing.assert_allclose(expert.env.part_pose(name)[0], moved)
 

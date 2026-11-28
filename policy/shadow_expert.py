@@ -23,6 +23,10 @@ HELD_SEARCH_RADIUS = .10
 HELD_SLIP_DISTANCE = .035
 
 
+class HeldPartDropped(Exception):
+    pass
+
+
 @dataclass(frozen=True)
 class Part:
     name: str
@@ -320,7 +324,7 @@ class ObservedExpert(Expert):
         return self.env.observe_part(fit)
 
     def _refine(self, *, held, expected_position=None):
-        if self.active is None:
+        if self.active is None or held and self.grasp is None:
             return False
         sku = self.active
         p, r = self.env.part_pose(sku)
@@ -346,8 +350,9 @@ class ObservedExpert(Expert):
             displacement = np.linalg.norm(np.asarray(fit.part.position) - base)
             if displacement > HELD_SLIP_DISTANCE:
                 self.grasp = None
-                return self.env.observe_part(fit)
-            if displacement > .012 or self.grasp is None:
+                self.env.observe_part(fit)
+                raise HeldPartDropped
+            if displacement > .012:
                 return False
         if not self.env.observe_part(fit):
             return False
@@ -365,6 +370,16 @@ class ObservedExpert(Expert):
         finally:
             self.release_goal = None
 
+    def _release_position(self, goal):
+        return self.env.seated_pose(goal, *self.env._tray_slots().get(goal.part, (0, 1)))[0]
+
+    def _confirm_release(self, goal):
+        if self.grasp is not None:
+            return False
+        expected = self._release_position(goal)
+        return (self._wrist_down(expected[:2], max(.35, expected[2] + .21), "hover release")
+                and self._refine(held=False, expected_position=expected))
+
     def go(self, *args, label="", **kwargs):
         super().go(*args, label=label, **kwargs)
         if self.active is None:
@@ -375,14 +390,13 @@ class ObservedExpert(Expert):
             local = orient.T @ (p - palm)
             if abs(local[1]) < .036 and .058 < local[2] < .20 and abs(local[0]) < .075:
                 self.grasp = (local, orient.T @ r)
-        elif self.grasp is not None and label in {"lift", "over hole", "align bolt", "above pocket",
+        elif self.grasp is not None and label in {"lift", "carry", "over hole", "align bolt", "above pocket",
                                                    "above washer seat", "above bolt seat"}:
             self._refine(held=True)
         elif label in {"retreat", "retreat for regrasp", "release for regrasp"}:
             expected_position = None
             if label == "retreat" and self.release_goal is not None:
-                goal = self.release_goal
-                expected_position, _ = self.env.seated_pose(goal, *self.env._tray_slots().get(goal.part, (0, 1)))
+                expected_position = self._release_position(self.release_goal)
             self.measured_release = self._refine(held=False, expected_position=expected_position)
 
     def nut_top_z(self, name, pos, rot, part):
@@ -465,12 +479,17 @@ class ObservedExpert(Expert):
             self._refine_fixture()
         self.env.goals = tuple(Goal(s.part_id, s.target_seat_id, s.on_part_id, s.pose) for s in plan)
         mujoco.mj_kinematics(self.m, self.env.data)
-        for index, goal in enumerate(self.env.goals):
+        try:
+            return self._execute_goals(pending)
+        except HeldPartDropped:
+            return "held_part_dropped"
+
+    def _execute_goals(self, pending):
+        for goal in self.env.goals:
             self.active = goal.part
             if not self._resolve_part(goal.part, pending) or goal.on and not self._resolve_part(goal.on, pending):
                 return "missing_target_or_support"
             kind = self.env.seats[goal.seat].kind if goal.seat else ""
-            supports_next = any(next_goal.on == goal.part for next_goal in self.env.goals[index + 1:])
             for attempt in range(3):
                 if self.env._goal_ok(goal):
                     break
@@ -484,10 +503,8 @@ class ObservedExpert(Expert):
                     if kind == "hex_pocket" and goal.part not in self.env.measured_nut_yaw:
                         return "unconfirmed_nut_yaw"
                     if self.place(goal.part, goal, kind) is not False:
-                        if not self.measured_release:
-                            if supports_next:
-                                return "unconfirmed_release"
-                            break
+                        if not self.measured_release and not self._confirm_release(goal):
+                            return "unconfirmed_release"
                         if self.env._goal_ok(goal):
                             break
             else:
