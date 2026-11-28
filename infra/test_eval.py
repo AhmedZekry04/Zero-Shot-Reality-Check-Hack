@@ -754,6 +754,42 @@ class EvaluationTest(unittest.TestCase):
         expert.go([0, 0], 0, np.eye(3), 1.0, hold=1, transit=True)
         self.assertEqual([call.kwargs["noisy"] for call in expert.step.call_args_list], [True, False, False])
 
+    def test_expert_synchronizes_fast_transit_at_the_joint_step_limit(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.skills import Expert
+
+        expert = Expert.__new__(Expert)
+        expert.debug = False
+        expert.palm = Mock(return_value=(np.zeros(3), np.eye(3)))
+        expert.q_tgt, expert.setp = np.zeros(6), np.zeros(3)
+        expert.ik = Mock(return_value=np.array([0.10, 0.05, 0, 0, 0, 0]))
+        expert.step = Mock()
+
+        expert.go([0, 0], 0, np.eye(3), 0.0, max_steps=1, transit=True, fast_transit=True)
+        np.testing.assert_allclose(expert.step.call_args.args[0], [0.05, 0.025, 0, 0, 0, 0])
+        self.assertTrue(expert.fast_transit)
+
+        expert.go([0, 0], 0, np.eye(3), 0.0, max_steps=1)
+        np.testing.assert_allclose(expert.step.call_args.args[0], [0.045, 0.0225, 0, 0, 0, 0])
+        self.assertFalse(expert.fast_transit)
+
+    def test_expert_places_a_tray_bolt_without_a_final_retreat(self):
+        from tools.expert import Expert
+
+        expert = Expert("bolt_to_tray", 0, False, False, max_steps=1200, headless=True)
+        phases = set()
+        expert.record_command = lambda current, _delta, _grip: phases.add(current.phase)
+        try:
+            self.assertEqual(expert.run(1), "success")
+            self.assertLess(expert.steps, 150)
+            self.assertNotIn("retreat", phases)
+            self.assertIsNone(expert.protective_stop)
+        finally:
+            expert.env.close()
+
     def test_expert_records_clean_command_before_advancing_with_noise(self):
         from unittest.mock import Mock
 
@@ -793,13 +829,16 @@ class EvaluationTest(unittest.TestCase):
         expert.env = Mock()
         expert.env.seated_pose.return_value = np.zeros(3), np.eye(3)
         expert.env.part_pose.return_value = np.zeros(3), np.eye(3)
+        expert.env.bolt_points.return_value = {"tip": np.zeros(3), "under_head": np.zeros(3),
+                                               "axis": np.array([0.0, 0.0, 1.0])}
         expert.env._tray_slots.return_value = {}
         expert.env.task.part.return_value.part.length = 0.05
         expert.palm = Mock(return_value=(np.zeros(3), np.eye(3)))
         expert.go = Mock()
-        expert.align_bolt = expert.approach_washer_bore = expert.orient_for_descent = Mock()
+        expert.align_bolt = expert.orient_for_descent = Mock()
+        expert.approach_washer_bore = Mock(return_value=True)
         expert.release = Mock()
-        goal = SimpleNamespace(on=None, pose="standing")
+        goal = SimpleNamespace(on=None, pose="standing", seat="")
 
         expert.place_washer("washer", goal)
         self.assertEqual(expert.go.call_args_list[1].kwargs["label"].split()[0], "lower")
@@ -811,6 +850,38 @@ class EvaluationTest(unittest.TestCase):
         expert.place_vertical_bolt("bolt", goal)
         self.assertEqual([call.kwargs["label"].split()[0] for call in expert.go.call_args_list[-2:]],
                          ["insert", "insert"])
+        expert.go.reset_mock()
+        displaced = np.array([0.01, 0.0, 0.0])
+        expert.env.bolt_points.return_value.update(tip=displaced, under_head=displaced)
+        expert.env.part_pose.return_value = displaced, np.eye(3)
+        expert.place_vertical_bolt("bolt", goal)
+        correction = expert.go.call_args_list[-3]
+        self.assertEqual(correction.kwargs["label"], "align bore")
+        np.testing.assert_allclose(correction.args[0], [-0.01, 0.0])
+        expert.go.reset_mock()
+        expert.release.reset_mock()
+        expert.approach_washer_bore.return_value = False
+        self.assertIs(expert.place_vertical_bolt("bolt", goal), False)
+        expert.go.assert_not_called()
+        expert.release.assert_not_called()
+
+    def test_expert_settles_only_the_final_pick_orientation_for_three_steps(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.skills import Expert, rotate
+
+        expert = Expert.__new__(Expert)
+        expert.home_r = np.eye(3)
+        expert.palm = Mock(return_value=(np.array([0.55, -0.25, 0.35]), rotate(np.array([1., 0., 0.]), 0.8)))
+        expert.go = Mock()
+
+        expert.orient_for_pick()
+
+        turns = [call for call in expert.go.call_args_list if call.kwargs["label"] == "orient for pick"]
+        self.assertEqual([call.kwargs["settle_steps"] for call in turns], [2, 2, 3])
+        np.testing.assert_allclose(turns[-1].args[2], expert.home_r, atol=1e-12)
 
     def test_expert_retries_a_missed_washer_pickup(self):
         from types import SimpleNamespace
@@ -847,7 +918,7 @@ class EvaluationTest(unittest.TestCase):
 
         expert = Expert.__new__(Expert)
         expert.env = Mock()
-        expert.env._parts = {"washer": SimpleNamespace(part=SimpleNamespace(shape="washer"))}
+        expert.env._parts = {"washer": SimpleNamespace(part=SimpleNamespace(shape="washer", thickness=0.004))}
         expert.env.part_pose.return_value = np.zeros(3), np.eye(3)
         expert.palm = Mock(return_value=(np.zeros(3), np.eye(3)))
         expert.pad_tip = 0.15
@@ -858,6 +929,46 @@ class EvaluationTest(unittest.TestCase):
                          if call.kwargs["label"] in ("descend", "close")]
         self.assertEqual(len(grasp_heights), 4)
         np.testing.assert_allclose(grasp_heights, EXPERT_TABLE_Z + expert.pad_tip + 0.001)
+
+        expert.go.reset_mock()
+        support = EXPERT_TABLE_Z + 0.10
+        expert.env.part_pose.return_value = np.array([0.5, -0.1, support + 0.002]), np.eye(3)
+        self.assertFalse(expert.pick("washer"))
+        grasp_heights = [call.args[1] for call in expert.go.call_args_list
+                         if call.kwargs["label"] in ("descend", "close")]
+        self.assertEqual(len(grasp_heights), 4)
+        np.testing.assert_allclose(grasp_heights, support + expert.pad_tip + 0.001)
+
+    def test_expert_ends_close_only_after_the_gripper_joint_settles_on_the_part(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from policy.skills import Expert
+
+        expert = Expert.__new__(Expert)
+        expert.env = SimpleNamespace(data=SimpleNamespace(qpos=[0.0]), grip_qadr=0)
+        expert.pinch_contacts = Mock(side_effect=[False, True, False, True, True, True])
+        complete = expert.close_monitor("bolt")
+
+        readings = (0.0, -0.3, -0.3002, -0.3003, -0.3004, -0.3005, -0.3006, -0.3007)
+        result = []
+        for joint in readings:
+            expert.env.data.qpos[0] = joint
+            result.append(complete())
+        self.assertEqual(result, [False] * 7 + [True])
+
+    def test_expert_shortens_a_tray_grasp_after_measuring_the_gripper_joint(self):
+        from policy.skills import Expert
+
+        expert = Expert("bolt_to_tray", 0, False, False, max_steps=1200, headless=True)
+        phases = []
+        expert.record_command = lambda current, _delta, _grip: phases.append(current.phase)
+        try:
+            self.assertEqual(expert.run(0), "success")
+            self.assertIn("close", phases)
+            self.assertLess(phases.count("close"), 15)
+        finally:
+            expert.env.close()
 
     def test_expert_eval_uses_default_safety_without_an_opt_in_flag(self):
         from contextlib import redirect_stderr, redirect_stdout
@@ -887,7 +998,92 @@ class EvaluationTest(unittest.TestCase):
             expert_eval.Expert.assert_any_call("bolt_to_tray", noise=0, record=False, debug=False,
                                                catalog=catalog, max_steps=1200, headless=True)
 
+    def test_expert_gate_aggregates_success_quality_and_all_phase_steps(self):
+        from .expert_gate import report
+
+        task = "bolt_to_tray"
+        rows = [
+            dict(task=task, seed=0, success=True, steps=200, quality=0.9, quality_limit="tray.pos",
+                 score=97.0, stop=None, phases={"carry": 198, "settle": 2}),
+            dict(task=task, seed=100, success=False, steps=2, quality=None, quality_limit=None,
+                 score=0.0, stop={"term": "speed:tcp"}, phases={"hover": 2}),
+        ]
+        jobs = [(task, 0), (task, 100)]
+        revisions = {"engine_commit": "f" * 40, "expert_commit": "e" * 40}
+        summary = report(rows, jobs, revisions)
+        self.assertEqual({key: summary[key] for key in revisions}, revisions)
+        self.assertEqual(summary["tasks"][task], dict(repetitions=2, completed=1, mean_points=48.5,
+                         mean_success_steps=200, mean_quality=0.9, quality_limit={"tray.pos": 1}, stops=1,
+                         mean_phase_steps={"carry": 99.0, "hover": 1.0, "settle": 1.0}))
+        self.assertIsNone(summary["public_seed_sets"][task]["100–115"]["mean_quality"])
+        with self.assertRaisesRegex(ValueError, "do not match"):
+            report(rows[:1], jobs, revisions)
+
+    def test_expert_gate_reads_revision_from_imported_engine_bundle(self):
+        from .expert_gate import engine_commit
+
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            engine = root / "practice" / "engine" / "rc_engine" / "__init__.py"
+            engine.parent.mkdir(parents=True)
+            engine.touch()
+            (root / "PUBLISHED_FROM").write_text("b" * 40)
+            marker = root / "practice" / "PUBLISHED_FROM"
+            marker.write_text("a" * 40 + "\n")
+            self.assertEqual(engine_commit(engine), "a" * 40)
+            with self.assertRaisesRegex(ValueError, "does not match PUBLISHED_FROM"):
+                engine_commit(engine, "b" * 40)
+            marker.write_text("unknown")
+            with self.assertRaisesRegex(ValueError, "Invalid engine commit"):
+                engine_commit(engine)
+            marker.unlink()
+            (root / "PUBLISHED_FROM").unlink()
+            self.assertEqual(engine_commit(engine), "unknown")
+            self.assertEqual(engine_commit(engine, "b" * 40), "b" * 40)
+            digest = "sha256:" + "c" * 64
+            self.assertEqual(engine_commit(engine, digest), digest)
+
+    def test_expert_gate_resumes_only_matching_revision_rows(self):
+        from .expert_gate import matching_rows
+
+        task = "bolt_to_tray"
+        jobs = [(task, seed) for seed in range(5)]
+        revisions = {"engine_commit": "a" * 40, "expert_commit": "b" * 40, "input_digest": "c" * 64}
+        match = dict(task=task, seed=0, **revisions)
+        rows = [
+            match,
+            dict(task=task, seed=1),
+            dict(match, seed=2, expert_commit="d" * 40),
+            dict(match, seed=3, engine_commit="e" * 40),
+            dict(match, seed=4, input_digest="f" * 64),
+        ]
+        self.assertEqual(matching_rows(map(json.dumps, rows), jobs, revisions), ([match], {jobs[0]}))
+        unknown = dict(revisions, engine_commit="unknown")
+        self.assertEqual(matching_rows([json.dumps(dict(match, **{"engine_commit": "unknown"}))], jobs, unknown),
+                         ([], set()))
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            matching_rows(map(json.dumps, [match, match]), jobs, revisions)
+
+    def test_expert_gate_ignores_git_head_of_enclosing_checkout(self):
+        from unittest.mock import patch
+
+        from . import expert_gate
+
+        checkout = Path("/checkout")
+        parent_commit, exported_commit = "a" * 40, "b" * 40
+        with patch.object(expert_gate.subprocess, "check_output", return_value=f"{checkout}\n{parent_commit}\n"):
+            with patch.object(expert_gate, "ROOT", checkout / "export"):
+                self.assertEqual(expert_gate.expert_commit(exported_commit), exported_commit)
+                with self.assertRaisesRegex(ValueError, "pass --expert-commit"):
+                    expert_gate.expert_commit(None)
+            with patch.object(expert_gate, "ROOT", checkout):
+                self.assertEqual(expert_gate.expert_commit(None), parent_commit)
+                with self.assertRaisesRegex(ValueError, "does not match Git HEAD"):
+                    expert_gate.expert_commit(exported_commit)
+
     def test_expert_inserts_m24_bolt_with_decoys(self):
+        from unittest.mock import patch
+
         from rc_engine.packs import load_packs
         from rc_engine.tasks import builtin_catalog
 
@@ -897,8 +1093,12 @@ class EvaluationTest(unittest.TestCase):
         load_packs(PACK, catalog)
         expert = Expert("mock_m24_hole_decoy", 0, False, False, catalog=catalog, max_steps=1200, headless=True)
         try:
-            self.assertEqual(expert.run(9001), "success")
+            with patch.object(expert, "go", wraps=expert.go) as go:
+                self.assertEqual(expert.run(9001), "success")
             self.assertIsNone(expert.protective_stop)
+            tilt = [call.kwargs["settle_steps"] for call in go.call_args_list if call.kwargs["label"] == "tilt"]
+            self.assertGreater(len(tilt), 1)
+            self.assertEqual(tilt, [2] * (len(tilt) - 1) + [3])
         finally:
             expert.env.close()
 
@@ -930,9 +1130,12 @@ class EvaluationTest(unittest.TestCase):
         frame = np.eye(3)
         expert.env = Mock()
         expert.env.part_pose.return_value = start, frame
+        expert.env._contact_parts.return_value = set()
+        expert.raw = SimpleNamespace(gripper=0.4)
         expert.palm = Mock(return_value=(start, frame))
         expert.m = SimpleNamespace(jnt_range=np.tile([-2, 2], (6, 1)))
         expert.q_tgt = np.zeros(6)
+        expert.steps = 0
         expert.ikd = SimpleNamespace(qpos=expert.q_tgt)
         expert.forearm_wrist_geoms = Mock(return_value=(0, 1))
         expert.go = Mock()
@@ -949,9 +1152,46 @@ class EvaluationTest(unittest.TestCase):
                    0.0 if np.isclose(d.qpos[0], above[0]) else limit):
             expert.approach_washer_bore("bolt", target, above)
 
-        self.assertEqual(expert.go.call_count, 2)
-        for call in expert.go.call_args_list:
-            np.testing.assert_array_equal(np.r_[call.args[0], call.args[1]], start)
+            self.assertEqual(expert.go.call_count, 2)
+            for call in expert.go.call_args_list:
+                np.testing.assert_array_equal(np.r_[call.args[0], call.args[1]], start)
+            self.assertEqual([call.kwargs["settle_steps"] for call in expert.go.call_args_list], [2, 3])
+
+            expert.go.reset_mock()
+            expert.go.side_effect = lambda *args, **kwargs: setattr(expert.raw, "gripper", 0.7)
+            self.assertFalse(expert.approach_washer_bore("bolt", target, above))
+            expert.go.assert_called_once()
+
+    def test_expert_blends_clear_bore_waypoints_but_settles_at_entry(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.skills import Expert
+
+        expert = Expert.__new__(Expert)
+        start, above, frame = np.zeros(3), np.array([0.15, 0, 0]), np.eye(3)
+        expert.env = Mock()
+        expert.env.part_pose.return_value = start, frame
+        expert.env._contact_parts.return_value = set()
+        expert.raw = SimpleNamespace(gripper=0.4)
+        expert.palm = Mock(return_value=(start, frame))
+        expert.m = SimpleNamespace(jnt_range=np.tile([-2, 2], (6, 1)))
+        expert.q_tgt = np.zeros(6)
+        expert.steps = 0
+        expert.ikd = Mock()
+        expert.forearm_wrist_geoms = Mock(return_value=(0, 1))
+        expert.go = Mock()
+        expert.ik = lambda q, p, r, *, iters: np.r_[p, 0.0, 0.0, 0.0]
+        expert.fk = lambda q: (q[:3], frame)
+
+        with patch("mujoco.mj_geomDistance", return_value=0.006):
+            self.assertTrue(expert.approach_washer_bore("bolt", above, above))
+
+        calls = expert.go.call_args_list
+        np.testing.assert_allclose([call.args[0][0] for call in calls], [0.0, 0.03, 0.09, 0.12, 0.15])
+        self.assertEqual([call.kwargs["settle_steps"] for call in calls], [2, 2, 2, 2, 3])
 
     def test_expert_threads_bolt_through_washer(self):
         from rc_engine.packs import load_packs
@@ -964,6 +1204,21 @@ class EvaluationTest(unittest.TestCase):
         expert = Expert("mock_bolt_on_washer", 0, False, False, catalog=catalog, max_steps=1200, headless=True)
         try:
             self.assertEqual(expert.run(9001), "success")
+        finally:
+            expert.env.close()
+
+    def test_expert_aligns_a_modestly_off_axis_bolt_before_inserting_it(self):
+        from rc_engine.packs import load_packs
+        from rc_engine.tasks import builtin_catalog
+
+        from tools.expert import Expert
+
+        catalog = builtin_catalog()
+        load_packs(PACK, catalog)
+        expert = Expert("mock_bolt_on_washer", 0, False, False, catalog=catalog, max_steps=1200, headless=True)
+        try:
+            self.assertEqual(expert.run(9016), "success")
+            self.assertIsNone(expert.protective_stop)
         finally:
             expert.env.close()
 
@@ -1003,6 +1258,93 @@ class EvaluationTest(unittest.TestCase):
         expert = Expert("train_stand_0", 0, False, False, catalog=catalog, max_steps=1200, headless=True)
         try:
             self.assertEqual(expert.run(20001), "success")
+        finally:
+            expert.env.close()
+
+    def test_expert_centers_a_flat_nut_in_a_single_pocket(self):
+        from tools.expert import Expert
+
+        expert = Expert("bolt_and_nut_to_fixture", 0, False, False, max_steps=1200, headless=True)
+        try:
+            self.assertEqual(expert.run(11), "success")
+            self.assertIsNone(expert.protective_stop)
+            self.assertGreater(expert.env.hold_quality, 0.75)
+        finally:
+            expert.env.close()
+
+    def test_expert_releases_a_washer_close_to_the_bolt_bearing_face(self):
+        from rc_engine.packs import load_packs
+        from rc_engine.tasks import builtin_catalog
+
+        from tools.expert import Expert
+
+        catalog = builtin_catalog()
+        load_packs(PACK, catalog)
+        expert = Expert("mock_washer_on_standing_bolt", 0, False, False, catalog=catalog,
+                        max_steps=1200, headless=True)
+        try:
+            self.assertEqual(expert.run(9030), "success")
+            self.assertIsNone(expert.protective_stop)
+            self.assertGreater(expert.env.hold_quality, 0.2)
+        finally:
+            expert.env.close()
+
+    def test_expert_keeps_time_for_the_nut_when_bolt_retreat_stalls(self):
+        from tools.expert import Expert
+
+        expert = Expert("bolt_and_nut_to_fixture", 0, False, False, max_steps=1200, headless=True)
+        try:
+            self.assertEqual(expert.run(10), "success")
+            self.assertIsNone(expert.protective_stop)
+        finally:
+            expert.env.close()
+
+    def test_expert_releases_a_large_nut_without_shifting_it_off_center(self):
+        from tools.expert import Expert
+
+        expert = Expert("bolt_and_nut_to_fixture", 0, False, False, max_steps=1200, headless=True)
+        try:
+            self.assertEqual(expert.run(15), "success")
+            self.assertIsNone(expert.protective_stop)
+            self.assertGreater(expert.env.hold_quality, 0.9)
+        finally:
+            expert.env.close()
+
+    def test_expert_clears_the_table_before_tilting_a_lying_bolt_upright(self):
+        from rc_engine.packs import load_packs
+        from rc_engine.tasks import builtin_catalog
+
+        from tools.expert import Expert
+
+        catalog = builtin_catalog()
+        load_packs(PACK, catalog)
+        expert = Expert("mock_bolt_standing_tray", 0, False, False, catalog=catalog,
+                        max_steps=1200, headless=True)
+        try:
+            self.assertEqual(expert.run(9002), "success")
+            self.assertIsNone(expert.protective_stop)
+        finally:
+            expert.env.close()
+
+    def test_expert_shortens_the_standing_tray_final_lower_and_finishes_before_retreat(self):
+        from rc_engine.packs import load_packs
+        from rc_engine.tasks import builtin_catalog
+
+        from tools.expert import Expert
+
+        catalog = builtin_catalog()
+        load_packs(PACK, catalog)
+        expert = Expert("mock_bolt_standing_tray", 0, False, False, catalog=catalog,
+                        max_steps=1200, headless=True)
+        phases = []
+        expert.record_command = lambda current, _delta, _grip: phases.append(current.phase)
+        try:
+            self.assertEqual(expert.run(9010), "success")
+            self.assertEqual(phases.count("lower bolt"), 55)
+            self.assertIn("release", phases)
+            self.assertNotIn("back off", phases)
+            self.assertNotIn("retreat", phases)
+            self.assertIsNone(expert.protective_stop)
         finally:
             expert.env.close()
 
