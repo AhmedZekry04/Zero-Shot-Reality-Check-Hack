@@ -1,0 +1,43 @@
+import unittest
+
+import mujoco
+import numpy as np
+
+from .assets import Surface
+from .replay import StateExpert, bc_frame, camera_signature, capture, reset_for_replay, restore
+from .scene import build_scene
+
+
+class ReplayTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.rollout = StateExpert("bolt_to_tray", 0, 3).record_seed(0)
+        cls.env = reset_for_replay(cls.rollout)
+
+    def test_scene_keeps_physics_and_projection(self):
+        judged = self.env.model
+        photo = build_scene(self.env, {"stainless_steel": Surface((0.27, 0.3, 0.32), 1.0, 0.3)})
+        for field in ("body_mass", "body_inertia", "geom_size", "geom_type", "geom_dataid", "geom_pos", "geom_quat",
+                      "geom_contype", "geom_conaffinity", "geom_friction", "mesh_vert", "mesh_face", "qpos0"):
+            np.testing.assert_array_equal(getattr(judged, field), getattr(photo, field), err_msg=field)
+        np.testing.assert_array_equal(camera_signature(judged), camera_signature(photo))
+        old, new = mujoco.MjData(judged), mujoco.MjData(photo)
+        for state in self.rollout["states"]:
+            restore(judged, old, state)
+            restore(photo, new, state)
+            for field in ("qpos", "xpos", "xquat", "cam_xpos", "cam_xmat"):
+                np.testing.assert_array_equal(getattr(old, field), getattr(new, field), err_msg=field)
+        for _ in range(50):
+            mujoco.mj_step(judged, old)
+            mujoco.mj_step(photo, new)
+            np.testing.assert_array_equal(capture(judged, old), capture(photo, new))
+        self.assertNotEqual(judged.mat_metallic[judged.material("mat_bolt").id],
+                            photo.mat_metallic[photo.material("mat_bolt").id])
+
+    def test_bc_frame_order(self):
+        images = {name: np.full((360, 640, 3), value, np.uint8)
+                  for name, value in (("left", 75), ("wrist", 25), ("right", 128))}
+        frame = bc_frame(images)
+        self.assertEqual(frame.shape, (54, 96, 9))
+        self.assertEqual(frame.dtype, np.uint8)
+        np.testing.assert_array_equal(frame[0, 0], [25, 25, 25, 75, 75, 75, 128, 128, 128])
