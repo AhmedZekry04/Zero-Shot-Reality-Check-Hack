@@ -7,7 +7,7 @@ import numpy as np
 @unittest.skipUnless(importlib.util.find_spec("torch"), "requires the v13 policy image")
 class TrainBCTest(unittest.TestCase):
     def test_mixes_each_batch_and_holds_out_whole_episodes(self):
-        from tools.train_bc import mixed_indices, split_episodes
+        from tools.train_lerobot_bc import mixed_indices, split_episodes
 
         rng = np.random.default_rng(42)
         ids = np.repeat(np.arange(4), 3)
@@ -18,7 +18,7 @@ class TrainBCTest(unittest.TestCase):
         self.assertTrue(all(i in train for _, i in picks))
 
     def test_measured_action_chunks_stop_at_episode_boundary(self):
-        from tools.train_bc import action_chunks
+        from tools.train_lerobot_bc import action_chunks
 
         state = np.ones((3, 7), dtype=np.float32)
         action = state.copy()

@@ -1,9 +1,4 @@
-"""Behaviour-cloning policy behind the Reality Check contract (schema v3).
-
-Loads /weights/model.safetensors (policy/net.py BCNet) and /weights/config.json, decodes the three current
-camera JPEGs, and returns the first `exec_steps` actions of the predicted 16-step chunk. The goal views are
-not used yet.
-"""
+"""Serve a BC or goal-conditioned chunk predictor from its offline checkpoint."""
 from __future__ import annotations
 
 import base64
@@ -22,11 +17,14 @@ def weights_dir() -> Path:
 
 
 class BCPolicy(Policy):
+    limit_motion = False
+
     def load(self) -> None:
         import torch
         from safetensors.torch import load_file
 
-        from policy.net import IMG_H, IMG_W, PROP_DIM, BCNet
+        from policy.goal_net import GOAL_ARCHES, make_network
+        from policy.net import IMG_H, IMG_W, PROP_DIM
 
         root = weights_dir()
         path = root / "model.safetensors"
@@ -37,32 +35,67 @@ class BCPolicy(Policy):
         self.exec_steps = int(self.cfg.get("exec_steps", 4))
         self.torch = torch
         self.dev = "cuda" if torch.cuda.is_available() else "cpu"
-        self.net = BCNet()
+        arch = self.cfg.get("arch", "bc")
+        arch = "bc" if arch == "BCNet" else arch
+        self.uses_goal = arch in GOAL_ARCHES
+        self.motion_episode = None
+        self.net = make_network(arch)
         self.net.load_state_dict(load_file(str(path)))
         self.net.to(self.dev).eval()
         # Warm up once so the first judged /act does not pay for CUDA initialisation.
         with torch.inference_mode():
-            self.net(torch.zeros(1, 9, IMG_H, IMG_W, device=self.dev), torch.zeros(1, PROP_DIM, device=self.dev))
+            img = torch.zeros(1, 9, IMG_H, IMG_W, device=self.dev)
+            self.net(img, torch.zeros(1, PROP_DIM, device=self.dev), *((img,) if self.uses_goal else ()))
         print(f"[bc] loaded {path} on {self.dev}; exec_steps={self.exec_steps}", flush=True)
 
     def act(self, obs: dict[str, Any]) -> dict[str, Any]:
         import numpy as np
         from PIL import Image
 
-        from policy.net import CAMS, IMG_H, IMG_W, MAX_STEP, make_prop
+        from policy.net import CAMS, IMG_H, IMG_W
+
+        def images(field):
+            frames = []
+            for cam in CAMS:
+                img = Image.open(io.BytesIO(base64.b64decode(obs[field][cam]))).convert("RGB")
+                frames.append(np.asarray(img.resize((IMG_W, IMG_H), Image.BILINEAR)))
+            return np.concatenate(frames, 2)
+
+        proprio = obs.get("proprio") or {}
+        actions = self.predict(images("images"), proprio.get("joint_pos", [0.0] * 6), proprio.get("gripper", 1.0),
+                               obs.get("instruction", ""), images("goal") if self.uses_goal else None)
+        if self.limit_motion:
+            from policy.skills import MotionLimiter
+
+            episode = obs["episode_id"]
+            if episode != self.motion_episode or obs["step"] == 0:
+                self.motion_episode, self.motion = episode, MotionLimiter()
+            joints = np.asarray(proprio["joint_pos"], dtype=float)
+            for action in actions:
+                delta = self.motion.step(joints, action["values"])
+                action["values"] = delta.tolist()
+                joints = joints + delta
+        return {"type": "action_chunk", "actions": actions}
+
+    def predict(self, frames, joints, gripper, instruction, goal_frames=None):
+        from policy.net import MAX_STEP, make_prop
 
         torch = self.torch
-        frames = []
-        for cam in CAMS:
-            img = Image.open(io.BytesIO(base64.b64decode(obs["images"][cam]))).convert("RGB")
-            frames.append(np.asarray(img.resize((IMG_W, IMG_H), Image.BILINEAR)))
-        im = torch.from_numpy(np.concatenate(frames, 2)).permute(2, 0, 1)[None].float().div(255.0).to(self.dev)
-        proprio = obs.get("proprio") or {}
-        prop = make_prop(proprio.get("joint_pos", [0.0] * 6), proprio.get("gripper", 1.0), obs.get("instruction", ""))
+
+        def tensor(image):
+            return torch.from_numpy(image).permute(2, 0, 1)[None].float().div(255.0).to(self.dev)
+
+        im = tensor(frames)
+        goal = (tensor(goal_frames),) if self.uses_goal else ()
+        prop = make_prop(joints, gripper, instruction)
         with torch.inference_mode():
-            out = self.net(im, torch.tensor([prop], dtype=torch.float32, device=self.dev))[0].float().cpu().numpy()
+            out = self.net(im, torch.tensor([prop], dtype=torch.float32, device=self.dev), *goal)[0].float().cpu().numpy()
         actions = []
         for row in out[: self.exec_steps]:
             values = [float(max(-1.0, min(1.0, v)) * MAX_STEP) for v in row[:6]]
             actions.append({"type": "joint_delta", "values": values, "gripper": 1.0 if row[6] >= 0.5 else 0.0})
-        return {"type": "action_chunk", "actions": actions}
+        return actions
+
+
+class LimitedBCPolicy(BCPolicy):
+    limit_motion = True
