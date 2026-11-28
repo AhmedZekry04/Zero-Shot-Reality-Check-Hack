@@ -94,18 +94,21 @@ There is no policy wall time or latency measurement for this row.
 | Task | Pilot completed / mean points | Round 2 completed / mean points |
 |---|---:|---:|
 | `bolt_to_tray` | 4/4 · 104.13 | 4/4 · 104.19 |
-| `bolt_and_nut_to_fixture` | 1/4 · 26.58 | 2/4 · 42.00 |
+| `bolt_and_nut_to_fixture` | 1/4 · 26.58 | 2/4 · 43.24 |
 | `mock_m24_hole_decoy` | 0/4 · 3.63 | 3/4 · 65.36 |
 | `mock_m36_then_m24` | 3/4 · 66.26 | 4/4 · 82.25 |
 | `mock_washer_over_hole` | 0/4 · 0.00 | 4/4 · 100.28 |
 | `mock_washer_on_standing_bolt` | 0/4 · 0.00 | 4/4 · 99.69 |
 | `mock_bolt_on_washer` | 0/4 · 0.00 | 1/4 · 20.22 |
-| `mock_bolt_standing_tray` | 0/4 · 0.00 | 4/4 · 91.75 |
+| `mock_bolt_standing_tray` | 0/4 · 0.00 | 4/4 · 90.43 |
 
-Round 2 public mean **73.09** (6/8 completions), mock mean **76.59** (20/24, versus 3/24).
+Round 2 public mean **73.72** (6/8 completions), mock mean **76.37** (20/24, versus 3/24).
 The washer-bore approach added one completion (seed 9001); edge-nut recovery added another
 on `mock_m36_then_m24` (seed 9000). A near-head grasp for short insertion bolts added
-one completion on `bolt_and_nut_to_fixture` (seed 9000). Bolt-through-washer and the public
+one completion on `bolt_and_nut_to_fixture` (seed 9000). A higher pickup for small lying
+bolts improved the mixed-spawn synthetic standing task `train_stand_0` from **6/16 to 15/16**
+(training seeds 20000–20015, no noise), without changing held-out completion counts.
+This improves lying-bolt pickup, not the initial grasp of a leaning bolt. Bolt-through-washer and the public
 bolt-and-nut task both remain unreliable. These are privileged physics-only results,
 not submission scores.
 

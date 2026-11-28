@@ -209,7 +209,7 @@ class Expert:
                 g = (0.8 * bp["under_head"] + 0.2 * bp["tip"] if near_head
                      else 0.5 * (bp["under_head"] + bp["tip"]))
                 r_g = self.r_closing(np.cross(UP, u), r_now)
-                z = TABLE_Z + pad + 0.004
+                z = TABLE_Z + pad + (0.012 if part.diameter <= 0.016 else 0.004)
                 kind = "lying"
             elif u[2] > 0:
                 g = bp["under_head"] + (0.2 if near_head else 0.45) * (bp["tip"] - bp["under_head"])

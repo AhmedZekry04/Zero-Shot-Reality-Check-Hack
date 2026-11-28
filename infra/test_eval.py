@@ -147,6 +147,22 @@ class EvaluationTest(unittest.TestCase):
         finally:
             expert.env.close()
 
+    def test_expert_lifts_and_stands_small_lying_bolt(self):
+        from rc_engine.packs import load_packs
+        from rc_engine.tasks import builtin_catalog
+
+        from tools.expert import Expert
+        from .training_pack import write_pack
+
+        catalog = builtin_catalog()
+        with tempfile.TemporaryDirectory() as directory:
+            load_packs(write_pack(Path(directory)), catalog)
+        expert = Expert("train_stand_0", 0, False, False, catalog=catalog, max_steps=1200, headless=True)
+        try:
+            self.assertEqual(expert.run(20001), "success")
+        finally:
+            expert.env.close()
+
     def test_chunk_networks_accept_noncontiguous_batches(self):
         import torch
 
