@@ -211,4 +211,101 @@ No actual dollar charges were captured. Estimates use Modal's published rates ch
 - Full metrics JSON: private Modal volume `perception-v1/phase1b-scale-final-1795885005/checkpoints/keypoint_metrics.json`
 - Local metrics evidence: `/home/ubuntu/perception-v1-evidence/phase1b-scale-final-1795885005/keypoint_metrics_with_yaw.json`
 
-All Modal runs owned by this handoff completed or stopped; no Modal apps were left running.
+All Modal runs owned by Phase 1b completed or stopped; no Modal apps were left running.
+
+## Milestone 2: shared skills and in-policy perception expert
+
+### HOME_Q and shared-skill regression
+
+The first-observation initialization was checked empirically across 12 resets (four rooms and seeds 9100–9102). `encode_proprio(raw)["joint_pos"]` matched the engine's initial `env.target` within `4.4210e-7 rad` maximum absolute error. The measured HOME_Q was:
+
+```text
+[-2.9320279894, -1.2789594200, -2.0761594421,
+ -1.3655259242,  1.5704740051,  0.6151733070]
+```
+
+The policy therefore initializes its commanded target from the first observation's measured q, not from an API-document constant. The self-test constant is consistent with this measurement; the differing API-document vector is not used.
+
+The expert skills were moved from `tools/expert.py` into `policy/skills.py`, with shared generator skills, a `PrivilegedWorld` adapter and a perception-backed `PerceivedWorld`. The expert driver now owns only CLI/recording and its engine executor. The required post-refactor replay used the same 40 rows as the baseline (five tasks × seeds 9100–9107); all success flags, step counts, and scores matched exactly (score tolerance `1e-9`).
+
+| Task | Episodes | Completion | Mean score | Mean steps |
+|---|---:|---:|---:|---:|
+| `bolt_to_tray` | 8 | 7/8 (87.5%) | 90.8257 | 183.375 |
+| `bolt_and_nut_to_fixture` | 8 | 3/8 (37.5%) | 32.9965 | 745.125 |
+| `train_stand_0` | 8 | 7/8 (87.5%) | 69.3487 | 493.750 |
+| `train_washer_bolt_2` | 8 | 8/8 (100%) | 85.2353 | 394.375 |
+| `train_multi_nut_1` | 8 | 8/8 (100%) | 83.5193 | 309.375 |
+
+The post-refactor replay took 26.67 s. Per-episode baseline and replay rows are `/home/ubuntu/perception-v1-evidence/milestone2/expert_regression_pre.json` and `/home/ubuntu/perception-v1-evidence/milestone2/expert_regression_post.json`.
+
+The original staged FK check covered 1,000 random q configurations but compared standalone `robot_spec()` models, both with `base_link` at z=0; it did not include the scene's 0.187 m tabletop base elevation. Its zero position residual was therefore not an engine-world FK verification. The corrected actual-engine comparison is recorded below.
+
+### Policy implementation and self-test
+
+`policy/perceive_expert.py` adds `PerceiveExpertPolicy` under schema v3 without changing the default `manifest.json`. The separate `manifest.perceive_expert.json` is used for this entrypoint. It processes all six views before planning, assigns the goal from goal-view geometry plus instruction text, seeds q tracking from measured first-observation proprioception, clamps each joint delta to ±0.05 rad, and performs wrist-only re-observation before grasps and placements. The keypoint model uses CUDA when available and CPU otherwise. The evaluator-only diagnostic stream is not imported by the policy.
+
+The official v13 image self-test ran against an alternate submission root whose `manifest.json` selects the new policy, with `weights_stage` mounted read-only at `/weights`: **10 passed, 0 skipped, 0 notes — ALL PASS**. The final run after the wrist refinement and length-check fix reported load in 5.9 s and first step-0 act in 555 ms (an earlier run was 6.4 s / 636 ms). The default manifest was left unchanged. Targeted shared-skill and evaluator-diagnostics tests passed in the same image (4 tests).
+
+The host-side attempt to run the broader `infra.test_eval` suite was not a valid verification environment: the engine virtualenv lacks `torch` and its `PYTHONPATH` lacked `rc_runner`. The focused tests were rerun in the official v13 image and passed. No code change was made to bypass that environment mismatch.
+
+### Held-out `bolt_to_tray` evaluation
+
+The official v13 image ran `bolt_to_tray` for held-out seeds 9100–9119 and benchmark seeds 9000–9003, with a privileged expert on the identical seeds. The policy used the Phase 1b keypoint checkpoint and staged FK/geometry under `/weights`; the Modal policy worker used an NVIDIA A10, 4 CPU cores, and 16 GiB. The run is Modal app `ap-l4qIqFIafRN57KYQiZZJv3`.
+
+The policy scored **0/24 completions** (mean score 0.00): 23 runs ended at `no_grasp` and seed 9115 timed out at 277 steps (the other runs reached the 1,200-step limit). Evaluator-only diagnostics recorded no bilateral pad contact, no pickup, no placement, and maximum target lift below `4.43e-6 m` in all runs. The failure is localized to the grasp stage by the evaluator, not to `/act` latency: cumulative `/act` time was 71.79 s across 27,877 calls, aggregate p95 was 3.3 ms, and per-run p95 was 3.0–3.8 ms. The seed 9115 timeout also coincided with one policy restart. The available trace does not establish whether the underlying cause is localization, grasp geometry, or motion execution; no causal claim is made.
+
+The privileged expert completed **22/24** (mean score 95.60): held-out 9100–9119 was 18/20 (mean 93.88), and benchmark 9000–9003 was 4/4 (mean 104.19). It failed seed 9102 at `misplaced` and seed 9114 at `dropped`. It also registered a suspected drop during transport on successful seed 9104, but ultimately placed the part. The user-directed continuation gate was not met, so `bolt_and_nut_to_fixture` and the mock pack were not run.
+
+| Seed | Policy score / complete (steps) | `/act` total, p95 | Failure stage | Expert score / complete (steps) | Direct wall | Failure stage |
+|---:|---:|---:|---|---:|---:|---|
+| 9000 | 0.00 / 0 (1200) | 3.463s, 3.7ms | no_grasp | 104.53 / 1 (155) | 0.671s | — |
+| 9001 | 0.00 / 0 (1200) | 3.221s, 3.3ms | no_grasp | 103.89 / 1 (162) | 0.861s | — |
+| 9002 | 0.00 / 0 (1200) | 3.288s, 3.6ms | no_grasp | 104.90 / 1 (151) | 0.648s | — |
+| 9003 | 0.00 / 0 (1200) | 3.246s, 3.5ms | no_grasp | 103.45 / 1 (167) | 0.840s | — |
+| 9100 | 0.00 / 0 (1200) | 3.252s, 3.5ms | no_grasp | 105.29 / 1 (147) | 0.661s | — |
+| 9101 | 0.00 / 0 (1200) | 3.003s, 3.1ms | no_grasp | 103.71 / 1 (164) | 0.817s | — |
+| 9102 | 0.00 / 0 (1200) | 2.888s, 3.0ms | no_grasp | 4.06 / 0 (260) | 1.079s | misplaced |
+| 9103 | 0.00 / 0 (1200) | 2.957s, 3.0ms | no_grasp | 103.80 / 1 (163) | 0.865s | — |
+| 9104 | 0.00 / 0 (1200) | 3.095s, 3.3ms | no_grasp | 97.46 / 1 (253) | 1.130s | — |
+| 9105 | 0.00 / 0 (1200) | 2.914s, 3.0ms | no_grasp | 103.45 / 1 (167) | 0.913s | — |
+| 9106 | 0.00 / 0 (1200) | 2.997s, 3.2ms | no_grasp | 105.29 / 1 (147) | 0.651s | — |
+| 9107 | 0.00 / 0 (1200) | 3.054s, 3.1ms | no_grasp | 103.54 / 1 (166) | 0.849s | — |
+| 9108 | 0.00 / 0 (1200) | 3.351s, 3.8ms | no_grasp | 104.62 / 1 (154) | 0.663s | — |
+| 9109 | 0.00 / 0 (1200) | 3.005s, 3.1ms | no_grasp | 103.54 / 1 (166) | 0.897s | — |
+| 9110 | 0.00 / 0 (1200) | 3.023s, 3.1ms | no_grasp | 105.39 / 1 (146) | 0.631s | — |
+| 9111 | 0.00 / 0 (1200) | 3.268s, 3.5ms | no_grasp | 103.80 / 1 (163) | 0.829s | — |
+| 9112 | 0.00 / 0 (1200) | 3.016s, 3.3ms | no_grasp | 105.39 / 1 (146) | 0.599s | — |
+| 9113 | 0.00 / 0 (1200) | 2.952s, 3.2ms | no_grasp | 103.45 / 1 (167) | 0.814s | — |
+| 9114 | 0.00 / 0 (1200) | 2.962s, 3.2ms | no_grasp | 4.07 / 0 (261) | 1.058s | dropped |
+| 9115 | 0.00 / 0 (277) | 0.671s, 3.1ms | timeout | 103.71 / 1 (164) | 0.819s | — |
+| 9116 | 0.00 / 0 (1200) | 3.112s, 3.4ms | no_grasp | 105.29 / 1 (147) | 0.630s | — |
+| 9117 | 0.00 / 0 (1200) | 2.912s, 3.1ms | no_grasp | 103.54 / 1 (166) | 0.864s | — |
+| 9118 | 0.00 / 0 (1200) | 3.005s, 3.2ms | no_grasp | 104.71 / 1 (153) | 0.630s | — |
+| 9119 | 0.00 / 0 (1200) | 3.136s, 3.2ms | no_grasp | 103.45 / 1 (167) | 0.846s | — |
+
+The policy worker wall time was 532.21 s; the privileged worker took 27.99 s. Estimated Modal cost is approximately **$0.21 total**: policy A10 plus 4 CPU/16 GiB for its wall time, and expert 4 CPU/16 GiB for its wall time, using the rate basis above. Actual billing and volume/network charges were not captured. Startup/three-act warmup took 10.1/0.9 s; one restart recorded 4.28 s ready and 0.61 s warmup. No videos or frames were saved by this harness; the saved evidence is:
+
+- Full policy/expert per-run result JSON: `/home/ubuntu/perception-v1-evidence/milestone2/bolt_to_tray_policy_vs_expert.json`
+- Evaluator-only diagnostics trace: `/home/ubuntu/perception-v1-evidence/milestone2/perceive_expert_diagnostics.jsonl`
+- Policy HTTP log: `/home/ubuntu/perception-v1-evidence/milestone2/perceive_expert_policy.log`
+- Engine log: `/home/ubuntu/perception-v1-evidence/milestone2/perceive_expert_engine.log`
+
+The diagnostic trace was produced outside the policy process and was not passed to its inputs, responses, logs, or submission files.
+
+### Wrist-hover refinement follow-up
+
+After the 24-seed Modal result, wrist target refinement was extended to back-project the selected part center (and bolt head/tip when visible) from averaged wrist-camera keypoints onto the known lying plane. The first local v13 smoke at seed 9000 exposed a `KeyError: 'length'`: the staged part geometry contains resting heights and shape metadata but no `length` field. The check was changed to compare the wrist-derived bolt axis length to the existing coarse multi-view estimate. This removed the `/act` error.
+
+A post-fix, CPU-only local v13 replay of `bolt_to_tray`, seed 9000, ran all 1,200 steps with valid `/act` responses but still scored 0 and ended at `no_grasp`. The evaluator trace recorded no bilateral contact or pickup and maximum lift `2.10463899e-6 m`; `/act` used 3.685 s total with p95 3.5 ms. This is a single-seed debug replay, not a replacement for the Modal 24-seed comparison above. Its wall time was not captured. Summary evidence: `/home/ubuntu/perception-v1-evidence/milestone2/wrist_refine_smoke.json`.
+
+A follow-up Modal smoke was blocked before app creation by the workspace rate limit (`Status.RESOURCE_EXHAUSTED`, `App create rate limit exceeded`). No Modal app was created. The exact post-fix policy has not been evaluated on the full 24-seed set; the no-grasp result remains unresolved, and the policy is not considered reliable. No `bolt_and_nut_to_fixture` or mock-pack evaluation was attempted.
+
+### Oracle plumbing diagnosis and base-frame correction
+
+The evaluator-only oracle path was exercised locally in the official v13 image. The first comparison exposed a staged-kinematics frame error: `robot_spec()` left `base_link` at z=0, while the tabletop engine places it at `rc_engine.cell.BASE_Z = 0.187 m`. At the same HOME joint state, the palm FK differed by exactly 0.187 m vertically (the wrist-camera position had the same offset); orientation and arm Jacobians matched. This was reachable in policy execution: `PerceiveExpertPolicy` loads the staged model for `SkillController` FK/IK, while its targets are engine-world positions. The mismatch explains the earlier oracle `no_grasp`; target tracking itself matched the engine target within 4.5e-7 rad, and the joint command was not speed-scaled.
+
+`tools/build_weights.py` now writes the official `BASE_Z` into the staged MJCF and includes it in the reference FK check. A 1,000-random-q comparison against the actual reset tabletop engine model then measured palm/camera position error 0 m; maximum rotation-matrix element errors were 6.7e-16 (palm) and 4.76e-7 (camera). The policy's first seed-9000 action now differs from the privileged expert by at most 1.9e-5 rad; closure was at step 55 vs expert step 56.
+
+The base-corrected oracle run covered seeds 9000–9002 (200-step cap). All three achieved evaluator-reported bilateral grasp and sustained pickup; max lifts were 0.1431, 0.1514, and 0.1487 m. The episodes then ended with `policy_http_error`/`protocol_error` (HTTP 500 during placement), so this is not a successful end-to-end oracle result. See `/home/ubuntu/perception-v1-evidence/milestone2/oracle_debug/base-fixed/policy-run/result.json`, `policy-run/bolt_to_tray.policy.log`, and `seed-{9000,9001,9002}-actions.jsonl`. Closure overlays and corresponding perceived/GT JSON are at `/home/ubuntu/perception-v1-evidence/milestone2/oracle_debug/base-fixed/seed-{9000,9001,9002}-closure.{png,json}`; seed 9000's overlay was visually checked.
+
+Perception substitutions and the 24-seed post-fix evaluation remain pending: the oracle policy still errors after grasp during placement, so no ablation table or completion-rate gate is reported. No follow-on tasks were run.
