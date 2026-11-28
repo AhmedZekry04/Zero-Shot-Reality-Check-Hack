@@ -41,7 +41,7 @@ class TrayTransport:
             self.close_z, self.previous_grip, self.stable = None, None, 0
             return
         self.close_z = palm[2] if self.close_z is None else min(palm[2], self.close_z)
-        blocked = .025 <= grip <= .80
+        blocked = requested_grip + .04 <= grip <= .80
         settled = self.previous_grip is not None and abs(grip - self.previous_grip) <= .025
         self.previous_grip = grip
         self.stable = self.stable + 1 if blocked and settled else 0

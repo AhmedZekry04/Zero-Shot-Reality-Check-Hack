@@ -43,6 +43,13 @@ class TrayTransportTest(unittest.TestCase):
             displaced, _, _ = palm_kinematics(HOME_Q + delta)
             np.testing.assert_allclose((displaced - p) / 1e-6, jacobian[:3, i], atol=1e-6)
 
+    def test_gripper_settled_at_its_command_is_not_blocked(self):
+        planner = TrayTransport([.6, .08, -.183])
+        down = np.diag([1, -1, -1])
+        for z in (0., .015, .030, .045):
+            planner.observe_grasp(np.array([.7, -.1, z]), down, .20, .20)
+        self.assertEqual(planner.phase, "approach")
+
     def test_hybrid_handoff_tracks_applied_base_prefix_and_limits_new_intent_once(self):
         policy = TrayTransportPolicy()
         policy.policy = Mock()
