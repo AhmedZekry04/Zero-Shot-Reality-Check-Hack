@@ -183,6 +183,7 @@ def smoke(tasks: str, seeds: str, max_steps: int) -> dict:
 @app.function(gpu=GPU, cpu=4, memory=16384, timeout=5400, volumes={"/eval-data": artifacts})
 def experiment(tag: str, arch: str, steps: int, batch: int, tasks: str, seeds: str,
                max_steps: int, train: bool) -> dict:
+    import tempfile
     import time
 
     setup()
@@ -206,10 +207,15 @@ def experiment(tag: str, arch: str, steps: int, batch: int, tasks: str, seeds: s
         artifacts.commit()
     else:
         train_s = json.loads(training.read_text())["train_s"]
-    result = run_harness(Path("/submission"), weights, tasks, seeds, max_steps or None, target)
+    log_dir = target
+    if not train:
+        eval_root = target / "evaluations"
+        eval_root.mkdir(exist_ok=True)
+        log_dir = Path(tempfile.mkdtemp(prefix="run-", dir=eval_root))
+    result = run_harness(Path("/submission"), weights, tasks, seeds, max_steps or None, log_dir)
     result.update(arch=arch, train_s=train_s, data=json.loads((weights / "config.json").read_text()),
-                  policy_image=POLICY_IMAGE)
-    (target / "result.json").write_text(json.dumps(result, indent=2))
+                  policy_image=POLICY_IMAGE, artifact_dir=str(log_dir.relative_to("/eval-data")))
+    (log_dir / "result.json").write_text(json.dumps(result, indent=2))
     artifacts.commit()
     return result
 
