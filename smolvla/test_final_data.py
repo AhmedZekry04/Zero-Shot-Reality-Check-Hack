@@ -82,8 +82,9 @@ class FinalDataTest(unittest.TestCase):
         path.write_text(json.dumps(manifest))
         return sha256(path)
 
-    def check(self, digest=None, mode="delta", mocks=()):
-        return validate(self.root, self.uri, digest or self.pin(), mode, mocks)
+    def check(self, digest=None, mode="delta", mocks=(), *, tracking_error_input=False):
+        return validate(self.root, self.uri, digest or self.pin(), mode, mocks,
+                        tracking_error_input=tracking_error_input)
 
     def test_valid_export_and_pinned_sources(self):
         from lerobot.datasets import LeRobotDataset
@@ -100,6 +101,13 @@ class FinalDataTest(unittest.TestCase):
         for invalid in ("hf://team/demos@main", "hf://team/demos", "team-demos:/../v1"):
             with self.subTest(uri=invalid), self.assertRaises(ValueError):
                 source_uri(invalid)
+
+    def test_tracking_error_preflight_rejects_missing_feedback_or_target(self):
+        with self.assertRaisesRegex(ValueError, "requires feedback-aligned demonstrations"):
+            self.check(tracking_error_input=True)
+        digest = self.pin(generation={"feedback_prefix": 8})
+        with self.assertRaisesRegex(ValueError, "requires float32 six-vector target_before"):
+            self.check(digest, tracking_error_input=True)
 
     def test_unpinned_or_modified_export(self):
         self.pin()

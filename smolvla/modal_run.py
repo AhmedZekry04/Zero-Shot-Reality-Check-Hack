@@ -466,7 +466,8 @@ def train_in_scratch(scratch, source, models, target, steps, batch, lr, max_seco
 
 
 @app.function(cpu=4, memory=16384, timeout=7200)
-def preflight_export(dataset_uri: str, digest: str, mode: str, output: str = "") -> dict:
+def preflight_export(dataset_uri: str, digest: str, mode: str, output: str = "",
+                     tracking_error_input: bool = False) -> dict:
     from smolvla.final_data import copy_export, pinned_manifest, source_uri, validate
 
     try:
@@ -484,7 +485,7 @@ def preflight_export(dataset_uri: str, digest: str, mode: str, output: str = "")
             checked = Path(work) / "data"
             copy_export(source, checked, manifest)
             mocks = json.loads(Path("/reference/infra/mock_tasks/suite.json").read_text())["tasks"]
-            report = validate(checked, dataset_uri, digest, mode, mocks)
+            report = validate(checked, dataset_uri, digest, mode, mocks, tracking_error_input=tracking_error_input)
             if output:
                 if (Path("/smolvla-models") / output).exists():
                     raise FileExistsError(f"checkpoint already exists: {output}")
@@ -525,7 +526,7 @@ def train_final(dataset_uri: str, manifest_sha256: str, action_mode: str = "delt
         volumes[str(ARTIFACTS)] = data_volume
         volumes["/smolvla-models"] = model_volume.with_mount_options(read_only=True)
     report = preflight_export.with_options(volumes=volumes).remote(
-        dataset_uri, manifest_sha256, action_mode, output)
+        dataset_uri, manifest_sha256, action_mode, output, tracking_error_input)
     print(json.dumps(report, indent=2), flush=True)
     if not report["ok"]:
         raise ValueError("final dataset preflight failed")

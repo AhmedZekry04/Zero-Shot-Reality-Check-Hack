@@ -144,7 +144,7 @@ def validate_layout(root, info):
     return sorted(cameras), videos
 
 
-def validate_rows(rows, fields, tasks, task_indices, mode, feedback_prefix=0):
+def validate_rows(rows, fields, tasks, task_indices, mode, feedback_prefix=0, tracking_error_input=False):
     import numpy as np
 
     from smolvla.data import FPS
@@ -188,6 +188,9 @@ def validate_rows(rows, fields, tasks, task_indices, mode, feedback_prefix=0):
             require(intent.shape == (7,) and np.isfinite(intent).all()
                     and np.all(np.abs(intent[:6]) <= np.float32(0.05)) and intent[6] == action[6],
                     "invalid pre-adapter intent or gripper mismatch")
+        if tracking_error_input:
+            target = np.asarray(row["target_before"])
+            require(target.shape == (6,) and np.isfinite(target).all(), "invalid tracking-error target_before")
         episodes[ep] = (shard, start, length + 1)
         total += 1
         previous = (ep, task, seed, row["task_index"])
@@ -195,7 +198,7 @@ def validate_rows(rows, fields, tasks, task_indices, mode, feedback_prefix=0):
     return episodes, total
 
 
-def validate(root, uri, digest, mode, mocks):
+def validate(root, uri, digest, mode, mocks, *, tracking_error_input=False):
     import pyarrow.parquet as pq
 
     from smolvla.data import FPS
@@ -204,8 +207,14 @@ def validate(root, uri, digest, mode, mocks):
     feedback_prefix = manifest.get("generation", {}).get("feedback_prefix", 0)
     require(type(feedback_prefix) is int and 0 <= feedback_prefix <= 16
             and (not feedback_prefix or mode == "delta"), "invalid feedback demonstration prefix")
+    require(not tracking_error_input or feedback_prefix,
+            "tracking error input requires feedback-aligned demonstrations")
     verify_files(root, manifest)
     info = read_json(root / "meta/info.json")
+    if tracking_error_input:
+        target = info["features"].get("target_before", {})
+        require(target.get("dtype") == "float32" and target.get("shape") == [6],
+                "tracking error input requires float32 six-vector target_before")
     cameras, videos = validate_layout(root, info)
     tasks = manifest["tasks"]
     validate_task_definitions(tasks, mocks)
@@ -218,6 +227,8 @@ def validate(root, uri, digest, mode, mocks):
     columns = ["episode_index", "frame_index", "index", "timestamp", "task_index", "observation.state", "action"]
     if feedback_prefix:
         columns.append("adapter_intent")
+    if tracking_error_input:
+        columns.append("target_before")
     require(len(set(audit + columns)) == len(audit + columns), "audit columns must be distinct from training columns")
     features = info["features"]
     require(("adapter_intent" in features) == bool(feedback_prefix), "feedback prefix/intent feature mismatch")
@@ -240,7 +251,7 @@ def validate(root, uri, digest, mode, mocks):
                 for path in shards), "unexpected Parquet shard path")
     rows = ((shard.relative_to(root).as_posix(), row)
             for shard in shards for row in read_frames(shard))
-    episodes, frames = validate_rows(rows, fields, tasks, task_indices, mode, feedback_prefix)
+    episodes, frames = validate_rows(rows, fields, tasks, task_indices, mode, feedback_prefix, tracking_error_input)
     episode_rows = pq.read_table(root / "meta/episodes").to_pylist()
     require(len(episode_rows) == info["total_episodes"] == len(episodes)
             and frames == info["total_frames"], "episode metadata/counts do not match frame rows")
