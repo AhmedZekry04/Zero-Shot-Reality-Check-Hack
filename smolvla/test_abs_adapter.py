@@ -5,10 +5,18 @@ import numpy as np
 import torch
 
 from smolvla.abs_adapter import AbsoluteUR12eSmolVLA, absolute_request
+from smolvla.replay_absolute import lookahead_joint_targets
 from smolvla.safety import HOME_Q, safe_delta
 
 
 class AbsoluteAdapterTest(unittest.TestCase):
+    def test_lookahead_shifts_only_joints_and_holds_final_target(self):
+        actions = np.arange(28).reshape(4, 7)
+        targets = lookahead_joint_targets(actions, 2)
+        np.testing.assert_array_equal(targets[:, :6], actions[[2, 3, 3, 3], :6])
+        np.testing.assert_array_equal(targets[:, 6], actions[:, 6])
+        np.testing.assert_array_equal(lookahead_joint_targets(actions, 0), actions)
+
     def test_absolute_request_clips_difference_not_position(self):
         predicted = HOME_Q + [0.1, -0.1, 0.002, 0, 0, 0]
         np.testing.assert_allclose(absolute_request(HOME_Q, predicted), [0.05, -0.05, 0.002, 0, 0, 0])

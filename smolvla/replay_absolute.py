@@ -11,7 +11,16 @@ import torch
 from smolvla.abs_adapter import AbsoluteUR12eSmolVLA
 
 
-def replay(env, seed, actions, measured, prefix):
+def lookahead_joint_targets(actions, steps):
+    if steps < 0:
+        raise ValueError("lookahead must be nonnegative")
+    shifted = actions.copy()
+    indices = np.minimum(np.arange(len(actions)) + steps, len(actions) - 1)
+    shifted[:, :6] = actions[indices, :6]
+    return shifted
+
+
+def replay(env, seed, actions, measured, prefix, lookahead=0):
     from rc_engine.schema import JointDelta
 
     env.render = False
@@ -20,7 +29,8 @@ def replay(env, seed, actions, measured, prefix):
     policy = AbsoluteUR12eSmolVLA()
     policy.policy = Mock()
     policy.memo = policy.episode = None
-    policy.predict = lambda _, __, step: policy.format_prediction(torch.from_numpy(actions[step:step + policy.prefix]))
+    targets = lookahead_joint_targets(actions, lookahead)
+    policy.predict = lambda _, __, step: policy.format_prediction(torch.from_numpy(targets[step:step + policy.prefix]))
     trace, target_errors = [], []
     tool = env.model.body("tool0").id
     peak_speed = 0.0
@@ -43,7 +53,7 @@ def replay(env, seed, actions, measured, prefix):
     error = np.asarray(trace) - actions[:len(trace), :6]
     aligned = min(len(trace), len(measured) - 1)
     executed_error = np.asarray(trace[:aligned]) - measured[1:aligned + 1, :6]
-    return {"seed": seed, "steps": len(trace), "success": result.success, "score": result.score,
+    return {"seed": seed, "lookahead": lookahead, "steps": len(trace), "success": result.success, "score": result.score,
             "doneness": result.doneness, "protective_stop": result.limits.get("protective_stop"),
             "peak_control_sample_flange_speed_m_s": peak_speed,
             "tracking_rmse_rad": float(np.sqrt(np.mean(error ** 2))),
@@ -62,6 +72,7 @@ def main():
     parser.add_argument("task_pack", type=Path)
     parser.add_argument("profile", type=Path)
     parser.add_argument("--prefix", type=int, default=8, choices=range(1, 17))
+    parser.add_argument("--lookahead", type=int, default=0)
     args = parser.parse_args()
     receipt = json.loads(args.receipt.read_text())
     if receipt["engine_revision"] != engine_revision() or receipt["protective_stops"] or receipt["extra_distractors"]:
@@ -84,8 +95,9 @@ def main():
         np.testing.assert_array_equal(np.asarray(rows["frame_index"])[mask], np.arange(item["steps"]))
         state = np.asarray(rows["observation.state"], dtype=np.float32)[mask]
         absolute = np.asarray(rows["action"], dtype=np.float32)[mask]
-        report = replay(env, seed, absolute, state[:, :6], args.prefix)
-        print(json.dumps({**report, "recorded_success": item["success"], "recorded_score": item["score"]}), flush=True)
+        report = replay(env, seed, absolute, state[:, :6], args.prefix, args.lookahead)
+        print(json.dumps({"task": variant, **report, "recorded_success": item["success"],
+                          "recorded_score": item["score"]}), flush=True)
 
 
 if __name__ == "__main__":

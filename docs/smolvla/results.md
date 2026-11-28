@@ -120,6 +120,31 @@ The policy's persistent target matched the engine target within `4.45e-16 rad` a
 
 **Training and scoring status.** No absolute-position checkpoint, GPU job, or shared benchmark run exists. The feedback delta checkpoint remains at an estimated **0.182**; there is no comparable absolute-position score. Before spending one training run, verify a live read-only artifact and a complete task/seed manifest, then repeat replay on a representative subset with the same safety controller. If viable, retain the original recipe (3,500 steps, batch 8, LR `1e-4`, BF16, seed 2026, horizon 16, prefix 8) under new paths and run the same eight tasks × seeds 9000–9003 with official scoring and diagnostics. A comparison trained on a different dataset would test the whole alternative, not isolate action representation.
 
+### Follow-up: shared data verified; absolute targets did not pass the replay gate
+
+- **Newest multitask absolute-action dataset found in the read-only inventory:** `zeroshot-lerobot-demos:/zip-a4979fc-h100-shared-baseline/salvaged/merged-fast`. Its episode table had modification time **2026-11-28 17:06:33 UTC** and SHA-256 `62d62ef96bfd6c4afc4e40527a587ff286ec5dd230f2a1a93b162255ddc10739`. It contains **864 unique episode rows, 268,508 frames, 22 task variants** at 20 Hz. These are episode-table counts, not `meta/info.json` counts, which are incorrectly zero. The parent run has 506 source shard directories, 23 task variants, and allocated seeds in **[40000, 42000)**, disjoint from 9000–9003. Its sampled source receipts pin `a4979fc` physics (engine digest `79d453b2…`, also matching `60b22ac`), producer `2069ce5` and expert `7aa79b8`. There is no per-episode seed field in the merged table; the replay sample was joined back to source receipts by prompt, frame count, and the exact action/state extrema. All ten had unique matches and contiguous frame indices.
+- **Benchmark separation:** the complete merged artifact is not ready to train as-is. Exclude `train_m33w_bore_m16` and `train_washer_on_bolt` because they share the held-out target/goal composition, and conservatively exclude `train_m16b_tray` due to its overlap with the M16 standing-tray mock. The episode table has 40 / 0 / 40 rows from those variants, respectively, leaving **784 candidate rows across 20 variants** before full receipt and video validation. The five replay tasks below have distinct compositions. The newer perception output inspected was scene imagery with no physics rollout; Recorder v2 R2 has guarded delta labels. The contemporaneous `zeroshot-action-representation:/tray-a4979-pilot-v1-cpu/paired` snapshot had **63 NPZ episodes** for public `bolt_to_tray`, file seeds between 50004 and 50075, newest observed file **17:06:05 UTC**. It is a separate single-task action audit, not the multitask LeRobot export.
+- **Action semantics confirmed:** regenerating the pinned producer trajectories reproduced **10/10** expert completions and recorded lengths (maximum score discrepancy **0.090** points). Stored arm labels matched the clean scratch servo's measured output within **0.000331 rad**, vs up to **0.015203 rad** from the next recorded noisy measurement, **0.096893 rad** from the intended clean target (prior target plus clean delta), and **0.093193 rad** from the live applied target. In the separate tray audit, the four sampled NPZs expose these representations independently: `acts[:6]` equals the clean guarded delta, while `clean_next_q` is absolute and agrees with live measured output to `1e-14 rad` on the **273** samples where clean and submitted commands are identical.
+
+The `a4979fc` CPU replays used the original prefix 8, feedback guard and engine safety/score, with no extra settling actions. **Lookahead +2** (100 ms) takes only the arm labels from two frames later, holds the final arm label at the end, and leaves the gripper on the original schedule. RMSE below is the mean of per-episode RMSE against the original, unshifted absolute arm labels.
+
+| CPU replay | Expert placements reproduced | Mean official points | Mean final doneness | Protective stops | Mean joint RMSE |
+|---|---:|---:|---:|---:|---:|
+| Multitask: plain absolute targets | 0/10 | 0.000 | 0.000 | 0/10 | 0.616 rad |
+| Multitask: +2-step lookahead | 0/10 | 0.000 | 0.000 | 0/10 | 0.621 rad |
+| Supplemental tray: plain `clean_next_q` | 0/4 | 0.000 | 0.000 | 0/4 | 0.388 rad |
+| Supplemental tray: +2-step lookahead | 0/4 | 0.000 | 0.000 | 0/4 | 0.391 rad |
+
+| Multitask source variant | Seeds in order | Expert points | Plain RMSE (rad) | +2 RMSE (rad) |
+|---|---|---|---|---|
+| `train_m16b_bore_m16` | 40000, 40001 | 94.904, 86.124 | 1.1255, 1.0436 | 1.1338, 1.0489 |
+| `train_m24n_tray` | 40000, 40001 | 103.890, 103.625 | 0.4230, 0.4285 | 0.4305, 0.4353 |
+| `train_m33w_bore_m24` | 40000, 40001 | 70.387, 78.110 | 0.3979, 0.4024 | 0.4001, 0.4049 |
+| `train_m36n_hex_m36` | 40000, 40001 | 99.874, 92.872 | 0.3817, 0.3845 | 0.3896, 0.3904 |
+| `train_small_bolt_then_nut` | 40001, 40007 | 72.567, 72.273 | 0.9258, 0.6494 | 0.9277, 0.6494 |
+
+Run the earlier replay command with `--lookahead 2` for the compensated variant, or without the flag for plain targets. The same zero-doneness result on five variants rules out the original two-episode sample as the only failure case. The lookahead result does not rule out absolute **controller-target** supervision or a more accurate servo inverse. **Neither variant reproduced most expert placements, so no training, GPU job or shared-benchmark comparison was run.** The delta feedback estimate remains **0.182**; the zeroes here are CPU oracle-replay results, not a benchmark score for an absolute-position model.
+
 ### Attached-pack unadapted diagnostic
 
 `bolt_to_tray`, seed 9000, capped at 120 steps: **0.00 official points**, no completion, precision 0, `protective_stop` on step 1, no protocol failure. The only measured /act call took **311.4 ms** (not a stable latency estimate). NVIDIA A10G sandbox peak, including the engine, was **1,672 MiB**. [Modal run](https://modal.com/apps/zeroshot/main/ap-nzZxVa241ALL0wxpP1ybQZ). This is one diagnostic repetition, not a full public score.
