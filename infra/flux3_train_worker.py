@@ -117,11 +117,10 @@ class Flux3EpisodeDataset(Dataset):
         # State history: (n_obs_steps, 7)
         state = torch.from_numpy(ep["state"][t : t + self.n_obs_steps].copy())
 
-        # Absolute command window: (n_obs_steps + chunk_size, 7) = [cmd_{t-1}, cmd_t, ..., cmd_{t+chunk-1}]
-        if t == 0:
-            anchor = ep["q_tgt"][0:1].copy()
-        else:
-            anchor = ep["action"][t - 1 : t].copy()
+        # Absolute command window: (n_obs_steps + chunk_size, 7) = [q_tgt_t, cmd_t, ..., cmd_{t+chunk-1}]
+        # Use q_tgt[t] (the actual tracked command entering step t) so step t-1 execution noise
+        # does not leak into the first target delta (cmd_t - anchor).
+        anchor = ep["q_tgt"][t : t + 1].copy()
         future_cmds = ep["action"][t : t + self.chunk_size].copy()
         cmd_window = torch.from_numpy(np.concatenate([anchor, future_cmds], axis=0))
 
