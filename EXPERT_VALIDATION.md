@@ -1,6 +1,70 @@
 # Simulator expert validation
 
-## Follow-up — pose handling and trainer fix
+## Supported-pose BC pilots
+
+Organiser guidance supplied by the user excludes leaning bolts and edge-standing nuts from evaluation. This supersedes the earlier pose priorities below. Seed selection filters the public spawn layout only; it does not change positions, yaw, fixture placement, clutter, camera jitter or instructions. The fixture's supported public starts in the sampled ranges were a lying small bolt and a flat nut. Tray retained flat washers, lying bolts and standing bolts.
+
+### Expert baselines
+
+| Task and supported seed set | Previous expert | Current expert | Current partial | Fail | Explicit skips |
+|---|---:|---:|---:|---:|---:|
+| Tray, 20 held-out seeds from 800–824 | 20/20 | 20/20 | 0 | 0 | 0 |
+| Fixture, 100–109, both noise settings | 8/8 | 8/8 | 0 | 0 | 0 |
+| Fixture, 500–539, clean | 9/20 | 12/20 | 8 | 0 | 7 |
+| Fixture, 500–539, noisy | 10/20 | 16/20 | 4 | 0 | 3 |
+| Fixture, fresh 900–939, clean | 16/20 | 17/20 | 3 | 0 | 3 |
+
+No previously successful trial regressed in the 48 supported 100–109/500–539 regression trials (27/27 retained); the fresh fixture set was also clean of execution or validation errors. The fixture still has insertion failures under noise and on some displacement/yaw combinations. The two bounded rounds (1) verified lift and palm-relative retention, stopped futile insertion after loss, and tried one alternate shank grasp; (2) allowed the regrasp to close longer, checked the settled drop pose after clearance, corrected clearly off-centre retained tips, and ended known misses without the full idle hold. Round 1 reached 11/20 clean and 14/20 noisy on supported 500–539. Round 2 had one 900-step cutoff versus nine for the old expert on those 40 trials. All 12 round-2 partials in that set missed the bolt; the nut was seated. Some dropped bolts cannot be recovered safely or reachably with one attempt. No new leaning or edge-pose support was added.
+
+Expert artifacts: [tray held-out rerun](tray_pilot/current_expert_eval/bolt_to_tray_0.00_800.csv), [fixture fresh supported seeds](fixture_pilot/supported/bolt_and_nut_to_fixture_0.00_900.csv), [fixture clean supported regression](fixture_pilot/round2/bolt_and_nut_to_fixture_0.00_500.csv), [fixture noisy supported regression](fixture_pilot/round2/bolt_and_nut_to_fixture_0.05_500.csv). The fixture expert cleared the approximate 80% clean gate on the fresh set, but not on supported 500–539; the fixture model is exploratory, not evidence that the expert is broadly reliable.
+
+### Data and contract path
+
+- Tray demo candidates were 700–763, with unsupported seeds screened out; the 56 successes (13,172 action rows, 3,319 image starts) contain 32 flat washers, 17 lying bolts and 7 standing bolts. Fixture candidates were 1100–1159; 31 had supported poses and 23 succeeded (9,633 action rows, 1,213 image starts). The 79 selected episodes are disjoint from both the old sweep and the closed-loop evaluation. Tray lying bolts span −141° to +154° yaw; fixture small bolts span 24 cm in start y and −29° to +25° yaw.
+- `tools/render_demos.py` replays the exact submitted actions against the original numeric traces, requiring exact pre/post-state and target parity. Images are taken on pre-action steps 0, 4, 8, … (tray) and 0, 8, 16, … (fixture) for CPU rendering cost. The episode files retain **all** action and proprioception rows. `image_indices` identifies the image-bearing rows; `train_bc.py` builds contiguous 16-step action targets over **all** rows, then trains only on image-bearing starts. It also accepts full-frame legacy files. Goals are rendered once per episode, but not used by the present network.
+- Sampled views use the engine's quality-90, 4:4:4 JPEG encoding and the same RGB/BILINEAR resizing as `BCPolicy`. The older recorder's default PIL chroma subsampling was not used for these pilots. Proprioception and action scaling use the same home vector and 0.05-rad increment in training and policy.
+- `tools/eval_bc.py` runs the actual `BCPolicy` behind the loopback SDK HTTP v3 `/act` endpoint. It uses the public engine episode manager, checks both echo forms, applies the runner clamp, and counts only applied elements. It renders the same engine observation once per action chunk rather than rendering unused interior steps; ordinary and early-terminal chunk parity were checked for exact observation and state-hash equality. This is a local contract run, not the official Docker practice or judged runner. Privileged state is used only for expert data and offline diagnostics, never sent in the policy envelope.
+- All 22,805 clean intended and 22,805 exact submitted actions in the successful demonstrations passed the official runner clamp unchanged, with binary absolute gripper commands. The numeric replay and image checks passed for all 79 episodes. No images were visually inspected.
+
+### Training
+
+Both initial CPU training runs had finished before the request to move training to Modal. The same data, seed (0), 900 steps, batch size 12 and four-action execution horizon were used for the Modal reruns. Only the downloaded Modal checkpoints are used for the reported closed-loop evaluation. From the policy repo, using an authenticated Modal workspace:
+
+```bash
+modal run infra/modal_train_bc.py --tray-data "$AUDIT/tray_pilot/sampled" \
+  --fixture-data "$AUDIT/fixture_pilot/sampled" --out "$AUDIT/modal_pilot"
+```
+
+| Task | L4 sampled batch loss at steps 225 / 450 / 675 / 900 | L4 validation joint MAE / gripper accuracy at step 900 | Initial CPU loss / validation MAE / gripper accuracy at step 900 |
+|---|---|---|---|
+| Tray | 0.2024 / 0.1214 / 0.1576 / 0.1004 | 4.46 mrad/step / 94.5% | 0.1072 / 4.42 mrad/step / 94.8% |
+| Fixture | 0.2109 / 0.2230 / 0.1441 / 0.2125 | 6.36 mrad/step / 95.9% | 0.1736 / 6.37 mrad/step / 95.8% |
+
+Each L4 training loop took 7 s, excluding upload, startup, and download. Validation uses only two held-out demonstration episodes for tray and one for fixture, and evaluates expert observations rather than recovery after BC errors. Gripper accuracy alone can overstate control quality because expert gripper labels stay constant for long intervals.
+
+At steps 0 and 4 of tray seed 700 and steps 0 and 8 of fixture seed 1101, the stored frames exactly match the downsampled engine contract JPEGs and the stored proprioception is within 1e-6. An offline probe of the L4 checkpoints found first-action joint MAE of 4.49/4.86 mrad (train/validation) for tray and 7.17/9.39 mrad for fixture. Replacing validation images with random training images, while keeping proprioception fixed, raised those validation errors to 5.84 and 10.27 mrad. This suggests the model uses visual information, but does not establish robust object localization. There was no observed pixel preprocessing mismatch in the parity sample, and training and inference use consistent arm scaling.
+
+The training logs and policy self-tests are in [tray Modal logs](modal_pilot/tray/) and [fixture Modal logs](modal_pilot/fixture/). Both downloaded checkpoints passed the SDK self-test (`13 passed · 1 skipped · 0 notes`, `ALL PASS`). The legacy dense-image format separately completed a two-step CPU smoke test and saved both checkpoint files after the sparse loader change.
+
+### Closed-loop evaluation
+
+The primary evaluation uses one independent policy per task, a 1,200-step budget, and four executed actions per SDK call. The held-out seed lists are in the expert CSVs linked above; the corresponding BC JSONL results are in [tray eval](tray_pilot/eval-modal/) and [fixture eval](fixture_pilot/eval-modal/).
+
+| Task | Expert success / partial / fail | BC success / partial / fail | Mean expert score | Mean BC score (best) |
+|---|---|---|---:|---:|
+| Tray | 20 / 0 / 0 | 0 / 0 / 20 | 104.277 | 0.471 (3.930) |
+| Fixture | 17 / 3 / 0 | 0 / 0 / 20 | 70.436 | 0.051 (0.537) |
+
+All 40 BC trials reached the step limit without contract or engine errors. Mean cumulative SDK request time on CPU was 6.78 s (tray) and 6.67 s (fixture), below the 90 s budget; this excludes simulator rendering time. The runner clamp recorded 12,502 elbow-range and 1,800 other joint-limit hits on tray (19/20 episodes), and 3,504 elbow-range and 20,800 other joint-limit hits on fixture (20/20). These are per-joint hits, not distinct steps. Neither model had per-step increment or gripper range hits. The engine scaled 29 TCP-speed substeps on tray, with no elbow-speed or step-clamp events; fixture had no engine scaling. Reapplying the runner clamp offline to the expert's matched held-out actions found no hits; expert engine-scaling counters were not recorded in that sweep.
+
+- **Tray:** No goal counted among 10 washer, 6 lying-bolt and 4 standing-bolt starts. In 14/20 trials, the part never rose by even 3 cm at the sampled chunk boundaries. Most lying-bolt trials saw some upward displacement, but none achieved stable placement; some had a large displacement away from the tray, and one still held the bolt at timeout. No standing bolt rose by 3 cm.
+- **Fixture:** Neither part rose by 3 cm in any of the 20 trials at the sampled boundaries, and no placement counted. Grasp acquisition failed before precise two-part placement could be meaningfully assessed.
+
+One bounded tray follow-up changed only execution length, from four actions to two, on seed 800 (standing bolt) and seed 801 (washer), for 450 steps—well beyond the time the expert needed. Both attempts still scored zero with no lift over 2 mm. Seed 801 had no runner clamp hits at two actions yet still failed to lift; seed 800 still hit the elbow range. Shorter execution did not restore pickup on this pair. This was a diagnostic, not a new 20-seed result.
+
+**Recommendation:** Do not scale the same successful-only collection yet. The primary failure is acquiring the object reliably in closed loop, not a protocol or timing error. Persistent-target integration can magnify biased delta predictions after drift, but the range hits alone do not explain the failures. Validate a tray pickup milestone first, with an episode-level validation split and a small collection of expert corrections from states the BC policy actually reaches. Keep fixture exploratory until tray acquires objects reliably and the fixture expert clears its held-out reliability gate more consistently.
+
+## Historical follow-up — pose handling and trainer fix
 
 **Keep the joint-task collection gate closed.** The leaning-bolt tray repair passed the original regressions, but the fixture expert is still unreliable across start poses. Do not generate a new BC corpus or run a learned-policy comparison on it until the recovery paths pass another pose-stratified evaluation.
 
