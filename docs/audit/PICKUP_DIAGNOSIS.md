@@ -50,6 +50,8 @@ The evaluated weights were read-only downloads from `zeroshot-eval-artifacts`: B
 
 Initial closed-loop outcomes on all four held-out tray seeds: **BC 0/4**, score 0 on every run, 35–55 steps; **DAgger-1 0/4**, score 0 on every run, 49–73 steps. These comparisons used the optional `RC_SAFETY_STOP=enforce` force/momentum/power trip. They are not official-default success rates.
 
+DAgger-1 also scored 0 on all four public fixture seeds (90–712 steps). The DAgger-1 full phase/clamp breakdown is not included here; the one-seed matched phase probe below is complete. The pinned runtime chose its own SDK over the submitted copy for the learned-policy runs (`/submission/rc_sdk has the same name as a module in the pinned image`); the oracle's isolated policy copy used that same pinned SDK without a shadowed directory.
+
 | Normal-image diagnostic | Grasp | Pickup | Max lift | Ending | Runner clamps |
 |---|---:|---:|---:|---|---:|
 | BC tray, all four seeds, 180-step cap, enforce | 0/4 | 0/4 | 0.0021 mm | 4 force stops | 0 |
