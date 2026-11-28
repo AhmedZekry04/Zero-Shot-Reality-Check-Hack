@@ -1142,6 +1142,29 @@ class Expert:
         p = palm + pos - self.env.part_pose(name)[0]
         self.go(p[:2], p[2], r, 0.0, vmax=speed, tol=0.0015, hold=hold, label=label, transit=transit)
 
+    def center_threaded_bolt(self, name, target):
+        if name not in self.env._contact_parts():
+            return
+        points = self.env.bolt_points(name)
+        tip, bearing = points["tip"], points["under_head"]
+        offsets = np.array([tip[:2], bearing[:2]]) - target[:2]
+        error = np.max(np.linalg.norm(offsets, axis=1))
+        if not 0.00075 < error <= 0.005:
+            return
+        axis = np.cross(points["axis"], UP)
+        sine = np.linalg.norm(axis)
+        angle = math.atan2(sine, points["axis"] @ UP)
+        if angle > math.radians(4):
+            return
+        palm, orient = self.palm()
+        turn = rotate(axis / sine, angle) if sine > 1e-5 else np.eye(3)
+        pivot = 0.5 * (tip + bearing)
+        correction = -np.mean(offsets, axis=0)
+        correction *= min(1.0, 0.0025 / max(np.linalg.norm(correction), 1e-9))
+        desired = pivot + turn @ (palm - pivot) + np.r_[correction, 0.0]
+        self.go(desired[:2], desired[2], turn @ orient, 0.0, vmax=0.025,
+                tol=0.0006, rot_tol=0.015, max_steps=10, label="center threaded bolt")
+
     def release(self, *, final=False):
         from rc_engine.tasks.tabletop import HOLD_STEPS
 
@@ -1273,6 +1296,8 @@ class Expert:
                            label="insert bolt")
         self.move_part(name, target + 0.001 * UP, speed=0.04, hold=55 if standing_tray else 65,
                        label="lower bolt" if standing else "insert bolt")
+        if goal.on and goal.seat:
+            self.center_threaded_bolt(name, target)
         if standing_tray and self.active_goal == len(env.task.goals) - 1:
             self.release(final=True)
         else:

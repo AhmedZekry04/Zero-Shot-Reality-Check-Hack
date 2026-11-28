@@ -1193,6 +1193,30 @@ class EvaluationTest(unittest.TestCase):
         np.testing.assert_allclose([call.args[0][0] for call in calls], [0.0, 0.03, 0.09, 0.12, 0.15])
         self.assertEqual([call.kwargs["settle_steps"] for call in calls], [2, 2, 2, 2, 3])
 
+    def test_expert_centers_both_ends_of_a_held_threaded_bolt_before_release(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.skills import Expert
+
+        expert = Expert.__new__(Expert)
+        expert.env = Mock()
+        expert.palm = Mock(return_value=(np.array([0.0, 0.0, 0.2]), np.eye(3)))
+        expert.go = Mock()
+        expert.env.bolt_points.return_value = dict(
+            tip=np.array([0.002, -0.001, 0.01]), under_head=np.array([0.002, -0.001, 0.1]),
+            axis=np.array([0.0, 0.0, 1.0]))
+        expert.env._contact_parts.return_value = set()
+        expert.center_threaded_bolt("bolt", np.zeros(3))
+        expert.go.assert_not_called()
+
+        expert.env._contact_parts.return_value = {"bolt"}
+        expert.center_threaded_bolt("bolt", np.zeros(3))
+        np.testing.assert_allclose(expert.go.call_args.args[0], [-0.002, 0.001])
+        self.assertAlmostEqual(expert.go.call_args.args[1], 0.2)
+        self.assertEqual(expert.go.call_args.args[3], 0.0)
+
     def test_expert_threads_bolt_through_washer(self):
         from rc_engine.packs import load_packs
         from rc_engine.tasks import builtin_catalog
