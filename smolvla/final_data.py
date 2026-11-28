@@ -228,6 +228,7 @@ def validate(root, uri, digest, mode, mocks):
     episode_rows = pq.read_table(root / "meta/episodes").to_pylist()
     require(len(episode_rows) == info["total_episodes"] == len(episodes)
             and frames == info["total_frames"], "episode metadata/counts do not match frame rows")
+    ranges_by_video = {}
     for ep, row in enumerate(episode_rows):
         shard, start, length = episodes[ep]
         data_path = info["data_path"].format(chunk_index=row["data/chunk_index"], file_index=row["data/file_index"])
@@ -242,6 +243,13 @@ def validate(root, uri, digest, mode, mocks):
             require(path in videos and 0 <= first < end <= videos[path] + 1e-3
                     and abs(first - round(first)) <= 1e-3 and abs(end - first - length) <= 1e-3,
                     f"invalid video locator for episode {ep}: {key}")
+            start_frame = round(first)
+            ranges_by_video.setdefault(path, []).append((start_frame, start_frame + length, ep))
+    for path, ranges in ranges_by_video.items():
+        ranges.sort()
+        for (_, previous_end, previous_ep), (start_frame, _, ep) in zip(ranges, ranges[1:]):
+            require(previous_end <= start_frame,
+                    f"overlapping video ranges for episodes {previous_ep} and {ep}: {path}")
     return {"ok": True, "dataset_uri": uri, "manifest_sha256": digest, "action_mode": mode,
             "contestant_pack": manifest["contestant_pack"], "episodes": len(episodes), "frames": frames}
 

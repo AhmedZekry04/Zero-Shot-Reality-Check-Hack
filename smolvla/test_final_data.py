@@ -165,6 +165,31 @@ class FinalDataTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "video locator"):
             self.check()
 
+    def test_camera_ranges_must_not_overlap_in_the_same_file(self):
+        self.replace_rows(episode_index=[0, 1, 1], frame_index=[0, 0, 1],
+                          timestamp=[0., 0., 1 / FPS], step=[0, 0, 1], sim_seed=[42000, 42001, 42001])
+        info_path = self.root / "meta/info.json"
+        info = json.loads(info_path.read_text())
+        info["total_episodes"] = 2
+        info_path.write_text(json.dumps(info))
+        path = self.root / "meta/episodes/chunk-000/file-000.parquet"
+        metadata = pq.read_table(path)
+        first = {**metadata.to_pylist()[0], "length": 1, "dataset_to_index": 1}
+        second = {**first, "episode_index": 1, "length": 2, "dataset_from_index": 1, "dataset_to_index": 3}
+        for key in LIVE_KEYS:
+            first[f"videos/{key}/to_timestamp"] = 1 / FPS
+            second[f"videos/{key}/from_timestamp"] = 1 / FPS
+            second[f"videos/{key}/to_timestamp"] = 3 / FPS
+        pq.write_table(pa.Table.from_pylist([first, second], schema=metadata.schema), path)
+        self.assertEqual(self.check()["episodes"], 2)
+
+        for key in LIVE_KEYS:
+            second[f"videos/{key}/from_timestamp"] = 0.
+            second[f"videos/{key}/to_timestamp"] = 2 / FPS
+        pq.write_table(pa.Table.from_pylist([first, second], schema=metadata.schema), path)
+        with self.assertRaisesRegex(ValueError, "overlapping video ranges"):
+            self.check()
+
 
 if __name__ == "__main__":
     unittest.main()
