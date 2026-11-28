@@ -65,7 +65,7 @@ def _silhouette(fixture, camera):
         other = projected[1 - i, hulls[1 - i]].astype(np.float32)
         for a, b in zip(hulls[i], np.roll(hulls[i], 1), strict=True):
             pa, pb = projected[i, a], projected[i, b]
-            count = min(SIZE, max(2, int(np.linalg.norm(pa - pb) / 3)))
+            count = min(int(SIZE.max()), max(2, int(np.linalg.norm(pa - pb) / 3)))
             line = np.linspace(_BOXES[i, a], _BOXES[i, b], count)
             xy, in_frame = project(_base(line, fixture), camera)
             xy = xy * SIZE - 0.5
