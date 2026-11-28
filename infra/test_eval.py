@@ -208,6 +208,28 @@ class EvaluationTest(unittest.TestCase):
             self.assertEqual(report["home"]["bolt"]["precision"], 1.0)
             self.assertIsNone(report["home"]["nut"]["precision"])
 
+    def test_pi05_tokenizer_replaces_only_with_a_valid_download(self):
+        from unittest.mock import patch
+
+        from infra.pi05_artifacts import stage_tokenizer
+
+        def validate(*, model_file):
+            if Path(model_file).read_bytes() != b"valid":
+                raise RuntimeError("invalid tokenizer")
+
+        with tempfile.TemporaryDirectory() as directory, patch("infra.pi05_artifacts.SentencePieceProcessor", validate):
+            path = Path(directory) / "paligemma_tokenizer.model"
+            with patch("infra.pi05_artifacts.urlretrieve", side_effect=lambda url, dst: dst.write_bytes(b"partial")):
+                with self.assertRaisesRegex(RuntimeError, "invalid tokenizer"):
+                    stage_tokenizer(path)
+            self.assertFalse(path.exists())
+            path.write_bytes(b"old partial")
+            with patch("infra.pi05_artifacts.urlretrieve", side_effect=lambda url, dst: dst.write_bytes(b"valid")) as fetch:
+                stage_tokenizer(path)
+                stage_tokenizer(path)
+                fetch.assert_called_once()
+            self.assertEqual(path.read_bytes(), b"valid")
+
     def test_pi05_pilot_archives_keep_square_rgb_and_bounded_actions(self):
         import numpy as np
         from PIL import Image

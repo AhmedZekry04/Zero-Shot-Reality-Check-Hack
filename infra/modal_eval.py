@@ -408,6 +408,7 @@ def train_h100(tag: str, arch: str, steps: int, batch: int, data_tag: str) -> di
 def stage_pi05() -> None:
     from urllib.request import urlretrieve
 
+    from infra.pi05_artifacts import stage_tokenizer
     from infra.pi05_probe import PI05_REVISION
 
     setup()
@@ -419,9 +420,7 @@ def stage_pi05() -> None:
     for name in ("config.json", "model.safetensors"):
         if not (root / name).is_file():
             hf_hub_download("lerobot/pi05_base", name, revision=PI05_REVISION, local_dir=root, token=False)
-    if not (root / "paligemma_tokenizer.model").is_file():
-        urlretrieve("https://storage.googleapis.com/big_vision/paligemma_tokenizer.model",
-                    root / "paligemma_tokenizer.model")
+    stage_tokenizer(root / "paligemma_tokenizer.model")
     if not (root / "GEMMA_TERMS.html").is_file():
         urlretrieve("https://ai.google.dev/gemma/terms", root / "GEMMA_TERMS.html")
     artifacts.commit()
