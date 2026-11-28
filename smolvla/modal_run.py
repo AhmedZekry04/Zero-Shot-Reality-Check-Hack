@@ -223,7 +223,7 @@ def real_dataset(tag: str = "a4979fc-real-v3") -> dict:
               volumes={"/smolvla-data": data_volume.with_mount_options(read_only=True),
                        "/smolvla-models": model_volume})
 def train_model(data_tag: str, dataset: str, tag: str, steps: int, batch: int,
-                lr: float, max_seconds: int) -> dict:
+                lr: float, max_seconds: int, final_export: dict | None = None) -> dict:
     import torch
 
     started = time.monotonic()
@@ -235,15 +235,32 @@ def train_model(data_tag: str, dataset: str, tag: str, steps: int, batch: int,
     source = ARTIFACTS / valid_tag(data_tag) / valid_tag(dataset)
     real_receipt = source / "real_conversion.json"
     real = json.loads(real_receipt.read_text()) if real_receipt.is_file() else None
-    if real is not None:
+    if final_export is not None:
+        if (real is not None or final_export.get("ok") is not True
+                or json.loads((source.parent / "preflight.json").read_text()) != final_export):
+            raise ValueError("training requires the matching successful final-export preflight")
+    elif real is not None:
         from smolvla.real_data import REVISION
 
         if real["revision"] != REVISION:
             raise ValueError(f"unexpected real dataset revision: {real['revision']}")
     elif json.loads((source / "conversion.json").read_text()).get("contestant_pack") != PACK_REVISION:
         raise ValueError(f"stale training dataset: {source}; use a new tag")
-    scratch = Path("/scratch/smolvla-train")
-    shutil.copytree(source, scratch / "data")
+    with TemporaryDirectory(prefix="smolvla-train-", dir="/scratch") as work:
+        return train_in_scratch(Path(work), source, models, target, steps, batch, lr, max_seconds,
+                                real, final_export, started)
+
+
+def train_in_scratch(scratch, source, models, target, steps, batch, lr, max_seconds, real,
+                     final_export, started):
+    data = scratch / "data"
+    shutil.copytree(source, data)
+    if final_export is not None:
+        from smolvla.final_data import pinned_manifest, verify_files
+
+        manifest = pinned_manifest(data, final_export["dataset_uri"], final_export["manifest_sha256"],
+                                   final_export["action_mode"])
+        verify_files(data, manifest)
     run_python("-m", "smolvla.train", "--data", str(scratch / "data"), "--base", str(models / "base"),
                "--output", str(scratch / "out"), "--steps", str(steps), "--batch", str(batch),
                "--learning-rate", str(lr), "--max-seconds", str(max_seconds),
@@ -253,6 +270,10 @@ def train_model(data_tag: str, dataset: str, tag: str, steps: int, batch: int,
     result = json.loads(training.read_text())
     if real is not None:
         result["data"] = real
+    if final_export is not None:
+        (scratch / "out" / "weights" / "inference.json").write_text(
+            json.dumps({"action_mode": final_export["action_mode"]}) + "\n")
+        result["data"] = final_export
     gpu = result["gpu"]
     rate = 0.001097 if "H100" in gpu else (0.000694 if "80GB" in gpu else 0.000583)
     result["estimated_gpu_usd"] = round(rate * result["train_seconds"], 4)
@@ -266,11 +287,78 @@ def train_model(data_tag: str, dataset: str, tag: str, steps: int, batch: int,
     return result
 
 
-def prepare_submission(repo: Path, *, example: bool = False) -> Path:
-    module = "base_example:ExamplePolicy" if example else "smolvla.policy:UR12eSmolVLA"
+@app.function(cpu=4, memory=16384, timeout=7200)
+def preflight_export(dataset_uri: str, digest: str, mode: str, output: str = "") -> dict:
+    from smolvla.final_data import copy_export, pinned_manifest, source_uri, validate
+
+    try:
+        kind, name, location = source_uri(dataset_uri)
+        with TemporaryDirectory(prefix="smolvla-preflight-", dir="/scratch") as work:
+            if kind == "hf":
+                from huggingface_hub import snapshot_download
+
+                source = Path(snapshot_download(name, revision=location, repo_type="dataset",
+                                                allow_patterns=["smolvla-manifest.json", "meta/**",
+                                                                "data/**", "videos/**"]))
+            else:
+                source = Path("/final-source") / location
+            manifest = pinned_manifest(source, dataset_uri, digest, mode)
+            checked = Path(work) / "data"
+            copy_export(source, checked, manifest)
+            mocks = json.loads(Path("/reference/infra/mock_tasks/suite.json").read_text())["tasks"]
+            report = validate(checked, dataset_uri, digest, mode, mocks)
+            if output:
+                if (Path("/smolvla-models") / output).exists():
+                    raise FileExistsError(f"checkpoint already exists: {output}")
+                base = Path("/smolvla-models/base")
+                for file in ("config.json", "model.safetensors", "vlm/config.json",
+                             "vlm/model.safetensors", "vlm/tokenizer.json"):
+                    if not (base / file).is_file():
+                        raise FileNotFoundError(f"pinned base not staged: {file}")
+                stage = ARTIFACTS / output
+                stage.mkdir(exist_ok=False)
+                shutil.copytree(checked, stage / "validated")
+                (stage / "preflight.json").write_text(json.dumps(report, indent=2) + "\n")
+                data_volume.commit()
+            return report
+    except (ValueError, OSError, KeyError, TypeError, IndexError) as exc:
+        return {"ok": False, "dataset_uri": dataset_uri, "manifest_sha256": digest,
+                "action_mode": mode, "error": str(exc)}
+
+
+@app.local_entrypoint()
+def train_final(dataset_uri: str, manifest_sha256: str, action_mode: str = "delta",
+                tag: str = "", dataset_ready: bool = False) -> None:
+    """Preflight a pinned export; train only with explicit confirmation and a new tag."""
+    from smolvla.final_data import source_uri
+
+    kind, name, _ = source_uri(dataset_uri)
+    if not re.fullmatch(r"[a-f0-9]{64}", manifest_sha256) or action_mode not in {"delta", "abs"}:
+        raise ValueError("expected a manifest SHA-256 and action mode delta or abs")
+    volumes = {}
+    if kind == "volume":
+        volumes["/final-source"] = modal.Volume.from_name(name).with_mount_options(read_only=True)
+    output = ""
+    if dataset_ready:
+        output = f"final-{valid_tag(tag)}-{action_mode}-{manifest_sha256[:12]}"
+        volumes[str(ARTIFACTS)] = data_volume
+        volumes["/smolvla-models"] = model_volume.with_mount_options(read_only=True)
+    report = preflight_export.with_options(volumes=volumes).remote(
+        dataset_uri, manifest_sha256, action_mode, output)
+    print(json.dumps(report, indent=2), flush=True)
+    if not report["ok"]:
+        raise ValueError("final dataset preflight failed")
+    if dataset_ready:
+        result = train_model.remote(output, "validated", output, 3500, 8, 1e-4, 5400, report)
+        print(json.dumps({"checkpoint_tag": output, **result}, indent=2), flush=True)
+
+
+def prepare_submission(repo: Path, *, example: bool = False, abs_targets: bool = False) -> Path:
+    module = ("base_example:ExamplePolicy" if example else
+              "smolvla.abs_adapter:AbsoluteUR12eSmolVLA" if abs_targets else "smolvla.policy:UR12eSmolVLA")
     repo.mkdir(parents=True)
     (repo / "smolvla").mkdir()
-    for name in ("policy.py", "data.py", "safety.py"):
+    for name in ("policy.py", "data.py", "safety.py") + (("abs_adapter.py",) if abs_targets else ()):
         shutil.copyfile(SOURCE / "smolvla" / name, repo / "smolvla" / name)
     if example:
         shutil.copyfile(SOURCE / "base_example.py", repo / "base_example.py")
@@ -279,11 +367,17 @@ def prepare_submission(repo: Path, *, example: bool = False) -> Path:
     return repo
 
 
+def inference_settings(weights: Path) -> dict:
+    path = weights / "inference.json"
+    return json.loads(path.read_text()) if path.is_file() else {}
+
+
 @app.function(gpu=["L4", "A10G"], cpu=4, memory=16384, timeout=2400, block_network=True,
               volumes={str(ARTIFACTS): model_volume.with_mount_options(read_only=True)})
 def selftest(tag: str) -> None:
-    repo = prepare_submission(Path("/scratch/smolvla-selftest"))
     weights = ARTIFACTS / valid_tag(tag) / "weights"
+    repo = prepare_submission(Path("/scratch/smolvla-selftest"),
+                              abs_targets=inference_settings(weights).get("action_mode") == "abs")
     shutil.copytree(SOURCE / "scripts", repo / "scripts")
     shutil.copytree(SOURCE / "rc_sdk", repo / "rc_sdk")
     result = subprocess.run(
@@ -315,11 +409,14 @@ def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
 
     setup()
     example = tag == "base-example"
-    repo = prepare_submission(work / "repo", example=example)
     saved = ARTIFACTS / "base" if example else ARTIFACTS / valid_tag(tag) / "weights"
+    settings = inference_settings(saved)
+    repo = prepare_submission(work / "repo", example=example, abs_targets=settings.get("action_mode") == "abs")
     weights = work / "weights"
     weights.mkdir()
     for path in saved.iterdir():
+        if prefix and path.name == "inference.json":
+            continue
         if example and path.name in {"config.json", "policy_preprocessor.json"}:
             config = json.loads(path.read_text())
             if path.name == "config.json":
@@ -332,7 +429,7 @@ def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
             continue
         (weights / path.name).symlink_to(path)
     if prefix:
-        (weights / "inference.json").write_text(json.dumps({"prefix": prefix}))
+        (weights / "inference.json").write_text(json.dumps({**settings, "prefix": prefix}))
     os.environ["MUJOCO_GL"] = "egl"
     act_ms = []
     stops = {}

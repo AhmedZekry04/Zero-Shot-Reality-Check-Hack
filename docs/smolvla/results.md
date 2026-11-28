@@ -145,6 +145,27 @@ The `a4979fc` CPU replays used the original prefix 8, feedback guard and engine 
 
 Run the earlier replay command with `--lookahead 2` for the compensated variant, or without the flag for plain targets. The same zero-doneness result on five variants rules out the original two-episode sample as the only failure case. The lookahead result does not rule out absolute **controller-target** supervision or a more accurate servo inverse. **Neither variant reproduced most expert placements, so no training, GPU job or shared-benchmark comparison was run.** The delta feedback estimate remains **0.182**; the zeroes here are CPU oracle-replay results, not a benchmark score for an absolute-position model.
 
+### When the final dataset arrives
+
+RL-ground-zero is still developing the final export. The datasets above are intermediate snapshots, **not training inputs for this run**. Do not regenerate data or start training or evaluation until the team confirms the final export is ready.
+
+Ask the producer for a **read-only Modal URI** (`volume-name:/path/to/export`) or a **full-commit HF dataset URI** (`hf://owner/repo@<40-hex-commit>`), plus the approved SHA-256 of its `smolvla-manifest.json` from the handoff. The current intake contract is a producer-supplied **LeRobot v3.0 export**, not a format converter. Confirm the producer's format before launch; do not derive new labels or fill in missing provenance on their behalf.
+
+- Keep the canonical `meta/`, `data/` and `videos/` tree with correct episode and frame counts, stats, and clip locators. Training expects 20 Hz, seven float32 values each for `observation.state` and `action`, and three RGB 224×224 live MP4 streams in `observation.images.camera1` (wrist), `camera2` (left), and `camera3` (right). The corresponding `goal_camera1`–`goal_camera3` streams are optional as a set; the existing recipe does not train on them.
+- The manifest pins `schema_version: 1`, `dataset_uri`, full `contestant_pack` SHA (`a4979fc` or its engine-equivalent `60b22ac`), and `joint_order: ["shoulder_pan", "shoulder_lift", "elbow", "wrist_1", "wrist_2", "wrist_3"]`. Its `files` object maps every path under the three canonical directories to its SHA-256. Its `tasks` object maps each source task ID to its producer task definition (including `task_id`, `instructions`, `parts`, and `goals` in contestant-pack format).
+- Add independent per-frame audit columns to each data Parquet shard and declare them in `meta/info.json` features: `source_task` (string, shape `[1]`), `seed` and `source_step` (int64, `[1]`), and, for delta mode, `submitted_action` (float32, `[7]`). The manifest can override the column names via `"fields": {"task": "...", "seed": "...", "step": "...", "submitted": "..."}`. Do not alias the submitted field to `action`. Source steps and canonical frame indices start at zero within each episode; canonical timestamps are elapsed seconds. The validator compares source definitions with the pinned mock suite by ID and part/goal composition, ignoring part aliases and spawn coordinates.
+- For the planned exact-command run, set `action_semantics: "submitted_target_relative_delta"` and use `--action-mode delta`. The validator checks all rows against the independently recorded seven-value command, including the gripper. `--action-mode abs` is reserved for explicitly declared `"absolute_controller_target"` labels, **not** measured or servo-projected positions. Delta mode uses the existing feedback controller; abs mode packages the absolute-to-delta feedback adapter.
+
+After confirmation, run the single entry point below **first without** `--dataset-ready` for a CPU-only preflight. It prints JSON with the URI, manifest hash, pack, mode, counts and validation result, and fails without requesting a GPU on invalid input. No training or evaluation is started by the preflight.
+
+```sh
+modal run smolvla/modal_run.py::train_final \
+  --dataset-uri '<confirmed-dataset-uri>' --manifest-sha256 '<approved-sha256>' \
+  --action-mode delta
+```
+
+Only after confirmation and a successful preflight, re-run the same command with `--dataset-ready --tag <new-run-tag>`. The entry point revalidates the bytes on CPU before it stages a private copy and requests a GPU; it refuses existing output paths. It logs provenance and saves results under `smolvla-ur12e-models-1795877809:/final-<new-run-tag>-delta-<hash-prefix>/`, without touching earlier checkpoints. It uses the existing staged base, H100 with A100 fallback, 3,500 steps (5,400 s cap), batch 8, LR `1e-4`, BF16, seed 2026 and horizon 16. It does not launch evaluation automatically.
+
 ### Attached-pack unadapted diagnostic
 
 `bolt_to_tray`, seed 9000, capped at 120 steps: **0.00 official points**, no completion, precision 0, `protective_stop` on step 1, no protocol failure. The only measured /act call took **311.4 ms** (not a stable latency estimate). NVIDIA A10G sandbox peak, including the engine, was **1,672 MiB**. [Modal run](https://modal.com/apps/zeroshot/main/ap-nzZxVa241ALL0wxpP1ybQZ). This is one diagnostic repetition, not a full public score.
