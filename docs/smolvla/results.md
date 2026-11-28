@@ -514,6 +514,31 @@ The [reproduction comparison](https://modal.com/apps/oparaugunna/main/ap-q1mKqLJ
 
 [Candidate-v2](https://modal.com/apps/oparaugunna/main/ap-X7ZrXmLUDkkyZWEMQ9694u) is private at `smolvla-ur12e-models-1795877809:/candidate-v2`. The package includes the benchmarked policy revision, weights mountable at `/weights`, checksums, the official receipt, and `selftest.log` (`10 passed · 0 skipped · 0 notes`, `ALL PASS`). Candidate-v1 was preserved. Nothing was published, submitted, or merged. The two scored runs plus the reproduction fit account for about **$2.28** in estimated compute, excluding collection, conversion, startup, and packaging; the parallel milestone took about **36 minutes** through packaging.
 
+### Candidate-v2 held-out comparison and stop diagnosis
+
+The unchanged candidate-v2 passed the offline self-test and ran the [official held-out benchmark](https://modal.com/apps/oparaugunna/main/ap-3nWxJPSblj7nlJ3VBNEV8S) on **8 tasks × seeds 9100–9103**, with enforced stops verified in every task receipt. It scored **0.019967 public / 0.091087 mock / 0.073307 estimated weighted**, with **7 TCP-force stops, 0/32 completions**, two individual pickups and no placements. Stops: four mock washer over hole, two public bolt to tray, one mock bolt on washer. Mean/p95 `/act` was **255.6/291.6 ms**, longest cumulative call time **43.749 s**. It took about **7m17s**, with **2,013.1** scored worker-seconds (~**$0.79** at the prior rate). The held-out seeds were not used to choose or gate a mitigation.
+
+In the earlier 9000–9003 comparison, the original eight stops were all TCP-force events, with no sustained pickup on any of those repetitions. Those receipts do not preserve commands or episode IDs, so their individual contact pairs cannot be recovered. A [fresh trace audit](https://modal.com/apps/oparaugunna/main/ap-ldShtn7sZC3MGZiMlwVSVB) reran all eight task/seed pairs plus six scoring controls on comparison seeds, using fixed policy IDs for pairing. Exact CPU command replay matched the measured joints, targets, step and force on all **nine fresh stops**. Every fresh stop occurred during gripper close without pickup.
+
+| Task | Original TCP-force stops | Fresh TCP-force stops | Fresh dominant contact |
+|---|---:|---:|---|
+| Bolt and nut to fixture | 1 | 1 | Table |
+| Bolt to tray | 0 | 1 | Fixture |
+| Mock bolt on washer | 2 | 3 | Table ×2, fixture ×1 |
+| Mock M36 then M24 | 1 | 0 | — |
+| Mock washer over hole | 4 | 4 | Table ×3, fixture ×1 |
+
+Every fresh stop had a nonzero arm command on the stopping step. In the six table-dominant cases, low nearly closed jaws were still commanded downward despite a vertical target gap; in three fixture-dominant stops there was no equivalent low-close vertical trigger. The only substantial scoring control also entered the low-close trigger once, so preserving points had to be tested rather than assumed. The mitigation tested was a directional descent cap: below a measured palm height of −25 mm in robot base coordinates with a gripper command below 0.12, limit intent that deepens the downward target gap beyond 2 mm; leave retreat untouched and apply the production adapter once. This was not a retry of stale-target redirect.
+
+| Paired 9000–9003 subset | Repetitions | TCP-force stops | Sum of raw points | Completions |
+|---|---:|---:|---:|---:|
+| Candidate-v2 | 14 | 9 | 2.082851 | 0 |
+| Low-close descent cap | 14 | 4 | 0.961199 | 0 |
+
+The [descent-cap gate](https://modal.com/apps/oparaugunna/main/ap-vCzm3xnpT2c2EGQVC68lsO) enforced stops in all six task receipts. The cap prevented all three stops on mock bolt on washer and the two public stops, but left all four washer-over-hole stops (three occurred later). Mock bolt on washer supplied all points in both arms; the intact scoring control at seed 9000 fell from 2.018762 to 0.849753 on matching A10 hardware. Bolt-to-tray workers were not hardware-matched (A10G vs A10). The drop in points failed the gate, so no additional mitigation, full comparison or candidate-v3 packaging was launched. The diagnostic arm did not modify candidate-v2. Command traces, CPU replay, and receipts are preserved under `/home/ubuntu/smolvla-abs-shared-audit` in `candidate-v2-paired-stop-audit-r2`, `candidate-v2-stop-replay-r2.log` and `candidate-v2-low-close-guard-r1`.
+
+Skipped the optional tracking-error fit: the rebuilt LeRobot export has measured state and exact submitted actions but no recorded `target_before` or pre-adapter intent. The existing tracking-error recipe switches to those fields and changes the query sampling and loss targets. Reconstructing and validating target state, then separating the state-only change from that recipe, would require new replay/export and trainer work.
+
 ### Checkpoint inventory
 
 The private Modal volume `smolvla-ur12e-models-1795877809` contains `/a4979fc-real-baseline-r1/weights` and `/a4979fc-synthetic-baseline-r1/weights`; each checkpoint directory also has a sibling `training.json`. The evaluation container mounts the volume read-only. The safety adapter is policy code, not a new checkpoint. Neither snapshot was published.
