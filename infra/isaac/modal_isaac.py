@@ -6,6 +6,7 @@ See infra/isaac/README.md for the full pipeline. Not part of the policy: judging
 """
 from __future__ import annotations
 
+import json
 import os
 import pathlib
 
@@ -100,11 +101,18 @@ def _probe_impl(launch: bool, renderer: str, extra: str, py: list[str], tag: str
     import glob
     import subprocess
 
+    def run(cmd):
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            return r.stdout + r.stderr
+        except FileNotFoundError:
+            return f"{cmd[0]}: not found"
+
     out = {}
-    out["nvidia-smi"] = subprocess.run(["nvidia-smi", "--query-gpu=name,driver_version,memory.total",
-                                        "--format=csv,noheader"], capture_output=True, text=True).stdout.strip()
-    vk = subprocess.run(["vulkaninfo", "--summary"], capture_output=True, text=True)
-    out["vulkan devices"] = "\n".join(ln.strip() for ln in (vk.stdout + vk.stderr).splitlines() if "deviceName" in ln)
+    out["nvidia-smi"] = run(["nvidia-smi", "--query-gpu=name,driver_version,memory.total",
+                             "--format=csv,noheader"]).strip()
+    out["vulkan devices"] = "\n".join(ln.strip() for ln in run(["vulkaninfo", "--summary"]).splitlines()
+                                      if "deviceName" in ln or "not found" in ln)
     if launch:
         _link_caches()
         out["driver fixups"] = _driver_fixups()
@@ -281,11 +289,14 @@ def pipeline(task: str = "bolt_to_tray", seeds: str = "100-139", traj: str = "tr
         if any(line.startswith("FAILED") for line in rec):
             raise SystemExit("recording failed")
     fn = (render_cycles if renderer == "cycles" else render).with_options(gpu=gpu)
-    res = list(fn.starmap([(traj, task, out, f"{i}/{gpus}", f"--seeds {seeds} {render_args}") for i in range(gpus)]))
+    seed_arg = "" if skip_record else f"--seeds {seeds} "  # --skip-record renders every saved episode
+    res = list(fn.starmap([(traj, task, out, f"{i}/{gpus}", seed_arg + render_args) for i in range(gpus)]))
     for line in res:
         print("render:", line)
     if any(line.startswith("FAILED") for line in res):
         raise SystemExit("rendering failed: dataset incomplete")
+    if sum(json.loads(line.split(" ", 1)[1])["episodes"] for line in res) == 0:
+        raise SystemExit(f"no episodes rendered from /{traj}/{task}")
     print(f"done: frames in volume zeroshot-isaac-data at /{out}/{task}_s*_part*.npz")
 
 
@@ -333,7 +344,7 @@ def matrix():
 @app.local_entrypoint()
 def matrix2():
     """Isaac on other Modal hardware / images."""
-    runs = [("pip", "RTX-PRO-6000"), ("ngc", "L40S"), ("ngc", "RTX-PRO-6000")]
+    runs = [("ngc", "L40S"), ("ngc", "RTX-PRO-6000")]
     calls = []
     for img, gpu in runs:
         fn = probe if img == "pip" else probe_ngc
