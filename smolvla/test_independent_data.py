@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -9,10 +10,38 @@ import pyarrow.parquet as pq
 from smolvla import revised_pilot
 from smolvla.data import GOAL_KEYS, LIVE_KEYS, SIZE
 from smolvla.final_data import MANIFEST, read_json, sha256
-from smolvla.independent_data import FIRST_SEED, MAX_EPISODE_STEPS, export, merge_exports, tasks
+from smolvla.independent_data import FIRST_SEED, MAX_EPISODE_STEPS, command, export, merge_exports, screen, tasks
 
 
 class IndependentDataTest(unittest.TestCase):
+    def test_alignment_recovery_uses_only_the_injected_attempt(self):
+        for first_error, expected in ((0.007, "completed_without_verified_recovery"), (0.003, "success")):
+            with self.subTest(first_error=first_error):
+                raw = SimpleNamespace(joint_pos=np.zeros(6), gripper=0.0)
+                env = SimpleNamespace(render=False, enforce_safety_stop=True, protective_stop=None,
+                                      target=np.zeros(6), reset=lambda: raw, step=lambda _: SimpleNamespace(obs=raw),
+                                      task=SimpleNamespace(task_id="pilot_v2_alignment_recovery"),
+                                      episode=SimpleNamespace(room="office"), seats={"bore": SimpleNamespace(xy=[0., 0.])})
+                expert = SimpleNamespace(env=env, raw=raw, _grasp_part=lambda: None, record_command=None,
+                                         score=100., instruction="Insert.")
+                errors = iter((0.012, first_error, 0.001))
+                env.bolt_points = lambda _: {"tip": [next(errors), 0., 0.]}
+                expert.go = lambda *args, **kwargs: None
+                def insert(*args):
+                    for label in ("over hole", "align bolt"):
+                        expert.go([0., 0.], 0., None, 0., label=label)
+                    return False
+                def run(_):
+                    for _ in range(2):
+                        expert.insert_hole("bolt", SimpleNamespace(seat="bore"))
+                    expert.record_command(expert, np.zeros(6), 0.)
+                    env.step(command(np.zeros(7)))
+                    return "success"
+                expert.insert_hole, expert.run = insert, run
+                result, trace = screen(expert, 1, revised=True)
+                self.assertEqual(result, expected)
+                self.assertEqual(trace["alignment_errors_m"], (0.012, first_error))
+
     def test_revised_pilot_pins_unchanged_expert_and_two_hundred_episodes(self):
         self.assertEqual(sha256(Path(revised_pilot.__file__).with_name("rl_ground_zero_expert.py")),
                          revised_pilot.EXPERT_SHA256)

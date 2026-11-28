@@ -113,11 +113,12 @@ def screen(expert, seed, *, revised=False):
         scenario = env.task.task_id
         insert_name = insert_seat = intended_grip = None
         injected_grasp = injected_alignment = corrected_alignment = False
+        awaiting_correction = False
         error_above = error_aligned = None
         suppress_grasp = False
 
         def audit_move(xy, z, rotation, grip, *args, **kwargs):
-            nonlocal intended_grip, injected_alignment, corrected_alignment, error_above, error_aligned
+            nonlocal intended_grip, injected_alignment, awaiting_correction, corrected_alignment, error_above, error_aligned
             phase = kwargs.get("label")
             if suppress_grasp and phase in {"close", "lift"}:
                 intended_grip = grip
@@ -129,9 +130,11 @@ def screen(expert, seed, *, revised=False):
                 injected_alignment = True
                 go(np.asarray(xy) + [0.012, 0.0], z, rotation, grip, *args, **kwargs)
                 error_above = float(np.linalg.norm(env.bolt_points(insert_name)["tip"][:2] - insert_seat))
+                awaiting_correction = True
                 return
             result = go(xy, z, rotation, grip, *args, **kwargs)
-            if phase == "align bolt" and error_above is not None:
+            if phase == "align bolt" and awaiting_correction:
+                awaiting_correction = False
                 error_aligned = float(np.linalg.norm(env.bolt_points(insert_name)["tip"][:2] - insert_seat))
                 if error_above > 0.008 and error_aligned <= 0.005:
                     corrected_alignment = True
@@ -155,9 +158,12 @@ def screen(expert, seed, *, revised=False):
             return result
 
         def audit_insertion(name, goal):
-            nonlocal insert_name, insert_seat
+            nonlocal insert_name, insert_seat, awaiting_correction
             insert_name, insert_seat = name, np.asarray(env.seats[goal.seat].xy)
-            placed = insert(name, goal)
+            try:
+                placed = insert(name, goal)
+            finally:
+                awaiting_correction = False
             if not placed:
                 align_misses.add(name)
             elif name in align_misses:
