@@ -599,17 +599,18 @@ def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
     from infra.modal_eval import run_harness, setup
     from rc_runner.practice import act_timing
 
-    from smolvla.eval_diagnostics import episode_diagnostics, read_diagnostics, require_protective_stop
+    from smolvla.eval_diagnostics import episode_diagnostics, evaluation_prefix, read_diagnostics, require_protective_stop
 
     setup()
     example = tag == "base-example"
     saved = ARTIFACTS / "base" if example else checkpoint_weights(tag)
     settings = inference_settings(saved)
+    prefix = 1 if example else evaluation_prefix(settings, prefix)
     repo = prepare_submission(work / "repo", example=example, abs_targets=settings.get("action_mode") == "abs")
     weights = work / "weights"
     weights.mkdir()
     for path in saved.iterdir():
-        if prefix and path.name == "inference.json":
+        if not example and path.name == "inference.json":
             continue
         if example and path.name in {"config.json", "policy_preprocessor.json"}:
             config = json.loads(path.read_text())
@@ -622,7 +623,7 @@ def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
             (weights / path.name).write_text(json.dumps(config))
             continue
         (weights / path.name).symlink_to(path)
-    if prefix:
+    if not example:
         (weights / "inference.json").write_text(json.dumps({**settings, "prefix": prefix}))
     os.environ["MUJOCO_GL"] = "egl"
     act_ms = []
@@ -729,6 +730,7 @@ def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
         row["diagnostics"] = episode_diagnostics(diagnostics.get(episode_id), row)
     result["act"] = {**act_timing(act_ms), "mean_ms": sum(act_ms) / len(act_ms) if act_ms else None}
     result["act_samples_ms"] = act_ms
+    result["prefix"] = prefix
     if trace:
         result["frames"] = frames
     if motion == "raw":
@@ -805,8 +807,11 @@ def evaluate(tag: str, seeds: str, max_steps: int, tasks: str, prefix: int, outp
                                                            or ("success" if row["success"] else "failed")
                                                            for row in rows)),
                                "peak_sandbox_gpu_mib": max(memory, default=None)}
+    executed_prefixes = {task["prefix"] for task in by_task.values()}
+    if len(executed_prefixes) != 1:
+        raise ValueError("scored tasks did not use a single execution prefix")
     report = {"tag": tag, "contestant_pack": PACK_REVISION, "seeds": seeds, "max_steps": max_steps or 1200,
-              "prefix": 1 if tag == "base-example" else prefix or 8,
+              "prefix": executed_prefixes.pop(),
               "public_points": public, "mock_points": mock, "estimated_overall_mock_proxy": estimate,
               "act": timings, "summaries": summaries, "tasks": by_task}
     if protocol:

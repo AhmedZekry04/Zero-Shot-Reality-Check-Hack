@@ -17,6 +17,12 @@ def require_protective_stop(build):
         raise ValueError("scored SmolVLA evaluation requires engine protective stops")
 
 
+def evaluation_prefix(settings, requested):
+    if settings.get("feedback_prefix"):
+        return settings.get("prefix", 8)
+    return requested or settings.get("prefix", 8)
+
+
 @dataclass
 class TargetTrace:
     grasp_success: bool = False

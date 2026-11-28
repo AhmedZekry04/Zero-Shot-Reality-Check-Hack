@@ -4,7 +4,7 @@ import unittest
 from types import SimpleNamespace as NS
 
 from smolvla.eval_diagnostics import (
-    TargetTrace, episode_diagnostics, read_diagnostics, require_protective_stop, target_samples,
+    TargetTrace, episode_diagnostics, evaluation_prefix, read_diagnostics, require_protective_stop, target_samples,
 )
 
 
@@ -13,6 +13,12 @@ def episode(**fields):
 
 
 class EvalDiagnosticsTest(unittest.TestCase):
+    def test_evaluation_preserves_non_default_feedback_checkpoint_prefix(self):
+        self.assertEqual(evaluation_prefix({"prefix": 4, "feedback_prefix": 4}, 8), 4)
+        self.assertEqual(evaluation_prefix({"prefix": 4}, 8), 8)
+        self.assertEqual(evaluation_prefix({"prefix": 4}, 0), 4)
+        self.assertEqual(evaluation_prefix({}, 0), 8)
+
     def test_scoring_requires_enforced_engine_protective_stops(self):
         require_protective_stop({"safety_stop": "enforce"})
         for build in (None, {}, {"safety_stop": "measure"}):
