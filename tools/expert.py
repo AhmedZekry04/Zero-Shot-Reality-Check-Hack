@@ -1,9 +1,8 @@
 """Privileged scripted expert + demonstration recorder (runs in-process in the public engine).
 
-Reads ground-truth part poses from the simulator, plans top-down grasps with damped-least-squares IK on the
-palm site, and records exactly what the judged policy sees (three JPEG'd camera frames, downscaled),
-proprio, the instruction, and the expert's clean joint-delta labels. With --noise, executed actions are
-perturbed (DART-style) while labels stay clean, so the learned policy sees recovery behaviour.
+Reads ground-truth part poses from the simulator and plans top-down grasps with damped-least-squares IK.
+The recorder keeps downscaled policy views, measured proprio, the instruction, clean intended labels,
+and the distinct submitted actions and resulting motion. With --noise, labels stay clean (DART-style).
 
 Run inside the engine image (rc-engine:dev), which has rc_engine at /app:
 
@@ -51,9 +50,6 @@ class Expert:
     def __init__(self, task: str, noise: float, record: bool, debug: bool):
         self.env = builtin_catalog().make(task)
         self.env.configure_episode("three_view", 1200, None)
-        self.m, self.tip = self.env.model, self.env.tip
-        self.ikd = mujoco.MjData(self.m)
-        self.jacp, self.jacr = np.zeros((3, self.m.nv)), np.zeros((3, self.m.nv))
         self.noise, self.record, self.debug = noise, record, debug
         self.rng = np.random.default_rng(0)
 
@@ -118,32 +114,72 @@ class Expert:
         return (self.palm()[1] if r is None else r) @ self.c_loc
 
     # ------------------------------------------------------------------ execution + recording
-    def frames(self, raw):
+    def frames(self, images):
         out = []
         for cam in CAMS:
             buf = io.BytesIO()
-            Image.fromarray(raw.images[cam]).save(buf, format="JPEG", quality=90)
+            Image.fromarray(images[cam]).save(buf, format="JPEG", quality=90)
             img = Image.open(io.BytesIO(buf.getvalue())).convert("RGB").resize((IMG_W, IMG_H), Image.BILINEAR)
             out.append(np.asarray(img))
         return np.concatenate(out, axis=2)
 
+    @staticmethod
+    def measured(raw):
+        return np.concatenate([raw.joint_pos, [raw.gripper], raw.joint_vel, raw.ee_pos, raw.ee_quat])
+
     def step(self, dq, grip, noisy):
         raw = self.raw
-        if self.record:
-            self.buf_img.append(self.frames(raw))
-            self.buf_prop.append(np.concatenate([raw.joint_pos, [raw.gripper]]).astype(np.float32))
-            self.buf_act.append(np.concatenate([dq, [grip]]).astype(np.float32))
+        start = self.q_tgt
         exe = dq
         if noisy and self.noise > 0:
             exe = np.clip(dq + self.rng.normal(0.0, self.noise, 6) * MAXD, -MAXD, MAXD)
-        res = self.env.step(JointDelta(tuple(float(v) for v in exe), float(grip)))
+        action = JointDelta(tuple(float(v) for v in exe), float(grip))
+        res = self.env.step(action)
         self.raw, self.steps, self.score = res.obs, self.steps + 1, res.score
         self.q_tgt = self.env.target.copy()
+        self.success = res.success
+        if self.record:
+            self.trace.append({
+                "acts": np.append(dq, grip).astype(np.float32),
+                "submitted_actions": np.array((*action.values, action.gripper)),
+                "pre_state": self.measured(raw),
+                "post_state": self.measured(res.obs),
+                "target_before": start,
+                "applied_target_delta": self.q_tgt - start,
+                "measured_joint_delta": res.obs.joint_pos - raw.joint_pos,
+                **({"imgs": self.frames(raw.images)} if raw.images else {}),
+            })
         if res.success:
-            self.success = True
+            self.end_reason = "success_hold"
+            raise EpisodeDone
+        if res.done:
+            self.end_reason = "protective_stop" if "protective_stop" in res.limits else "engine_limit"
             raise EpisodeDone
         if self.steps >= MAX_STEPS:
+            self.end_reason = "expert_step_limit"
             raise EpisodeDone
+
+    def episode_data(self):
+        n = len(self.trace)
+        if not n:
+            return {}
+        rows = {key: np.stack([row[key] for row in self.trace]) for key in self.trace[0]}
+        rows.update(
+            props=rows["pre_state"][:, :7].astype(np.float32),
+            eps=np.full(n, self.seed),
+            instr=np.full(n, self.instruction),
+            task=np.full(n, self.env.spec.task_id),
+            seed=np.full(n, self.seed),
+            noise=np.full(n, self.noise),
+            step=np.arange(n),
+            terminal=np.arange(n) == n - 1,
+            outcome=np.full(n, self.outcome),
+            end_reason=np.full(n, self.end_reason),
+        )
+        if self.raw.images:
+            rows["episode_goal_imgs"] = self.frames(self.env.spec.episode_goal.frames())[None]
+            rows["goal_eps"] = np.array([self.seed])
+        return rows
 
     def go(self, xy, z, r_des, grip, hold=0, vmax=0.30, tol=0.010, max_steps=180, label=""):
         """Move the palm site to (xy, z) with orientation r_des; or hold still for `hold` steps."""
@@ -331,15 +367,20 @@ class Expert:
     # ------------------------------------------------------------------ episode
     def run(self, seed):
         env = self.env
+        self.seed = seed
         self.raw = env.reset(seed, {"profile": "public"})
+        self.m, self.tip = env.model, env.tip
+        self.ikd = mujoco.MjData(self.m)
+        self.jacp, self.jacr = np.zeros((3, self.m.nv)), np.zeros((3, self.m.nv))
         self.q_tgt = env.target.copy()
         self.setp = self.fk(self.q_tgt)[0]
         self.steps, self.success, self.score = 0, False, 0.0
-        self.buf_img, self.buf_prop, self.buf_act = [], [], []
+        self.trace = []
+        self.skipped_goals = []
+        self.end_reason = "plan_finished"
         self.pad_tip = self.pad_tip_offset()
         self.c_loc = self.closing_axis_local()
         self.instruction = env.spec.instruction or ""
-        unhandled = False
         # Reliable placements first (tray, hex pockets), hole insertions last.
         goals = sorted(env.task.goals, key=lambda g: env.seats[g.seat].kind == "hole_vertical" if g.seat in env.seats else False)
         try:
@@ -352,13 +393,15 @@ class Expert:
                 elif kind == "hole_vertical" and self.lying(goal.part) and self.pick(goal.part):
                     self.insert_hole(goal.part, goal)
                 else:
-                    unhandled = True  # unsupported start pose or goal: skip it, keep partial credit
+                    self.skipped_goals.append(goal.part)
                     continue
             p, r = self.palm()
-            self.go(p[:2], p[2], r, 1.0, hold=30 if unhandled else MAX_STEPS)   # wait for the success hold
+            self.go(p[:2], p[2], r, 1.0, hold=30 if self.skipped_goals else MAX_STEPS)
         except EpisodeDone:
             pass
-        return "success" if self.success else "fail"
+        counted = env.last_eval.counted if env.last_eval is not None else 0
+        self.outcome = "success" if self.success else "partial" if counted else "fail"
+        return self.outcome
 
 
 def parse_range(s):
@@ -376,7 +419,7 @@ def main():
     ap.add_argument("--debug", action="store_true")
     a = ap.parse_args()
     ex = Expert(a.task, a.noise, record=bool(a.out), debug=a.debug)
-    imgs, props, acts, eps, instr = [], [], [], [], []
+    episodes = []
     stats: dict[str, int] = {}
     t0 = time.time()
     part, total = 0, 0
@@ -384,15 +427,14 @@ def main():
     def flush():
         """Write the buffered episodes as OUT_partNN.npz and free them (keeps memory bounded)."""
         nonlocal part, total
-        if not (a.out and acts):
+        if not episodes:
             return
         stem = a.out[:-4] if a.out.endswith(".npz") else a.out
-        np.savez(f"{stem}_part{part:02d}.npz", imgs=np.stack(imgs), props=np.stack(props), acts=np.stack(acts),
-                 eps=np.array(eps), instr=np.array(instr))
-        total += len(acts)
+        np.savez(f"{stem}_part{part:02d}.npz",
+                 **{key: np.concatenate([ep[key] for ep in episodes]) for key in episodes[0]})
+        total += sum(len(ep["acts"]) for ep in episodes)
         part += 1
-        for buf in (imgs, props, acts, eps, instr):
-            buf.clear()
+        episodes.clear()
 
     for seed in parse_range(a.seeds):
         result = ex.run(seed)
@@ -400,15 +442,9 @@ def main():
         met = getattr(ex.env.last_eval, "counted", "?") if ex.env.last_eval is not None else "?"
         print(f"{a.task} seed {seed:4d} {result:7s} steps {ex.steps:4d} score {ex.score:6.2f} met {met} | {ex.instruction}",
               flush=True)
-        partial = isinstance(met, int) and met > 0
-        if a.out and (result == "success" or (a.keep == "all" and partial)) and ex.buf_act:
-            k = seed
-            imgs += ex.buf_img
-            props += ex.buf_prop
-            acts += ex.buf_act
-            eps += [k] * len(ex.buf_act)
-            instr += [ex.instruction] * len(ex.buf_act)
-            if len(set(eps)) >= 25:
+        if a.out and (result == "success" or (a.keep == "all" and result == "partial")) and ex.trace:
+            episodes.append(ex.episode_data())
+            if len(episodes) >= 25:
                 flush()
     flush()
     print(f"{a.task}: {stats} | samples {total} | {time.time() - t0:.0f}s", flush=True)
