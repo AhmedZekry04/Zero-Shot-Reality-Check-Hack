@@ -56,14 +56,16 @@ modal run infra/isaac/modal_isaac.py::pipeline --task bolt_to_tray --seeds 100-1
 modal run infra/isaac/modal_isaac.py::check          # Isaac Sim / Vulkan smoke test on the GPU
 ```
 
-Output: Modal volume **`zeroshot-isaac-data`**, path **`/render/<out>/`**. For example `render/v1/bolt_to_tray_s0_part00.npz`. With
+Output: Modal volume **`zeroshot-isaac-data`**, path **`/render/<out>/`**. `render/v1` already holds 33 rendered
+bolt_to_tray episodes (seeds 100-139, successes only): 5,249 steps, 15,747 camera frames, 63 MB. For example `render/v1/bolt_to_tray_s0_part00.npz`. With
 `--full-res`, 640x360 JPEGs go under `render/<out>/full/<task>/<seed>/`.
 
 ## Consuming the data (training)
 
 ```sh
-modal volume get zeroshot-isaac-data render/v1 ./data/isaac_v1      # or mount the volume at /data in a Modal fn
-python tools/train_bc.py --data ./data/isaac_v1 --out ./runs/isaac_v1   # same keys as the MuJoCo expert npz
+mkdir -p data && modal volume get zeroshot-isaac-data render/v1 data/   # -> data/v1/*.npz (a non-existent dest gets a zip)
+python tools/train_bc.py --data data/v1 --out runs/isaac_v1                # same keys as the MuJoCo expert npz
+# or inside Modal: mount the volume at /data and pass --data /data/render/v1
 ```
 
 To mix the frames with MuJoCo data, put both sets of `.npz` files in one `--data` directory. Episode ids are the seeds,
