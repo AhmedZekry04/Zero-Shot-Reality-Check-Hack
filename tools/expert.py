@@ -27,7 +27,7 @@ from PIL import Image
 from rc_engine.schema import JointDelta
 from rc_engine.tasks import builtin_catalog
 
-from policy.skills import MotionLimiter, branch_ik, palm_down_rotation, square_rgb, waypoint_action
+from policy.skills import MotionLimiter, palm_down_rotation, safe_branch_ik, square_rgb, waypoint_action
 
 IMG_W, IMG_H = 96, 54
 CAMS = ("wrist", "left", "right")
@@ -84,21 +84,14 @@ class Expert:
         return self.ikd.site_xpos[self.tip].copy(), self.ikd.site_xmat[self.tip].reshape(3, 3).copy()
 
     def ik(self, q, p_des, r_des, iters=8):
-        if self.motion is not None:
-            def jacobian():
-                mujoco.mj_jacSite(self.m, self.ikd, self.jacp, self.jacr, self.tip)
-                return np.vstack([self.jacp[:, :6], self.jacr[:, :6]])
-
-            return branch_ik(q, p_des, r_des, self.fk, jacobian, iters=iters)
-        q = q.copy()
-        for _ in range(iters):
-            p, r = self.fk(q)
-            e_r = 0.5 * sum(np.cross(r[:, i], r_des[:, i]) for i in range(3))
+        def jacobian():
             mujoco.mj_jacSite(self.m, self.ikd, self.jacp, self.jacr, self.tip)
-            jac = np.vstack([self.jacp[:, :6], self.jacr[:, :6]])
-            e = np.concatenate([p_des - p, 0.6 * e_r])
-            q += jac.T @ np.linalg.solve(jac @ jac.T + 1e-4 * np.eye(6), e)
-        return q
+            return np.vstack([self.jacp[:, :6], self.jacr[:, :6]])
+
+        raw = getattr(self, "raw", None)
+        path_start = None if raw is None else raw.joint_pos
+        return safe_branch_ik(q, p_des, r_des, self.fk, jacobian, path_start=path_start, iters=iters,
+                              step_limit=0.9 * MAXD)
 
     def palm(self):
         d = self.env.data

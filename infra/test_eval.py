@@ -230,6 +230,46 @@ class EvaluationTest(unittest.TestCase):
         finally:
             env.close()
 
+    def test_arm_box_geometry_matches_safety_box(self):
+        import mujoco
+        import numpy as np
+        from rc_engine.arm_limits import SafetyBox
+        from rc_engine.embodiment import HOME_Q
+        from rc_engine.tasks import builtin_catalog
+
+        from policy.skills import arm_box_margin, arm_box_path_margin, arm_box_points
+
+        env = builtin_catalog().make("bolt_to_tray")
+        box = SafetyBox(env.model)
+        try:
+            for q in (np.array(HOME_Q), np.array([-2.2, -1.7, -1.8, -1.4, 1.2, 0.5])):
+                env.data.qpos[:6] = q
+                mujoco.mj_forward(env.model, env.data)
+                np.testing.assert_allclose(arm_box_points(q), box.points(env.data), atol=1e-7)
+            self.assertGreater(arm_box_margin(HOME_Q), 0.03)
+            unsafe = np.array([-3.1951, -2.3251, -1.518, -0.9785, 1.5708, 1.9058])
+            self.assertLess(arm_box_path_margin(HOME_Q, unsafe), 0.03)
+            unsafe_j3 = np.array(HOME_Q)
+            unsafe_j3[2] = np.deg2rad(-159.9)
+            self.assertEqual(arm_box_path_margin(HOME_Q, unsafe_j3), -np.inf)
+        finally:
+            env.close()
+
+    def test_safe_branch_ik_rejects_an_unsafe_solution_path(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+        from rc_engine.embodiment import HOME_Q
+
+        from policy.skills import arm_box_path_margin, safe_branch_ik
+
+        start = np.array(HOME_Q)
+        candidate = np.array([-3.1951, -2.3251, -1.518, -0.9785, 1.5708, 1.9058])
+        self.assertLess(arm_box_path_margin(start, candidate), 0.03)
+        with patch("policy.skills.branch_ik", return_value=candidate):
+            actual = safe_branch_ik(start, np.zeros(3), np.eye(3), Mock(), Mock(), path_start=start)
+        np.testing.assert_array_equal(actual, start)
+
     def test_motion_limiter_caps_speed_and_slew_without_consuming_clean_label(self):
         import numpy as np
         from rc_engine.embodiment import HOME_Q
