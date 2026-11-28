@@ -11,6 +11,43 @@ from .suite import DEFAULT_SEEDS, MOCK, PACK, PUBLIC, suite_mean, summarize
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_position_only_bolt_reaches_hover_but_needs_axis_to_pick(self):
+        from dataclasses import replace
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.fixture_pose import seat_observations
+        from policy.instruction_parser import PartObservation
+        from policy.scene_model import load_scene_model
+        from policy.scene_perception import PartPose
+        from policy.shadow_expert import ObservedExpert, ShadowScene
+        from policy.skills import ROBOT_HOME_Q
+
+        pose = PartPose(PartObservation("bolt_m24x70", "bolt", 24, (.7, -.24, -.16), 70), None, None, .9)
+        obs = dict(images={}, instruction="Put the bolt in the tray.",
+                   proprio=dict(joint_pos=ROBOT_HOME_Q, joint_vel=[0.] * 6, gripper=1.))
+        fixture = np.array([.59, 0., 0.])
+        for refined, ready, reason in (
+            (replace(pose, axis=np.array([1., 0., 0.])), True, "plan_complete"),
+            (pose, True, "missing_target_or_support"),
+            (ValueError("invalid image"), True, "missing_target_or_support"),
+            (pose, False, "missing_target_or_support"),
+        ):
+            with self.subTest(ready=ready, reason=reason, refined=type(refined).__name__):
+                perception = Mock(fixture=fixture, native_wrist=True, goal_motion=None)
+                perception.start.return_value = ([pose], seat_observations(fixture), [])
+                perception.refine_part.side_effect = [refined]
+                expert = ObservedExpert(ShadowScene(load_scene_model()), perception, Mock())
+                expert._survey = Mock(return_value=[pose])
+                expert._wrist_down = Mock(return_value=ready)
+                expert.pick = Mock(return_value=True)
+                expert.place = Mock(return_value=True)
+                with patch("policy.shadow_expert.frame_triplet", return_value="wrist"):
+                    self.assertEqual(expert.run_observed(obs, ROBOT_HOME_Q), reason)
+                expert._wrist_down.assert_called_once()
+                self.assertEqual(expert.pick.call_count, int(reason == "plan_complete"))
+
     def test_survey_triangulates_a_new_part_only_with_wrist_support(self):
         import numpy as np
 

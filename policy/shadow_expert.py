@@ -281,6 +281,22 @@ class ObservedExpert(Expert):
                 self._refine(held=False)
         return super()._grasp_part(name, adjustment, near_head=near_head)
 
+    def _resolve_part(self, sku, pending):
+        if sku in self.env.poses:
+            return True
+        if sku not in pending:
+            return False
+        item = pending[sku]
+        position = np.asarray(item.part.position) + WORLD_FROM_BASE
+        if not self._wrist_down(position[:2], max(.25, position[2] + .21), "hover refine"):
+            return False
+        try:
+            frames = frame_triplet(self.obs["images"], native_wrist=True)
+            fit = self.perception.refine_part(frames, self.obs["proprio"]["joint_pos"], item)
+        except (OSError, KeyError, ValueError):
+            return False
+        return self.env.observe_part(fit)
+
     def _refine(self, *, held):
         if self.active is None:
             return False
@@ -386,10 +402,18 @@ class ObservedExpert(Expert):
         if getattr(self.perception, "native_wrist", False) is True:
             current = self._survey(current, end)
         self.env.observe_fixture(fixture, seats)
+        pending = {}
         for item in current:
-            self.env.observe_part(item)
+            if self.env.observe_part(item):
+                continue
+            sku = item.part.part_id
+            if (getattr(self.perception, "native_wrist", False) is True and sku in PARTS
+                    and item.part.kind == "bolt" and item.axis is None and item.rotation is None
+                    and item.probability >= MIN_CONFIDENCE and np.isfinite(item.part.position).all()):
+                pending[sku] = item
         plan = parse_instruction(obs["instruction"],
-                                 [p.part for p in current if p.part.part_id in self.env.poses],
+                                 [p.part for p in current if p.part.part_id in self.env.poses
+                                  or p.part.part_id in pending],
                                  seats, [p.part for p in end if p.probability >= MIN_CONFIDENCE],
                                  goal_motion=getattr(self.perception, "goal_motion", None))
         if not plan:
@@ -398,7 +422,7 @@ class ObservedExpert(Expert):
         mujoco.mj_kinematics(self.m, self.env.data)
         for goal in self.env.goals:
             self.active = goal.part
-            if goal.on and goal.on not in self.env.poses:
+            if not self._resolve_part(goal.part, pending) or goal.on and not self._resolve_part(goal.on, pending):
                 return "missing_target_or_support"
             kind = self.env.seats[goal.seat].kind if goal.seat else ""
             for attempt in range(3):
