@@ -1,0 +1,80 @@
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+from rc_engine.schema import JointDelta
+
+from tools.expert import Expert
+from tools.generate_demos import DISTRACTORS, FEATURES, PROFILE, TASKS, pick_variants
+from tools.train_augment import augment_rgb, measured_delta
+from tools.training_sim import TrainingEnv, load_profile, load_tasks
+
+
+class TrainingGenerationTest(unittest.TestCase):
+    def test_pack_and_wide_profile(self):
+        tasks = load_tasks(TASKS)
+        self.assertEqual(set(pick_variants("all")), set(tasks))
+        self.assertEqual(len(tasks), 23)
+        profile = load_profile(PROFILE)
+        self.assertEqual(profile.fixture_xy_m, 0.08)
+        self.assertEqual(profile.camera_pos_m, 0.03)
+        self.assertEqual(profile.clutter_max, 4)
+        self.assertEqual(len(profile.rooms), 4)
+        task = tasks["train_nut_bolt_then_tray"]
+        self.assertTrue(task.ordered)
+        self.assertEqual([g.seat for g in task.goals], ["hex_m30", "bore_m16", "tray"])
+        env = TrainingEnv(task, profile)
+        env.render = False
+        try:
+            env.reset(101)
+            self.assertIn(env.episode.room, profile.rooms)
+            self.assertEqual(set(env.episode.camera_offset), {"left", "right"})
+        finally:
+            env.close()
+
+    def test_training_transform_and_joint_labels(self):
+        self.assertEqual(FEATURES["observation.images.wrist"]["shape"], (360, 640, 3))
+        original = np.full((16, 32, 3), 127, dtype=np.uint8)
+        modified = augment_rgb(original, np.random.default_rng(11))
+        self.assertEqual(modified.shape, original.shape)
+        self.assertEqual(modified.dtype, original.dtype)
+        self.assertTrue(np.all(original == 127))
+        labels = measured_delta([[1.25] * 6 + [1]], [[1] * 6 + [0.2]])
+        np.testing.assert_array_equal(labels, [[0.25] * 6 + [1]])
+
+    def test_extra_distractors_do_not_replace_kit_parts(self):
+        stock = load_tasks(TASKS)
+        extra = load_tasks(TASKS, DISTRACTORS)
+        cases = ("train_m33w_tray", "train_m24n_hex_m24")
+        self.assertEqual(len({tp.part.part_id for name in cases for tp in extra[name].clutter
+                              if tp.part.part_id.startswith("distractor_")}), 12)
+        for name in cases:
+            self.assertEqual(extra[name].parts, stock[name].parts)
+            env = TrainingEnv(extra[name], load_profile(PROFILE))
+            env.render = False
+            try:
+                env.reset(101)
+                self.assertLessEqual(len(env.active_clutter), 4)
+                self.assertTrue(any(env._parts[n].part.part_id.startswith("distractor_") for n in env.active_clutter))
+            finally:
+                env.close()
+
+    def test_clean_label_matches_the_actual_servo_step(self):
+        name = "train_m33w_bore_m16"
+        env = TrainingEnv(load_tasks(TASKS)[name], None)
+        env.render = False
+        try:
+            expert = Expert(name, 0.05, record=lambda *args: None, env=env)
+            env.reset(100)
+            expert._bind_model()
+            delta = np.array([0.04, 0.01, 0.01, 0.01, 0, 0])
+            with patch.object(env._speed, "scale_step", return_value=(0.5, False, False)):
+                clean = expert.clean_next_joints(delta, 0.25)
+                real = env.step(JointDelta(tuple(delta), 0.25)).obs.joint_pos
+            np.testing.assert_allclose(clean, real, atol=1e-9, rtol=0)
+        finally:
+            env.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

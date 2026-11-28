@@ -1,0 +1,81 @@
+"""Run independent data generation shards on Modal, or merge completed shards."""
+import json
+import os
+from pathlib import Path
+
+import modal
+
+from tools.generate_demos import DISTRACTORS, ROOT, generate, merge_shards, pick_variants
+
+ENGINE = Path(os.environ.get("RC_ENGINE_DIR", Path.home() / "data" / "reality-check-practice" / "engine"))
+if modal.is_local() and not (ENGINE / "rc_engine").is_dir():
+    raise FileNotFoundError(f"RC_ENGINE_DIR must contain rc_engine: {ENGINE}")
+
+POLICY_IMAGE = "ghcr.io/lucasucal/rc-policy@sha256:35798e9e7beb1bad67e375b3b8b6ad4173672dd4bd72c33e182bfba9ea3850f4"
+image = (
+    modal.Image.from_registry(POLICY_IMAGE, setup_dockerfile_commands=["USER root", "ENTRYPOINT []"])
+    .env({"MUJOCO_GL": "egl", "PYTHONPATH": "/work:/engine", "OPENBLAS_NUM_THREADS": "1",
+          "OMP_NUM_THREADS": "1", "NVIDIA_DRIVER_CAPABILITIES": "compute,utility,graphics"})
+    .workdir("/work")
+    .add_local_dir(ENGINE / "rc_engine", "/engine/rc_engine", ignore=["**/__pycache__"])
+    .add_local_dir(ROOT / "tools", "/work/tools", ignore=["**/__pycache__"])
+    .add_local_dir(ROOT / "training", "/work/training")
+)
+app = modal.App("zeroshot-demo-generation")
+volume = modal.Volume.from_name("zeroshot-lerobot-demos", create_if_missing=True)
+MOUNT = Path("/demos")
+
+
+def run_path(name):
+    if not name or not all(c.isalnum() or c in "_-" for c in name):
+        raise ValueError("run name must contain only alphanumeric characters, underscores, or hyphens")
+    return MOUNT / name
+
+
+@app.function(image=image, gpu="L4", cpu=4, memory=8192,
+              volumes={str(MOUNT): volume}, timeout=14400)
+def worker(run, variant, start, stop, limit, noise, extra_distractors):
+    volume.reload()
+    report = generate(variant, start, stop, limit, run_path(run) / "shards" / f"{variant}-{start}-{stop}",
+                      noise, require_nvidia=True, distractors=DISTRACTORS if extra_distractors else None)
+    volume.commit()
+    return report
+
+
+@app.function(image=image, cpu=4, memory=8192, volumes={str(MOUNT): volume}, timeout=14400)
+def merge(run):
+    volume.reload()
+    target = run_path(run)
+    shards = [p.parent for p in (target / "shards").glob("*/report.json")]
+    merge_shards(shards, target / "merged")
+    volume.commit()
+
+
+@app.local_entrypoint()
+def main(run: str, seed_start: int = 0, seed_stop: int = 5, variants: str = "all",
+         episodes_per_variant: int = 5, seeds_per_worker: int = 25, noise: float = 0.05,
+         combine: bool = False, merge_only: bool = False, report_out: str = "",
+         extra_distractors: bool = False):
+    if not merge_only:
+        if not (0 <= seed_start < seed_stop and seeds_per_worker > 0 and episodes_per_variant >= 0):
+            raise ValueError("invalid seed range, shards, or episode limit")
+        stop = min(seed_stop, seed_start + episodes_per_variant) if episodes_per_variant else seed_stop
+        arguments = [
+            (run, variant, start, min(start + seeds_per_worker, stop), 0, noise, extra_distractors)
+            for variant in pick_variants(variants)
+            for start in range(seed_start, stop, seeds_per_worker)
+        ]
+        reports = list(worker.starmap(arguments))
+        attempted = sum(r["attempted"] for r in reports)
+        successful = sum(r["successful"] for r in reports)
+        hours = sum(r["worker_seconds"] for r in reports) / 3600
+        for variant in sorted({r["variant"] for r in reports}):
+            rows = [r for r in reports if r["variant"] == variant]
+            print(f"{variant}: {sum(r['successful'] for r in rows)}/{sum(r['attempted'] for r in rows)}")
+        print(f"{successful}/{attempted} successes; {hours:.4f} active GPU-hours; "
+              f"{successful / hours:.1f} successful episodes/GPU-hour")
+        if report_out:
+            Path(report_out).write_text(json.dumps(reports, indent=2) + "\n")
+        combine = combine and successful > 0
+    if combine or merge_only:
+        merge.remote(run)

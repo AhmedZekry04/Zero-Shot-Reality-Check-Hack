@@ -1,0 +1,319 @@
+{
+  "source": "https://huggingface.co/datasets/projectsim/simready-hardware",
+  "revision": "827f45cdffe63ae699351fdba58c50de73e4d40a",
+  "license": "CC-BY-4.0",
+  "parts": [
+    {
+      "file": "distractor_nut_iso4032_m10x1p5.obj",
+      "kind": "nut",
+      "source": "nut_iso4032_m10x1p5_stainless_steel",
+      "thickness": 0.008400000000000001,
+      "standard": "ISO4032",
+      "triangles": 2500,
+      "across_flats": 0.016,
+      "hole": 0.01,
+      "colliders": [
+        {
+          "radius": 0.008,
+          "half_height": 0.004200000000000001,
+          "pos": [
+            0,
+            0,
+            0
+          ],
+          "axis": [
+            0,
+            0,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "file": "distractor_nut_iso4032_m14x2.obj",
+      "kind": "nut",
+      "source": "nut_iso4032_m14x2_stainless_steel",
+      "thickness": 0.0128,
+      "standard": "ISO4032",
+      "triangles": 2500,
+      "across_flats": 0.022,
+      "hole": 0.014,
+      "colliders": [
+        {
+          "radius": 0.011,
+          "half_height": 0.0064,
+          "pos": [
+            0,
+            0,
+            0
+          ],
+          "axis": [
+            0,
+            0,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "file": "distractor_nut_iso4032_m18x2p5.obj",
+      "kind": "nut",
+      "source": "nut_iso4032_m18x2p5_stainless_steel",
+      "thickness": 0.0158,
+      "standard": "ISO4032",
+      "triangles": 2500,
+      "across_flats": 0.027,
+      "hole": 0.018,
+      "colliders": [
+        {
+          "radius": 0.0135,
+          "half_height": 0.0079,
+          "pos": [
+            0,
+            0,
+            0
+          ],
+          "axis": [
+            0,
+            0,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "file": "distractor_nut_iso4032_m22x2p5.obj",
+      "kind": "nut",
+      "source": "nut_iso4032_m22x2p5_stainless_steel",
+      "thickness": 0.019399999999999997,
+      "standard": "ISO4032",
+      "triangles": 2500,
+      "across_flats": 0.034,
+      "hole": 0.022,
+      "colliders": [
+        {
+          "radius": 0.017,
+          "half_height": 0.009699999999999999,
+          "pos": [
+            0,
+            0,
+            0
+          ],
+          "axis": [
+            0,
+            0,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "file": "distractor_nut_iso4032_m27x3.obj",
+      "kind": "nut",
+      "source": "nut_iso4032_m27x3_stainless_steel",
+      "thickness": 0.0238,
+      "standard": "ISO4032",
+      "triangles": 2500,
+      "across_flats": 0.041,
+      "hole": 0.027,
+      "colliders": [
+        {
+          "radius": 0.0205,
+          "half_height": 0.0119,
+          "pos": [
+            0,
+            0,
+            0
+          ],
+          "axis": [
+            0,
+            0,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "file": "distractor_nut_iso4032_m33x3p5.obj",
+      "kind": "nut",
+      "source": "nut_iso4032_m33x3p5_stainless_steel",
+      "thickness": 0.0287,
+      "standard": "ISO4032",
+      "triangles": 2500,
+      "across_flats": 0.05,
+      "hole": 0.033,
+      "colliders": [
+        {
+          "radius": 0.025,
+          "half_height": 0.01435,
+          "pos": [
+            0,
+            0,
+            0
+          ],
+          "axis": [
+            0,
+            0,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "file": "distractor_washer_iso7089_m10.obj",
+      "kind": "washer",
+      "source": "washer_iso7089_m10_stainless_steel",
+      "thickness": 0.002,
+      "standard": "ISO7089",
+      "triangles": 1008,
+      "inner_diameter": 0.0105,
+      "outer_diameter": 0.02,
+      "colliders": [
+        {
+          "radius": 0.01,
+          "half_height": 0.001,
+          "pos": [
+            0,
+            0,
+            0
+          ],
+          "axis": [
+            0,
+            0,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "file": "distractor_washer_din125a_m14.obj",
+      "kind": "washer",
+      "source": "washer_din125a_m14_stainless_steel",
+      "thickness": 0.0025,
+      "standard": "DIN125A",
+      "triangles": 1008,
+      "inner_diameter": 0.015,
+      "outer_diameter": 0.028,
+      "colliders": [
+        {
+          "radius": 0.014,
+          "half_height": 0.00125,
+          "pos": [
+            0,
+            0,
+            0
+          ],
+          "axis": [
+            0,
+            0,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "file": "distractor_washer_din125a_m18.obj",
+      "kind": "washer",
+      "source": "washer_din125a_m18_stainless_steel",
+      "thickness": 0.003,
+      "standard": "DIN125A",
+      "triangles": 1008,
+      "inner_diameter": 0.019,
+      "outer_diameter": 0.034,
+      "colliders": [
+        {
+          "radius": 0.017,
+          "half_height": 0.0015,
+          "pos": [
+            0,
+            0,
+            0
+          ],
+          "axis": [
+            0,
+            0,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "file": "distractor_washer_din125a_m22.obj",
+      "kind": "washer",
+      "source": "washer_din125a_m22_stainless_steel",
+      "thickness": 0.003,
+      "standard": "DIN125A",
+      "triangles": 1008,
+      "inner_diameter": 0.023,
+      "outer_diameter": 0.039,
+      "colliders": [
+        {
+          "radius": 0.0195,
+          "half_height": 0.0015,
+          "pos": [
+            0,
+            0,
+            0
+          ],
+          "axis": [
+            0,
+            0,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "file": "distractor_washer_iso7089_m24.obj",
+      "kind": "washer",
+      "source": "washer_iso7089_m24_stainless_steel",
+      "thickness": 0.004,
+      "standard": "ISO7089",
+      "triangles": 1008,
+      "inner_diameter": 0.025,
+      "outer_diameter": 0.044,
+      "colliders": [
+        {
+          "radius": 0.022,
+          "half_height": 0.002,
+          "pos": [
+            0,
+            0,
+            0
+          ],
+          "axis": [
+            0,
+            0,
+            1
+          ]
+        }
+      ]
+    },
+    {
+      "file": "distractor_washer_din125a_m27.obj",
+      "kind": "washer",
+      "source": "washer_din125a_m27_stainless_steel",
+      "thickness": 0.004,
+      "standard": "DIN125A",
+      "triangles": 1008,
+      "inner_diameter": 0.028,
+      "outer_diameter": 0.05,
+      "colliders": [
+        {
+          "radius": 0.025,
+          "half_height": 0.002,
+          "pos": [
+            0,
+            0,
+            0
+          ],
+          "axis": [
+            0,
+            0,
+            1
+          ]
+        }
+      ]
+    }
+  ]
+}

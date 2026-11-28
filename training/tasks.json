@@ -1,0 +1,216 @@
+{
+  "pack": "training-fasteners-v1",
+  "tasks": [
+    {
+      "task_id": "train_m16b_bore_m16",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"piece","part":"bolt_m16x50","spawn":{"xy":[0.66,-0.26],"jitter":[0.025,0.025],"yaw_jitter_deg":120,"pose":{"lying":5,"standing":2,"leaning":2}}}],
+      "goals": [{"part":"piece","seat":"bore_m16"}],
+      "instructions": ["Place the M16 bolt in the M16 hole.","Seat the M16 bolt in the M16 hole."],
+      "clutter": [{"part":"washer_m12"},{"part":"washer_m16"},{"part":"washer_m20"},{"part":"washer_m12"}]
+    },
+    {
+      "task_id": "train_m24b_bore_m24",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"piece","part":"bolt_m24x70","spawn":{"xy":[0.66,-0.26],"jitter":[0.025,0.025],"yaw_jitter_deg":120,"pose":{"lying":5,"standing":2,"leaning":2}}}],
+      "goals": [{"part":"piece","seat":"bore_m24"}],
+      "instructions": ["Place the M24 bolt in the M24 hole.","Seat the M24 bolt in the M24 hole."],
+      "clutter": [{"part":"washer_m12"},{"part":"washer_m16"},{"part":"washer_m20"},{"part":"washer_m12"}]
+    },
+    {
+      "task_id": "train_m24b_bore_m30",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"piece","part":"bolt_m24x70","spawn":{"xy":[0.66,-0.26],"jitter":[0.025,0.025],"yaw_jitter_deg":120,"pose":{"lying":5,"standing":2,"leaning":2}}}],
+      "goals": [{"part":"piece","seat":"bore_m30"}],
+      "instructions": ["Place the M24 bolt in the M30 hole.","Seat the M24 bolt in the M30 hole."],
+      "clutter": [{"part":"washer_m12"},{"part":"washer_m16"},{"part":"washer_m20"},{"part":"washer_m12"}]
+    },
+    {
+      "task_id": "train_m30b_bore_m30",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"piece","part":"bolt_m30x100","spawn":{"xy":[0.66,-0.26],"jitter":[0.025,0.025],"yaw_jitter_deg":120,"pose":{"lying":5,"standing":2,"leaning":2}}}],
+      "goals": [{"part":"piece","seat":"bore_m30"}],
+      "instructions": ["Place the M30 bolt in the M30 hole.","Seat the M30 bolt in the M30 hole."],
+      "clutter": [{"part":"washer_m12"},{"part":"washer_m16"},{"part":"washer_m20"},{"part":"washer_m12"}]
+    },
+    {
+      "task_id": "train_m24n_hex_m24",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"piece","part":"nut_m24","spawn":{"xy":[0.66,-0.26],"jitter":[0.025,0.025],"yaw_jitter_deg":180,"pose":{"lying":7,"on_edge":3}}}],
+      "goals": [{"part":"piece","seat":"hex_m24"}],
+      "instructions": ["Place the M24 nut in the M24 hex pocket.","Seat the M24 nut in the M24 hex pocket."],
+      "clutter": [{"part":"washer_m12"},{"part":"washer_m16"},{"part":"washer_m20"},{"part":"washer_m12"}]
+    },
+    {
+      "task_id": "train_m24n_hex_m30",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"piece","part":"nut_m24","spawn":{"xy":[0.66,-0.26],"jitter":[0.025,0.025],"yaw_jitter_deg":180,"pose":{"lying":7,"on_edge":3}}}],
+      "goals": [{"part":"piece","seat":"hex_m30"}],
+      "instructions": ["Place the M24 nut in the M30 hex pocket.","Seat the M24 nut in the M30 hex pocket."],
+      "clutter": [{"part":"washer_m12"},{"part":"washer_m16"},{"part":"washer_m20"},{"part":"washer_m12"}]
+    },
+    {
+      "task_id": "train_m24n_hex_m36",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"piece","part":"nut_m24","spawn":{"xy":[0.66,-0.26],"jitter":[0.025,0.025],"yaw_jitter_deg":180,"pose":{"lying":7,"on_edge":3}}}],
+      "goals": [{"part":"piece","seat":"hex_m36"}],
+      "instructions": ["Place the M24 nut in the M36 hex pocket.","Seat the M24 nut in the M36 hex pocket."],
+      "clutter": [{"part":"washer_m12"},{"part":"washer_m16"},{"part":"washer_m20"},{"part":"washer_m12"}]
+    },
+    {
+      "task_id": "train_m30n_hex_m30",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"piece","part":"nut_m30","spawn":{"xy":[0.66,-0.26],"jitter":[0.025,0.025],"yaw_jitter_deg":180,"pose":{"lying":7,"on_edge":3}}}],
+      "goals": [{"part":"piece","seat":"hex_m30"}],
+      "instructions": ["Place the M30 nut in the M30 hex pocket.","Seat the M30 nut in the M30 hex pocket."],
+      "clutter": [{"part":"washer_m12"},{"part":"washer_m16"},{"part":"washer_m20"},{"part":"washer_m12"}]
+    },
+    {
+      "task_id": "train_m30n_hex_m36",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"piece","part":"nut_m30","spawn":{"xy":[0.66,-0.26],"jitter":[0.025,0.025],"yaw_jitter_deg":180,"pose":{"lying":7,"on_edge":3}}}],
+      "goals": [{"part":"piece","seat":"hex_m36"}],
+      "instructions": ["Place the M30 nut in the M36 hex pocket.","Seat the M30 nut in the M36 hex pocket."],
+      "clutter": [{"part":"washer_m12"},{"part":"washer_m16"},{"part":"washer_m20"},{"part":"washer_m12"}]
+    },
+    {
+      "task_id": "train_m36n_hex_m36",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"piece","part":"nut_m36","spawn":{"xy":[0.66,-0.26],"jitter":[0.025,0.025],"yaw_jitter_deg":180,"pose":{"lying":7,"on_edge":3}}}],
+      "goals": [{"part":"piece","seat":"hex_m36"}],
+      "instructions": ["Place the M36 nut in the M36 hex pocket.","Seat the M36 nut in the M36 hex pocket."],
+      "clutter": [{"part":"washer_m12"},{"part":"washer_m16"},{"part":"washer_m20"},{"part":"washer_m12"}]
+    },
+    {
+      "task_id": "train_m33w_bore_m16",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"piece","part":"washer_m33","spawn":{"xy":[0.66,-0.26],"jitter":[0.025,0.025],"yaw_jitter_deg":180,"pose":"lying"}}],
+      "goals": [{"part":"piece","seat":"bore_m16"}],
+      "instructions": ["Place the M33 washer over the M16 hole.","Center the M33 washer on the M16 hole."],
+      "clutter": [{"part":"nut_m12"},{"part":"nut_m16"},{"part":"nut_m20"},{"part":"nut_m12"}]
+    },
+    {
+      "task_id": "train_m33w_bore_m24",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"piece","part":"washer_m33","spawn":{"xy":[0.66,-0.26],"jitter":[0.025,0.025],"yaw_jitter_deg":180,"pose":"lying"}}],
+      "goals": [{"part":"piece","seat":"bore_m24"}],
+      "instructions": ["Place the M33 washer over the M24 hole.","Center the M33 washer on the M24 hole."],
+      "clutter": [{"part":"nut_m12"},{"part":"nut_m16"},{"part":"nut_m20"},{"part":"nut_m12"}]
+    },
+    {
+      "task_id": "train_m33w_bore_m30",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"piece","part":"washer_m33","spawn":{"xy":[0.66,-0.26],"jitter":[0.025,0.025],"yaw_jitter_deg":180,"pose":"lying"}}],
+      "goals": [{"part":"piece","seat":"bore_m30"}],
+      "instructions": ["Place the M33 washer over the M30 hole.","Center the M33 washer on the M30 hole."],
+      "clutter": [{"part":"nut_m12"},{"part":"nut_m16"},{"part":"nut_m20"},{"part":"nut_m12"}]
+    },
+    {
+      "task_id": "train_m16b_tray",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"piece","part":"bolt_m16x50","spawn":{"xy":[0.66,-0.26],"jitter":[0.025,0.025],"yaw_jitter_deg":120,"pose":{"lying":5,"standing":2,"leaning":2}}}],
+      "goals": [{"part":"piece","seat":"tray"}],
+      "instructions": ["Place the M16 bolt in the tray.","Move the M16 bolt in the tray."],
+      "clutter": [{"part":"washer_m12"},{"part":"washer_m16"},{"part":"washer_m20"},{"part":"washer_m12"}]
+    },
+    {
+      "task_id": "train_m24b_tray",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"piece","part":"bolt_m24x70","spawn":{"xy":[0.66,-0.26],"jitter":[0.025,0.025],"yaw_jitter_deg":120,"pose":{"lying":5,"standing":2,"leaning":2}}}],
+      "goals": [{"part":"piece","seat":"tray"}],
+      "instructions": ["Place the M24 bolt in the tray.","Move the M24 bolt in the tray."],
+      "clutter": [{"part":"washer_m12"},{"part":"washer_m16"},{"part":"washer_m20"},{"part":"washer_m12"}]
+    },
+    {
+      "task_id": "train_m30b_tray",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"piece","part":"bolt_m30x100","spawn":{"xy":[0.66,-0.26],"jitter":[0.025,0.025],"yaw_jitter_deg":120,"pose":{"lying":5,"standing":2,"leaning":2}}}],
+      "goals": [{"part":"piece","seat":"tray"}],
+      "instructions": ["Place the M30 bolt in the tray.","Move the M30 bolt in the tray."],
+      "clutter": [{"part":"washer_m12"},{"part":"washer_m16"},{"part":"washer_m20"},{"part":"washer_m12"}]
+    },
+    {
+      "task_id": "train_m24n_tray",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"piece","part":"nut_m24","spawn":{"xy":[0.66,-0.26],"jitter":[0.025,0.025],"yaw_jitter_deg":180,"pose":{"lying":7,"on_edge":3}}}],
+      "goals": [{"part":"piece","seat":"tray"}],
+      "instructions": ["Place the M24 nut in the tray.","Move the M24 nut in the tray."],
+      "clutter": [{"part":"washer_m12"},{"part":"washer_m16"},{"part":"washer_m20"},{"part":"washer_m12"}]
+    },
+    {
+      "task_id": "train_m30n_tray",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"piece","part":"nut_m30","spawn":{"xy":[0.66,-0.26],"jitter":[0.025,0.025],"yaw_jitter_deg":180,"pose":{"lying":7,"on_edge":3}}}],
+      "goals": [{"part":"piece","seat":"tray"}],
+      "instructions": ["Place the M30 nut in the tray.","Move the M30 nut in the tray."],
+      "clutter": [{"part":"washer_m12"},{"part":"washer_m16"},{"part":"washer_m20"},{"part":"washer_m12"}]
+    },
+    {
+      "task_id": "train_m36n_tray",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"piece","part":"nut_m36","spawn":{"xy":[0.66,-0.26],"jitter":[0.025,0.025],"yaw_jitter_deg":180,"pose":{"lying":7,"on_edge":3}}}],
+      "goals": [{"part":"piece","seat":"tray"}],
+      "instructions": ["Place the M36 nut in the tray.","Move the M36 nut in the tray."],
+      "clutter": [{"part":"washer_m12"},{"part":"washer_m16"},{"part":"washer_m20"},{"part":"washer_m12"}]
+    },
+    {
+      "task_id": "train_m33w_tray",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"piece","part":"washer_m33","spawn":{"xy":[0.66,-0.26],"jitter":[0.025,0.025],"yaw_jitter_deg":180,"pose":"lying"}}],
+      "goals": [{"part":"piece","seat":"tray"}],
+      "instructions": ["Place the M33 washer in the tray.","Move the M33 washer in the tray."],
+      "clutter": [{"part":"nut_m12"},{"part":"nut_m16"},{"part":"nut_m20"},{"part":"nut_m12"}]
+    },
+    {
+      "task_id": "train_washer_on_bolt",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"washer","part":"washer_m33","spawn":{"xy":[0.61,-0.24],"jitter":[0.025,0.025],"yaw_jitter_deg":180,"pose":"lying"}},{"id":"bolt","part":"bolt_m30x100","spawn":{"xy":[0.75,-0.35],"jitter":[0.025,0.025],"yaw_jitter_deg":120,"pose":"standing"}}],
+      "goals": [{"part":"washer","on":"bolt"}],
+      "instructions": ["Slide the M33 washer onto the shank of the standing M30 bolt.","Put the washer around the upright large bolt so it rests on the head."],
+      "clutter": [{"part":"nut_m12"},{"part":"nut_m16"},{"part":"nut_m20"},{"part":"nut_m12"}]
+    },
+    {
+      "task_id": "train_small_bolt_then_nut",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"small_bolt","part":"bolt_m16x50","spawn":{"xy":[0.7,-0.15],"jitter":[0.025,0.025],"yaw_jitter_deg":120,"pose":{"lying":5,"standing":2,"leaning":2}}},{"id":"large_bolt","part":"bolt_m24x70","spawn":{"xy":[0.7,-0.34],"jitter":[0.025,0.025],"yaw_jitter_deg":120,"pose":{"lying":5,"standing":2,"leaning":2}}},{"id":"nut","part":"nut_m30","spawn":{"xy":[0.87,-0.09],"jitter":[0.025,0.025],"yaw_jitter_deg":180,"pose":{"lying":7,"on_edge":3}}}],
+      "goals": [{"part":"small_bolt","seat":"bore_m16"},{"part":"nut","seat":"hex_m30"}],
+      "instructions": ["Insert the smaller bolt in the M16 hole, then seat the M30 nut in its hex pocket.",{"text":"Insert the bolt nearer the tray in the M16 hole, then seat the M30 nut in its hex pocket.","when":["nearest:small_bolt:tray"]}],
+      "clutter": [{"part":"washer_m12"},{"part":"washer_m16"},{"part":"washer_m20"},{"part":"washer_m12"}],
+      "ordered": true,
+      "spawn_swap": true
+    },
+    {
+      "task_id": "train_nut_bolt_then_tray",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [{"id":"small_bolt","part":"bolt_m16x50","spawn":{"xy":[0.7,-0.15],"jitter":[0.025,0.025],"yaw_jitter_deg":120,"pose":{"lying":5,"standing":2,"leaning":2}}},{"id":"large_bolt","part":"bolt_m24x70","spawn":{"xy":[0.7,-0.34],"jitter":[0.025,0.025],"yaw_jitter_deg":120,"pose":{"lying":5,"standing":2,"leaning":2}}},{"id":"nut","part":"nut_m30","spawn":{"xy":[0.87,-0.09],"jitter":[0.025,0.025],"yaw_jitter_deg":180,"pose":{"lying":7,"on_edge":3}}}],
+      "goals": [{"part":"nut","seat":"hex_m30"},{"part":"small_bolt","seat":"bore_m16"},{"part":"large_bolt","seat":"tray"}],
+      "instructions": ["Seat the M30 nut in its hex pocket, put the smaller bolt into the M16 hole, then move the larger bolt to the tray.",{"text":"Seat the M30 nut in its hex pocket, put the bolt nearer the robot into the M16 hole, then move the other bolt to the tray.","when":["nearest:small_bolt:robot"]}],
+      "clutter": [{"part":"washer_m12"},{"part":"washer_m16"},{"part":"washer_m20"},{"part":"washer_m12"}],
+      "ordered": true,
+      "spawn_swap": true
+    }
+  ]
+}
