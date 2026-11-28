@@ -173,13 +173,15 @@ def freeze_collection(tag: str, data_tag: str, minimum: int) -> dict:
 
 @app.function(cpu=2, memory=4096, timeout=1800, max_containers=64, volumes={"/eval-data": artifacts})
 def pose_shard(tag: str, split: str, task: str, first: int, last: int) -> dict:
+    from zipfile import is_zipfile
+
     from infra.suite import PACK
     from infra.training_pack import write_pack
 
     setup()
     output = Path("/eval-data") / tag / "poses" / split / f"{task}_{first}-{last}.npz"
     output.parent.mkdir(parents=True, exist_ok=True)
-    if not output.exists():
+    if not is_zipfile(output):
         pack = PACK if split == "heldout" else write_pack(Path("/scratch/training-pack"))
         py("-m", "tools.render_poses", "--task", task, "--pack", str(pack),
            "--first", str(first), "--last", str(last), "--output", str(output),

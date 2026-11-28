@@ -97,6 +97,27 @@ class EvaluationTest(unittest.TestCase):
                     self.assertEqual(pose.position.shape, (3,))
                     self.assertAlmostEqual(float(np.linalg.norm(pose.axis)), 1.0, places=5)
 
+    def test_interrupted_pose_archive_never_replaces_completed_shard(self):
+        from unittest.mock import patch
+
+        import numpy as np
+
+        from tools.render_poses import write_archive
+
+        def interrupt(archive, **columns):
+            archive.write(b"PK\x03\x04")
+            raise OSError("interrupted pose archive")
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "poses.npz"
+            write_archive(output, {"seed": [9000]})
+            with patch("tools.render_poses.np.savez", side_effect=interrupt):
+                with self.assertRaisesRegex(OSError, "interrupted pose archive"):
+                    write_archive(output, {"seed": [9001]})
+            with np.load(output) as shard:
+                np.testing.assert_array_equal(shard["seed"], [9000])
+            self.assertEqual(list(output.parent.iterdir()), [output])
+
     def test_committed_dataset_ignores_unreceipted_shards(self):
         from .collection import committed_dataset
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import mujoco
 import numpy as np
@@ -30,6 +31,14 @@ def poses(env, data):
         pos, rot = env.part_pose(part.name, data)
         rows.append(np.r_[pos - [0, 0, cell.BASE_Z], rot.ravel()])
     return np.asarray(rows, dtype=np.float32)
+
+
+def write_archive(output, columns):
+    with TemporaryDirectory(prefix=".pose-", dir=output.parent) as scratch:
+        staged = Path(scratch) / output.name
+        with staged.open("wb") as archive:
+            np.savez(archive, **columns)
+        staged.replace(output)
 
 
 def render_episode(env, seed):
@@ -84,7 +93,7 @@ def render_shard(task, seeds, packs, output):
             row[key] += [""] * pad
         for key in ("rank", "on"):
             row[key] = np.pad(row[key], (0, pad), constant_values=-1)
-    np.savez(output, **{key: np.stack([row[key] for row in rows]) for key in rows[0]})
+    write_archive(output, {key: np.stack([row[key] for row in rows]) for key in rows[0]})
 
 
 def main():
