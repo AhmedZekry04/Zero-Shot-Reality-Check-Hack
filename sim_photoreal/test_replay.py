@@ -1,11 +1,46 @@
+import io
+from contextlib import redirect_stderr
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import mujoco
 import numpy as np
 
 from .assets import Surface
-from .replay import StateExpert, bc_frame, camera_signature, capture, reset_for_replay, restore
+from .replay import StateExpert, bc_frame, camera_signature, capture, cli, reset_for_replay, restore
 from .scene import build_scene
+
+
+class RenderOutputTest(unittest.TestCase):
+    def test_rejects_unsafe_output_paths_before_rendering(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first, second, out = (root / name for name in ("first", "second", "out"))
+            for directory in (first, second, out):
+                directory.mkdir()
+            source = first / "episode.npz"
+            source.write_bytes(b"rollout")
+            alias = root / "alias"
+            alias.symlink_to(first, target_is_directory=True)
+            target = out / source.name
+            target.write_bytes(b"existing BC data")
+            for inputs, dest, error in (
+                ([source], alias, "must differ from the rollout directory"),
+                ([source, second / source.name], root / "unused", "would write the same output"),
+                ([source], out, "render output already exists"),
+            ):
+                with self.subTest(error=error):
+                    argv = ["replay", "render", *map(str, inputs), "--out", str(dest), "--assets", str(root)]
+                    stderr = io.StringIO()
+                    with patch("sys.argv", argv), redirect_stderr(stderr), self.assertRaises(SystemExit) as failure:
+                        cli()
+                    self.assertEqual(failure.exception.code, 2)
+                    self.assertIn(error, stderr.getvalue())
+            self.assertEqual(source.read_bytes(), b"rollout")
+            self.assertEqual(target.read_bytes(), b"existing BC data")
+            self.assertFalse((root / "unused").exists())
 
 
 class ReplayTest(unittest.TestCase):

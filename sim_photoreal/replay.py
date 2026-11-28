@@ -185,10 +185,10 @@ def cli():
     if args.command == "assets":
         fetch(args.assets)
         return
-    args.out.mkdir(parents=True, exist_ok=True)
     if args.command == "record":
         if args.max_steps is not None and args.max_steps <= 0:
             parser.error("--max-steps must be positive")
+        args.out.mkdir(parents=True, exist_ok=True)
         expert = StateExpert(args.task, args.noise, args.max_steps)
         for seed in args.seeds:
             data = expert.record_seed(seed)
@@ -198,6 +198,18 @@ def cli():
         return
     if args.comparison and len(args.rollouts) != 1:
         parser.error("--comparison requires exactly one rollout")
+    out = args.out.resolve()
+    targets = set()
+    for path in args.rollouts:
+        if out in (path.parent.resolve(), path.resolve().parent):
+            parser.error(f"render output directory must differ from the rollout directory: {path}")
+        target = out / f"{path.stem}.npz"
+        if target in targets:
+            parser.error(f"multiple rollouts would write the same output: {target}")
+        if target.exists() or target.is_symlink():
+            parser.error(f"render output already exists: {target}")
+        targets.add(target)
+    out.mkdir(parents=True, exist_ok=True)
     palette = surfaces(args.assets)
     context = create_context(args.device)
     info = mujoco.MjrRendererInfo()
@@ -211,7 +223,12 @@ def cli():
         seed = None if args.randomize is None else np.random.SeedSequence([args.randomize, int(rollout["seed"])])
         batch = render_rollout(rollout, context, palette, args.finish, seed, args.goal_views,
                                args if args.comparison else None)
-        np.savez(args.out / f"{path.stem}.npz", **batch)
+        target = out / f"{path.stem}.npz"
+        try:
+            with target.open("xb") as stream:
+                np.savez(stream, **batch)
+        except FileExistsError:
+            parser.error(f"render output already exists: {target}")
 
 
 if __name__ == "__main__":
