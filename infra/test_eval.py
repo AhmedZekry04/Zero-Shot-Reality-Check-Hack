@@ -80,6 +80,20 @@ class EvaluationTest(unittest.TestCase):
         self.assertEqual((expert.steps, expert.score, expert.success), (1, 2.5, False))
         expert.env.step.assert_called_once()
 
+    def test_expert_threads_bolt_through_washer(self):
+        from rc_engine.packs import load_packs
+        from rc_engine.tasks import builtin_catalog
+
+        from tools.expert import Expert
+
+        catalog = builtin_catalog()
+        load_packs(PACK, catalog)
+        expert = Expert("mock_bolt_on_washer", 0, False, False, catalog=catalog, max_steps=1200, headless=True)
+        try:
+            self.assertEqual(expert.run(9001), "success")
+        finally:
+            expert.env.close()
+
     def test_chunk_networks_accept_noncontiguous_batches(self):
         import torch
 

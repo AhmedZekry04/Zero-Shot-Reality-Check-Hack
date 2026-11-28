@@ -354,6 +354,30 @@ class Expert:
             p = anchor + turn @ (palm - anchor)
             self.go(p[:2], p[2], turn @ r, 0.0, vmax=0.20, tol=0.006, max_steps=25, label="turn grasp")
 
+    def approach_washer_bore(self, name, target, above):
+        anchor = self.env.part_pose(name)[0]
+        palm, r = self.palm()
+        lo, hi = self.m.jnt_range[:6].T
+        start = anchor.copy()
+        start[2] = max(anchor[2], above[2])
+        ranked = []
+        for angle in np.linspace(-math.pi, math.pi, 24, endpoint=False):
+            q = self.q_tgt
+            score = 0.03 * abs(angle)
+            offset = palm - anchor
+            count = max(1, math.ceil(abs(angle) / 0.15), math.ceil(np.linalg.norm(above - start) / 0.03))
+            waypoints = [(start + f * (above - start) + rz(angle * f) @ offset, rz(angle * f) @ r)
+                         for f in np.linspace(0, 1, count + 1)]
+            for p, orient in (*waypoints, (target + rz(angle) @ offset, rz(angle) @ r)):
+                q = self.ik(q, p, orient, iters=20)
+                actual, frame = self.fk(q)
+                score += (20 * np.linalg.norm(actual - p) + np.linalg.norm(frame - orient)
+                          + 4 * np.linalg.norm(q - np.clip(q, lo, hi)))
+            ranked.append((score, waypoints))
+        _, waypoints = min(ranked, key=lambda candidate: candidate[0])
+        for p, orient in waypoints:
+            self.go(p[:2], p[2], orient, 0.0, vmax=0.20, tol=0.003, max_steps=24, label="approach bore")
+
     def place_washer(self, name, goal):
         env = self.env
         target, _ = env.seated_pose(goal)
@@ -376,7 +400,9 @@ class Expert:
         slot, slots = env._tray_slots().get(name, (0, 1))
         target, _ = env.seated_pose(goal, slot, slots)
         above = target + (0.08 if standing else env.task.part(name).part.length + 0.025) * UP
-        if standing or goal.on:
+        if goal.on:
+            self.approach_washer_bore(name, target, above)
+        elif standing:
             self.orient_for_descent(name, target, above)
         if standing:
             current = env.part_pose(name)[0]
