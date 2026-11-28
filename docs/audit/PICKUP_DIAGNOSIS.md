@@ -26,7 +26,7 @@ Across the six primary audit episodes, **607/1,120** steps had a clean-vs-submit
 
 An original tray trace disagreed with the served BC input in **12,192/46,656 channel values (26.1%)** on the first image triplet, with max absolute difference 7. The recorder was using Pillow’s default JPEG chroma subsampling; the engine uses explicit 4:4:4. The standard recorder path now uses the engine’s JPEG options. This is not proof that the historical images have exactly the same discrepancy, and non-default render sizes still need separate acceptance.
 
-**Oracle pass:** Tray 9000, 157/157 steps through the pinned v13 `rc_runtime` HTTP `/act`, normal BC preprocessing/formatting and the shared evaluator. Only the BC predictor was replaced. All submitted actions, pre-action image/proprio, post-action measured state, targets and applied deltas, engine hashes, step indices and scores matched exactly. No runner clamps or holds. Both runs succeeded with score **104.34197941604253**. The recorder calls this `success_hold`; the runner encodes it as `success=true, end_reason=null`. Fixture replay remains unverified: the two supported fixture recordings stopped and are not successful oracle inputs.
+**Oracle pass:** Tray 9000 (157 steps, score **104.34197941604253**) and 9001 (164 steps, score **103.71266685877796**) through the pinned v13 `rc_runtime` HTTP `/act`, normal BC preprocessing/formatting and the shared evaluator. Only the BC predictor was replaced. All submitted actions, pre-action image/proprio, post-action measured state, targets and applied deltas, engine hashes, step indices and scores matched exactly. No runner clamps or holds. Both replays succeeded. The recorder calls this `success_hold`; the runner encodes it as `success=true, end_reason=null`. Fixture replay remains unverified: the two supported fixture recordings stopped and are not successful oracle inputs.
 
 ## Reproduction
 
@@ -48,7 +48,18 @@ The phase probe uses simulator-side state only, with phase labels heuristic rath
 
 The evaluated weights were read-only downloads from `zeroshot-eval-artifacts`: BC `v13-transit-dart-r3-full1000/bc/weights` (model SHA-256 `38ea90cf6313f14e94cf9a756b5e8ba4bf3d3bbe68940665f0966f46cfdd1067`), and DAgger-1 `v13-bc-dagger-r3-i1/bc/weights` (`00f782c9287224d1f9f0c6d223c78dc6f61fe83b2ca6227b1130c2420bb6c9bd`). Both use four of 16 predicted action-chunk elements.
 
-Initial closed-loop outcomes on all four held-out tray seeds: **BC 0/4**, score 0 on every run, 35–55 steps; **DAgger-1 0/4**, score 0 on every run, 49–73 steps. These early endings occurred far below the 1,200-step cap; score and length alone do not identify the end reason. The full phase results and closed-loop visual runs are separate from this preliminary tally.
+Initial closed-loop outcomes on all four held-out tray seeds: **BC 0/4**, score 0 on every run, 35–55 steps; **DAgger-1 0/4**, score 0 on every run, 49–73 steps. These comparisons used the optional `RC_SAFETY_STOP=enforce` force/momentum/power trip. They are not official-default success rates.
+
+| Normal-image diagnostic | Grasp | Pickup | Max lift | Ending | Runner clamps |
+|---|---:|---:|---:|---|---:|
+| BC tray, all four seeds, 180-step cap, enforce | 0/4 | 0/4 | 0.0021 mm | 4 force stops | 0 |
+| BC fixture, all four seeds, 180-step cap, enforce | 0/4 | 0/4 | 0.060 mm | 3 force stops, 1 cap | 0 |
+| DAgger-1 tray, seed 9000, 80-step cap, enforce | 0/1 | 0/1 | 0.0021 mm | Force stop at 49 | 0 |
+| BC and DAgger-1 tray, seed 9000, 80-step cap, default measure | 0/2 | 0/2 | 0.0021 mm | Both reached cap | 0 |
+
+Every step in these reports was classified as approach. Tray 9000 stopped at 53 (BC) / 49 (DAgger-1) on force in enforce mode; the default-measure reruns went past those steps, scored 0, and recorded peak averaged force of 840 N / 941 N without a grasp by step 80. This separates the mode-dependent termination from the early approach problem. It does not prove that either policy would never pick up in a full default-measure repetition. No clamp was needed to produce these failures.
+
+At the same 180-step cap, black current images had 0/4 grasp and pickup on each public task, the same maximum lifts as normal, and 8/8 force stops versus 7/8 normal. All steps remained in approach (161 tray / 168 fixture with black images versus 192 / 343 with normal). Matched query-step action divergence was **7.09 mrad** over 164 tray actions and **7.12 mrad** over 172 fixture actions, with no gripper disagreement. Since the normal policy also made no pickups, this comparison does not measure how much vision helps pickup.
 
 ## Offline pilot (no training)
 
