@@ -227,6 +227,7 @@ class ObservedExpert(Expert):
         self.active = None
         self.grasp = None
         self.measured_release = False
+        self.release_goal = None
         self.bind_model()
 
     def ik(self, q, p_des, r_des, iters=8):
@@ -297,13 +298,13 @@ class ObservedExpert(Expert):
             return False
         return self.env.observe_part(fit)
 
-    def _refine(self, *, held):
+    def _refine(self, *, held, expected_position=None):
         if self.active is None:
             return False
         sku = self.active
         p, r = self.env.part_pose(sku)
         part = self.env.part(sku).part
-        base = p - WORLD_FROM_BASE
+        base = (p if expected_position is None else expected_position) - WORLD_FROM_BASE
         kind, size = sku.split("_", 1)
         length = int(round(part.length * 1000)) if part.length else None
         observation = PartObservation(sku, kind, int(size[1:].split("x")[0]), tuple(base), length)
@@ -326,6 +327,14 @@ class ObservedExpert(Expert):
                 self.grasp = (orient.T @ (new_p - palm), orient.T @ new_r)
         return True
 
+    def place(self, name, goal, kind):
+        self.measured_release = False
+        self.release_goal = goal
+        try:
+            return super().place(name, goal, kind)
+        finally:
+            self.release_goal = None
+
     def go(self, *args, label="", **kwargs):
         super().go(*args, label=label, **kwargs)
         if self.active is None:
@@ -340,7 +349,11 @@ class ObservedExpert(Expert):
                                                    "above washer seat", "above bolt seat"}:
             self._refine(held=True)
         elif label in {"retreat", "retreat for regrasp", "release for regrasp"}:
-            self.measured_release = self._refine(held=False)
+            expected_position = None
+            if label == "retreat" and self.release_goal is not None:
+                goal = self.release_goal
+                expected_position, _ = self.env.seated_pose(goal, *self.env._tray_slots().get(goal.part, (0, 1)))
+            self.measured_release = self._refine(held=False, expected_position=expected_position)
 
     def nut_top_z(self, name, pos, rot, part):
         corners = np.arange(6) * np.pi / 3 + np.pi / 6
@@ -420,11 +433,12 @@ class ObservedExpert(Expert):
             return "no_reliable_plan"
         self.env.goals = tuple(Goal(s.part_id, s.target_seat_id, s.on_part_id, s.pose) for s in plan)
         mujoco.mj_kinematics(self.m, self.env.data)
-        for goal in self.env.goals:
+        for index, goal in enumerate(self.env.goals):
             self.active = goal.part
             if not self._resolve_part(goal.part, pending) or goal.on and not self._resolve_part(goal.on, pending):
                 return "missing_target_or_support"
             kind = self.env.seats[goal.seat].kind if goal.seat else ""
+            supports_next = any(next_goal.on == goal.part for next_goal in self.env.goals[index + 1:])
             for attempt in range(3):
                 if self.env._goal_ok(goal):
                     break
@@ -436,7 +450,11 @@ class ObservedExpert(Expert):
                 if self.pick(goal.part, for_bore=kind == "hole_vertical" and not goal.on,
                              for_pocket=kind == "hex_pocket", near_head=bool(goal.on)):
                     if self.place(goal.part, goal, kind) is not False:
-                        if not self.measured_release or self.env._goal_ok(goal):
+                        if not self.measured_release:
+                            if supports_next:
+                                return "unconfirmed_release"
+                            break
+                        if self.env._goal_ok(goal):
                             break
             else:
                 return "placement_or_grasp_failed"

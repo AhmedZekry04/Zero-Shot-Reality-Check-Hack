@@ -11,6 +11,43 @@ from .suite import DEFAULT_SEEDS, MOCK, PACK, PUBLIC, suite_mean, summarize
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_observed_expert_requires_visual_release_before_supported_goal(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.fixture_pose import seat_observations
+        from policy.instruction_parser import PartObservation
+        from policy.scene_model import load_scene_model
+        from policy.scene_perception import PartPose
+        from policy.shadow_expert import ObservedExpert, ShadowScene
+        from policy.skills import ROBOT_HOME_Q
+
+        fixture = np.array([.59, 0., 0.])
+        bolt = PartPose(PartObservation("bolt_m30x100", "bolt", 30, (.72, -.24, -.15), 100),
+                        np.array([1., 0., 0.]), None, .9)
+        washer = PartPose(PartObservation("washer_m33", "washer", 33, (.7, -.13, -.18)),
+                          np.array([0., 0., 1.]), None, .9)
+        obs = dict(instruction="Center the washer over the largest hole, then insert the M30 bolt through it.",
+                   proprio=dict(joint_pos=ROBOT_HOME_Q, joint_vel=[0.] * 6, gripper=1.))
+        for observed in (False, True):
+            with self.subTest(observed=observed):
+                perception = Mock(fixture=fixture, native_wrist=False, goal_motion=None)
+                perception.start.return_value = ([bolt, washer], seat_observations(fixture), [])
+                expert = ObservedExpert(ShadowScene(load_scene_model()), perception, Mock())
+                expert.pick = Mock(return_value=True)
+
+                def place(name, goal, kind):
+                    target, _ = expert.env.seated_pose(goal)
+                    rotation = np.eye(3) if name == "washer_m33" else np.array([[0, 0, -1], [0, 1, 0], [1, 0, 0]])
+                    expert.env.set_pose(name, target, rotation)
+                    expert.measured_release = observed
+
+                expert.place = place
+                want = "plan_complete" if observed else "unconfirmed_release"
+                self.assertEqual(expert.run_observed(obs, ROBOT_HOME_Q), want)
+                self.assertEqual(expert.pick.call_count, 2 if observed else 1)
+
     def test_position_only_bolt_reaches_hover_but_needs_axis_to_pick(self):
         from dataclasses import replace
         from unittest.mock import Mock, patch
