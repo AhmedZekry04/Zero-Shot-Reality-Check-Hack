@@ -3,7 +3,9 @@ import json
 import unittest
 from types import SimpleNamespace as NS
 
-from smolvla.eval_diagnostics import TargetTrace, episode_diagnostics, read_diagnostics, target_samples
+from smolvla.eval_diagnostics import (
+    TargetTrace, episode_diagnostics, read_diagnostics, require_protective_stop, target_samples,
+)
 
 
 def episode(**fields):
@@ -11,6 +13,12 @@ def episode(**fields):
 
 
 class EvalDiagnosticsTest(unittest.TestCase):
+    def test_scoring_requires_enforced_engine_protective_stops(self):
+        require_protective_stop({"safety_stop": "enforce"})
+        for build in (None, {}, {"safety_stop": "measure"}):
+            with self.assertRaisesRegex(ValueError, "requires engine protective stops"):
+                require_protective_stop(build)
+
     def test_sustained_pickup_requires_bilateral_contact_and_five_consecutive_lifted_steps(self):
         trace = TargetTrace()
         trace.sample(False, 0.07, False, False)

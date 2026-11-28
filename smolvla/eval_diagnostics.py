@@ -12,6 +12,11 @@ PICKUP_STEPS = 5
 DROP_STEPS = 3
 
 
+def require_protective_stop(build):
+    if (build or {}).get("safety_stop") != "enforce":
+        raise ValueError("scored SmolVLA evaluation requires engine protective stops")
+
+
 @dataclass
 class TargetTrace:
     grasp_success: bool = False

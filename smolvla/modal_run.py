@@ -585,7 +585,7 @@ def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
     from infra.modal_eval import run_harness, setup
     from rc_runner.practice import act_timing
 
-    from smolvla.eval_diagnostics import episode_diagnostics, read_diagnostics
+    from smolvla.eval_diagnostics import episode_diagnostics, read_diagnostics, require_protective_stop
 
     setup()
     example = tag == "base-example"
@@ -690,7 +690,7 @@ def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
         if isinstance(command, list) and command[:3] == [sys.executable, "-m", "rc_engine"]:
             command = [*command[:2], "smolvla.eval_diagnostics", *command[3:]]
             fd = diagnostic_stream.fileno()
-            env = {**os.environ, "SMOLVLA_DIAGNOSTIC_FD": str(fd)}
+            env = {**os.environ, "SMOLVLA_DIAGNOSTIC_FD": str(fd), "RC_SAFETY_STOP": "enforce"}
             if motion:
                 env["SMOLVLA_MOTION_TRACE"] = str(motion_trace)
             kwargs.update(env=env, pass_fds=(fd,))
@@ -700,6 +700,7 @@ def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
         with TemporaryFile(mode="w+t", dir=work) as diagnostic_stream:
             with patch.object(subprocess, "Popen", with_observer):
                 result = run_harness(repo, weights, task, seeds, max_steps or None, work / "logs")
+            require_protective_stop(result["engine"])
             diagnostic_stream.seek(0)
             diagnostics = read_diagnostics(diagnostic_stream)
     finally:
