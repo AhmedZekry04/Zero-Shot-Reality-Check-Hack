@@ -98,6 +98,8 @@ Segmentation from an exact approach replay measured how much of each native view
 
 ## Reproduction
 
+The [frozen visual diagnostics and supervised localisation study](bc_spatial_diagnostics.md) follow up the H100 comparison on the identical split.
+
 The [manifest](independent_bc_clean_pilot.json) identifies each native shard by private volume path and SHA-256. The private volume is `zeroshot-eval-artifacts` under `independent-bc/clean-pilot-v1`. Baseline weights and metrics are under `fit/{privileged,visual}`, the auxiliary windows under `recovery1/{expert,learner}`, and the two correction checkpoints under `fit/recovery-{expert,learner}`. Privileged weights are simulator diagnostics only.
 
 Use the pack, environment and pinned expert from the [audit](independent_bc_dataset_audit.md). Set `PILOT` to the downloaded private prefix and `WORK` to a fresh output directory.
