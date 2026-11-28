@@ -194,7 +194,7 @@ class Expert:
                   f"grip {self.raw.gripper:.2f}", flush=True)
 
     # ------------------------------------------------------------------ skills
-    def pick(self, name):
+    def pick(self, name, *, flatten_nut=True):
         """Top-down grasp of `name` from its current pose, then lift. Returns False if the pose is unsupported."""
         env = self.env
         part = env._parts[name].part
@@ -228,7 +228,7 @@ class Expert:
             z = TABLE_Z + pad + 0.001
         else:  # nut
             if abs(rot[2, 2]) < 0.9:
-                return False
+                return flatten_nut and self.flatten_nut(name, pos, rot) and self.pick(name, flatten_nut=False)
             g, kind = pos, "flat"
             closing = rot @ self.nut_flat_normal_body(name)
             # choose among the three flat pairs the one closest to the current gripper yaw
@@ -243,6 +243,32 @@ class Expert:
         self.go(g[:2], z, r_g, 0.0, hold=15, label="close")
         self.go(g[:2], max(z, TABLE_Z) + 0.17, r_g, 0.0, label="lift", transit=True)
         return env.part_pose(name)[0][2] > pos[2] + 0.035
+
+    def flatten_nut(self, name, pos, rot):
+        axis = rot[:, 2].copy()
+        axis[2] = 0
+        axis /= np.linalg.norm(axis)
+        part = self.env.task.part(name).part
+        r = self.r_closing(axis, self.palm()[1])
+        z = pos[2] + 0.5 * part.across_flats + self.pad_tip - 0.012
+        self.go(pos[:2], z + 0.09, r, 1.0, label="hover nut edge", transit=True)
+        self.go(pos[:2], z, r, 1.0, vmax=0.12, label="descend to edge")
+        self.go(pos[:2], z, r, 0.0, hold=15, label="close on edge")
+        self.go(pos[:2], z + 0.15, r, 0.0, label="lift nut", transit=True)
+        anchor, lifted_rot = self.env.part_pose(name)
+        if anchor[2] < pos[2] + 0.035:
+            return False
+        lift, lift_rot = self.palm()
+        normal = lifted_rot[:, 2]
+        if normal[2] < 0:
+            normal = -normal
+        self.rotate_grasp(anchor, normal, UP, "turn nut flat")
+        self.move_part(name, np.array([*anchor[:2], 0.065]), speed=0.16)
+        palm, r = self.palm()
+        self.go(palm[:2], palm[2], r, 1.0, hold=25, label="release flat nut")
+        self.go(palm[:2], palm[2] + 0.12, r, 1.0, label="retreat")
+        self.go(lift[:2], lift[2], lift_rot, 1.0, label="reorient above nut", transit=True)
+        return abs(self.env.part_pose(name)[1][2, 2]) >= 0.9
 
     def nut_flat_normal_body(self, name) -> np.ndarray:
         """A flat's outward normal in the nut's body frame, from its collision hull's corner vertices."""
@@ -301,10 +327,12 @@ class Expert:
         self.go(seat_pos[:2], high, r_c, 1.0, label="retreat")
 
     def align_bolt(self, name, direction):
-        palm, r = self.palm()
         bolt = self.env.bolt_points(name)
         anchor = 0.5 * (bolt["under_head"] + bolt["tip"])
-        u = -bolt["axis"]
+        self.rotate_grasp(anchor, -bolt["axis"], direction, "tilt bolt")
+
+    def rotate_grasp(self, anchor, u, direction, label):
+        palm, r = self.palm()
         axis = np.cross(u, direction)
         length = np.linalg.norm(axis)
         if length < 1e-5 and u @ direction > 0:
@@ -315,7 +343,7 @@ class Expert:
         for i in range(1, count + 1):
             delta = rotate(axis, angle * i / count)
             p = anchor + delta @ (palm - anchor)
-            self.go(p[:2], p[2], delta @ r, 0.0, tol=0.005, max_steps=32, label="tilt bolt")
+            self.go(p[:2], p[2], delta @ r, 0.0, tol=0.005, max_steps=32, label=label)
 
     def move_part(self, name, pos, *, speed=0.1, hold=0, transit=False):
         palm, r = self.palm()
