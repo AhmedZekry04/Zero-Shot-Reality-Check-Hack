@@ -31,7 +31,7 @@ Alternatively, pass `--family-quotas '{"bolt_bore":176,"nut_pocket":264,"tray":3
 After merging, a size-limited LeRobot subset can be built on the Volume without downloading the full dataset:
 
 ```sh
-modal run -m tools.modal_demos --run zip-a4979fc-h100-shared-baseline --subset-budget-bytes 1000000000
+modal run -m tools.modal_demos --run pack2-pilot --subset-budget-bytes 1000000000
 ```
 
 The subset prioritizes one whole episode per variant, then fills remaining space with the least expensive episodes by encoded video size. Its manifest records the full Modal path and its DART provenance maps each subset episode back to the full dataset.

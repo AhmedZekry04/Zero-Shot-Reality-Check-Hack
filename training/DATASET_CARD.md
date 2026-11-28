@@ -17,7 +17,7 @@ stores a separate content digest of the engine safety and tabletop modules in
 
 | Allocation | Seeds (half-open) | Location |
 |---|---|---|
-| Historical LeRobot H100 baseline, before the new allocation | `[40000, 42000)` | `modal://zeroshot-lerobot-demos/zip-a4979fc-h100-shared-baseline` |
+| Historical LeRobot H100 baseline, verified partial merge | `[40000, 42000)` | `modal://zeroshot-lerobot-demos/zip-a4979fc-h100-shared-baseline/salvaged/merged-fast` |
 | New a4979fc or 60b22ac production | `[30000, 40000)` | Allocate per producer; not yet a released dataset |
 | Held-out, never collect for training | `[0, 4)`, `[9000, 9004)` | Evaluation only |
 
@@ -147,6 +147,21 @@ processes. At 48 it sampled 54.6% mean and 100% peak GPU utilization. These
 numbers come from the small sweep, not the full 23-variant run; at the
 measured packing rate the compute estimate was $15.38 per 1,000 successes
 before queueing or retries. The workspace concurrency ceiling was not verified.
+
+**Verified historical partial merge:** 458 complete shards yielded 916
+episodes and 287,541 frames (20,094,681,942 bytes). The completed shard
+reports include 1,414 attempts: 916 successes (64.8%), 415 failures,
+83 safety-blocked, and no logged protective stops. The H100 run logged GPU
+XID faults and did not reach its 1,012-episode quota. There are 38 episodes
+each for `train_m24n_hex_m24` and `train_m24n_hex_m30` and 40 for each of
+the other 21 variants. Room counts are 178 industrial bay, 363 office, 214
+real cell, and 161 workshop. Retained seeds span 40000–41901.
+
+Readback matched the real LeRobot feature keys, names, shapes, and dtypes,
+and verified one terminal frame for each of the 916 episodes, with no
+protective-stop provenance. The machine-readable `merge-fast-report.json`
+is alongside `merged-fast` under `salvaged/` on the Volume. This is not the
+new production allocation, an exact-command export, or a Git LFS release.
 
 ## Real mix and recorder v2
 
