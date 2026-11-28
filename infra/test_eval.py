@@ -882,7 +882,11 @@ class EvaluationTest(unittest.TestCase):
                 self.assertEqual("then" in instruction, task["ordered"])
 
     def test_recorder_v2_only_reads_shards_listed_by_matching_receipts(self):
+        import numpy as np
+        from rc_engine.cell import BASE_Z
+
         from .recording_schema import archive_paths
+        from tools.train_pose import parts_for, read_split
 
         task = "train_stand_0"
         path = f"shards/{task}/60000.npz"
@@ -898,6 +902,20 @@ class EvaluationTest(unittest.TestCase):
             receipt.write_text(json.dumps(row))
             (root / "dataset.json").write_text(json.dumps(dict(schema_version=2, tasks=[row], **provenance)))
             self.assertEqual(archive_paths(root), [root / path])
+            images = np.zeros((2, 144, 256, 9), dtype=np.uint8)
+            images[..., :3], images[..., 3:6], images[..., 6:] = 1, 2, 3
+            np.savez(root / path, imgs=images, props=np.zeros((2, 7), dtype=np.float32), step=[0, 8],
+                     part_id=[["nut_m24", "bolt_m24x80"]] * 2, part_clutter=[[False, True]] * 2,
+                     part_pose=np.broadcast_to([0.1, 0.2, BASE_Z + 0.3, 1, 0, 0, 0], (2, 2, 7)))
+            self.assertEqual(parts_for(root), ["nut_m24"])
+            data, _ = read_split(root, ["nut_m24", "bolt_m24x80"])
+            np.testing.assert_array_equal(data["images"][:, :, 0, 0, 0], [[2, 1, 3]] * 2)
+            np.testing.assert_allclose(data["xyz"][:, 0], [[0.1, 0.2, 0.3]] * 2)
+            np.testing.assert_array_equal(data["axis"][:, 0], [[0, 0, 1]] * 2)
+            np.testing.assert_array_equal(data["seen"], [[True, False]] * 2)
+            np.testing.assert_array_equal(data["ignore"], [[False, True]] * 2)
+            np.testing.assert_array_equal(data["mode"], [0, 1])
+            self.assertFalse(data["goal"].any())
             receipt.write_text(json.dumps({**row, "engine_commit": "different"}))
             with self.assertRaisesRegex(ValueError, "does not match the collection card"):
                 archive_paths(root)

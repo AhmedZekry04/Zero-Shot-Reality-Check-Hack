@@ -15,11 +15,54 @@ from torch.nn import functional as F
 from infra.recording_schema import archive_paths
 from policy.pose_net import PoseNet
 
+MODES = ("home", "wrist_repositioned", "goal")
+KINDS = ("bolt", "nut", "washer")
+
+
+def recorder_pose_rows(shard, part_ids, path):
+    import mujoco
+    from rc_engine.cell import BASE_Z
+
+    names, clutter, poses = (shard[key] for key in ("part_id", "part_clutter", "part_pose"))
+    images = np.stack(np.split(shard["imgs"], 3, axis=-1), axis=1)[:, [1, 0, 2]]
+    mode = (shard["step"] != 0).astype(np.int64)
+    xyz = np.zeros((len(names), len(part_ids), 3), dtype=np.float32)
+    axis = np.zeros_like(xyz)
+    seen = np.zeros(xyz.shape[:-1], dtype=bool)
+    ignore = np.zeros_like(seen)
+    rotation = np.empty(9)
+    for k, name in enumerate(part_ids):
+        match = names == name
+        batch, slot = np.where(match & ~clutter)
+        if len(np.unique(batch)) != len(batch):
+            raise ValueError(f"{path}: more than one instance of {name} in a frame")
+        xyz[batch, k] = poses[batch, slot, :3] - [0, 0, BASE_Z]
+        for b, s in zip(batch, slot, strict=True):
+            mujoco.mju_quat2Mat(rotation, poses[b, s, 3:].astype(np.float64))
+            axis[b, k] = rotation.reshape(3, 3)[:, 0 if name.startswith("bolt_") else 2]
+        seen[batch, k] = True
+        ignore[:, k] = (match & clutter).any(axis=1) & ~seen[:, k]
+    unknown = ~np.isin(names, part_ids) & ~clutter
+    unsupported = np.column_stack([(unknown & np.char.startswith(names, kind + "_")).sum(axis=1)
+                                   for kind in KINDS])
+    # The goal triplet has seat targets, not complete per-part poses at image capture.
+    return dict(images=images, joints=shard["props"][:, :6], goal=np.zeros(len(names), dtype=bool),
+                xyz=xyz, axis=axis, seen=seen, ignore=ignore, mode=mode), unsupported
+
 
 def read_split(root, part_ids):
     rows = defaultdict(list)
-    for path in sorted(root.glob("*.npz")):
+    unsupported = defaultdict(int)
+    for path in archive_paths(root):
         with np.load(path) as shard:
+            if "part_pose" in shard:
+                samples, misses = recorder_pose_rows(shard, part_ids, path)
+                for i, mode in enumerate(MODES):
+                    for k, kind in enumerate(KINDS):
+                        unsupported[mode, kind] += int(misses[samples["mode"] == i, k].sum())
+                for name, value in samples.items():
+                    rows[name].append(value)
+                continue
             names = shard["part_id"]
             n = len(names)
             images = np.concatenate((shard["images"], shard["goal"][:, None]), axis=1).reshape(
@@ -43,9 +86,12 @@ def read_split(root, part_ids):
                 axis[scene, :, k] = rotation[..., 0 if name.startswith("bolt_") else 2]
                 seen[scene, :, k] = True
                 ignore[:, :, k] = np.any(clutter == name, axis=1)[:, None] & ~seen[:, :, k]
-            for kind in ("bolt", "nut", "washer"):
-                rows[f"unsupported_{kind}"].append(int(np.sum((kinds == kind) & ~np.isin(names, part_ids))))
+            for kind in KINDS:
+                count = int(np.sum((kinds == kind) & ~np.isin(names, part_ids)))
+                for mode in MODES:
+                    unsupported[mode, kind] += count
             for name, value in (("images", images), ("joints", joints), ("goal", is_goal),
+                                ("mode", np.tile(np.arange(3), n)),
                                 ("xyz", xyz.reshape(n * 3, len(part_ids), 3)),
                                 ("axis", axis.reshape(n * 3, len(part_ids), 3)),
                                 ("seen", seen.reshape(n * 3, len(part_ids))),
@@ -53,8 +99,6 @@ def read_split(root, part_ids):
                 rows[name].append(value)
     if not rows:
         raise ValueError(f"no pose shards in {root}")
-    unsupported = {key.removeprefix("unsupported_"): sum(rows.pop(key))
-                   for key in ("unsupported_bolt", "unsupported_nut", "unsupported_washer")}
     return {key: torch.from_numpy(np.concatenate(value)) for key, value in rows.items()}, unsupported
 
 
@@ -91,9 +135,9 @@ def metrics(model, data, part_ids, unsupported, dev):
         logits, xyz, axis = (value.cpu() for value in outputs(model, data, idx, dev))
         mm = (xyz - data["xyz"][idx]).norm(dim=-1) * 1000
         degrees = torch.rad2deg(torch.acos(alignment(axis, data["axis"][idx], is_bolt)))
-        for mode, mask in (("home", idx % 3 == 0), ("wrist_repositioned", idx % 3 == 1),
-                           ("goal", data["goal"][idx])):
-            for kind in ("bolt", "nut", "washer"):
+        for i, mode in enumerate(MODES):
+            mask = data["mode"][idx] == i
+            for kind in KINDS:
                 columns = torch.tensor([name.startswith(kind + "_") for name in part_ids])
                 seen = data["seen"][idx] & mask[:, None] & columns
                 predicted = (logits >= 0) & ~data["ignore"][idx] & mask[:, None] & columns
@@ -103,7 +147,7 @@ def metrics(model, data, part_ids, unsupported, dev):
     for (mode, kind), samples in rows.items():
         mm, degrees, correct, predicted = zip(*samples)
         mm, degrees = torch.cat(mm), torch.cat(degrees)
-        total, correct, predicted = len(mm) + unsupported[kind], sum(correct), sum(predicted)
+        total, correct, predicted = len(mm) + unsupported[mode, kind], sum(correct), sum(predicted)
         result.setdefault(mode, {})[kind] = {
             "labels": total, "supported_labels": len(mm), "detected": correct,
             "recall": correct / total if total else None,
@@ -137,7 +181,8 @@ def main():
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, args.steps, eta_min=5e-5)
     is_bolt = torch.tensor([name.startswith("bolt_") for name in vocab], device=dev)
     n = len(data["images"])
-    print(f"Pose training: {n // 3} scenes, {n} triplets, {len(vocab)} SKUs, {dev}", flush=True)
+    scenes = int((data["mode"] == 0).sum())
+    print(f"Pose training: {scenes} scenes, {n} triplets, {len(vocab)} SKUs, {dev}", flush=True)
     for step in range(1, args.steps + 1):
         idx = torch.randint(n, (args.batch,))
         xyz, axis, seen = (data[key][idx].to(dev) for key in ("xyz", "axis", "seen"))
@@ -158,7 +203,7 @@ def main():
     del data
     heldout, unsupported = read_split(args.heldout, vocab)
     scored = metrics(model, heldout, vocab, unsupported, dev)
-    result = {"parts": vocab, "train_scenes": n // 3, "heldout_scenes": len(heldout["images"]) // 3,
+    result = {"parts": vocab, "train_scenes": scenes, "heldout_scenes": int((heldout["mode"] == 0).sum()),
               "train_s": train_s, "steps": args.steps, "batch": args.batch,
               "gpu": torch.cuda.get_device_name() if dev == "cuda" else None, "metrics": scored}
     args.out.mkdir(parents=True, exist_ok=True)
