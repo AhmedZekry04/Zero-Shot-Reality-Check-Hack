@@ -111,6 +111,7 @@ class ShadowScene:
                            for g in np.flatnonzero(model.geom_bodyid == body)}
         self._robot_geom = model.body_rootid[model.geom_bodyid] == model.body("base_link").id
         self._parts, self.poses = {}, {}
+        self.measured_nut_yaw = set()
         self.seats = {}
         self.goals = ()
 
@@ -150,6 +151,12 @@ class ShadowScene:
             return False
         self._parts[sku] = SimpleNamespace(part=Part.from_sku(sku))
         self.set_pose(sku, item.part.position + WORLD_FROM_BASE, rotation)
+        if item.part.kind == "nut":
+            if ((item.yaw_rad is not None and np.isfinite(item.yaw_rad))
+                    or (item.rotation is not None and np.isfinite(item.rotation).all())):
+                self.measured_nut_yaw.add(sku)
+            else:
+                self.measured_nut_yaw.discard(sku)
         return True
 
     @property
@@ -323,7 +330,9 @@ class ObservedExpert(Expert):
         length = int(round(part.length * 1000)) if part.length else None
         observation = PartObservation(sku, kind, int(size[1:].split("x")[0]), tuple(base), length)
         axis = r[:, 0 if kind == "bolt" else 2]
-        guess = PartPose(observation, axis, math.atan2(r[1, 0], r[0, 0]), 1., r)
+        yaw_known = kind != "nut" or sku in self.env.measured_nut_yaw
+        guess = PartPose(observation, axis, math.atan2(r[1, 0], r[0, 0]) if yaw_known else None,
+                         1., r if yaw_known else None)
         try:
             frames = frame_triplet(self.obs["images"], native_wrist=getattr(self.perception, "native_wrist", False))
             search = {"search_radius": HELD_SEARCH_RADIUS} if held else {}
@@ -472,6 +481,8 @@ class ObservedExpert(Expert):
                         return "unconfirmed_retry"
                 if self.pick(goal.part, for_bore=kind == "hole_vertical" and not goal.on,
                              for_pocket=kind == "hex_pocket", near_head=bool(goal.on)):
+                    if kind == "hex_pocket" and goal.part not in self.env.measured_nut_yaw:
+                        return "unconfirmed_nut_yaw"
                     if self.place(goal.part, goal, kind) is not False:
                         if not self.measured_release:
                             if supports_next:

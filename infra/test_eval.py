@@ -110,6 +110,38 @@ class EvaluationTest(unittest.TestCase):
                 tray, = [seat for seat in seat_observations(expected) if seat.kind == "tray"]
                 np.testing.assert_allclose(expert.env.seats["tray"].xy, tray.position[:2])
 
+    def test_observed_expert_does_not_seat_nut_at_unmeasured_yaw(self):
+        from dataclasses import replace
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.fixture_pose import seat_observations
+        from policy.instruction_parser import PartObservation
+        from policy.scene_model import load_scene_model
+        from policy.scene_perception import PartPose
+        from policy.shadow_expert import ObservedExpert, ShadowScene
+        from policy.skills import ROBOT_HOME_Q
+
+        fixture = np.array([.59, 0., 0.])
+        pose = PartPose(PartObservation("nut_m24", "nut", 24, (.73, -.24, -.176)),
+                        np.array([0., 0., 1.]), None, .9)
+        obs = dict(images={}, instruction="Seat the M24 nut in its matching pocket.",
+                   proprio=dict(joint_pos=ROBOT_HOME_Q, joint_vel=[0.] * 6, gripper=1.))
+        for measured in (None, 0.):
+            with self.subTest(measured=measured):
+                perception = Mock(fixture=fixture, native_wrist=False, goal_motion=None)
+                perception.start.return_value = ([pose], seat_observations(fixture), [])
+                perception.refine_part.side_effect = lambda _, __, guess, **kw: replace(guess, yaw_rad=measured)
+                expert = ObservedExpert(ShadowScene(load_scene_model()), perception, Mock())
+                expert.pick = Mock(side_effect=lambda *args, **kw: expert._refine(held=False))
+                expert.place = Mock()
+                with patch("policy.shadow_expert.frame_triplet", return_value="wrist"):
+                    want = "unconfirmed_nut_yaw" if measured is None else "plan_complete"
+                    self.assertEqual(expert.run_observed(obs, ROBOT_HOME_Q), want)
+                self.assertIsNone(perception.refine_part.call_args.args[2].yaw_rad)
+                self.assertEqual(expert.place.call_count, int(measured is not None))
+
     def test_survey_triangulates_a_new_part_only_with_wrist_support(self):
         import numpy as np
 
