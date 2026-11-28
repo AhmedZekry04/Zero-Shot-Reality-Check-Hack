@@ -303,7 +303,7 @@ class Expert:
         self.go(p[:2], p[2], r_flat, 1.0, hold=15, label="release part on table")
         self.go(p[:2], p[2] + 0.08, r_flat, 1.0, label="clear laid part")
 
-    def pick(self, name, precise=False):
+    def pick(self, name, precise=False, alternate=False):
         """Top-down grasp of `name` from its current pose, then lift. Returns False if the pose is unsupported."""
         env = self.env
         part = env._parts[name].part
@@ -317,6 +317,9 @@ class Expert:
             if abs(u[2]) < 0.25:                      # lying: grasp the middle of the shank, across it
                 g = 0.5 * (bp["under_head"] + bp["tip"])
                 r_g = self.r_closing(np.cross(UP, u), r_now)
+                if alternate:
+                    g += 0.1 * (bp["tip"] - bp["under_head"])
+                    r_g = r_g @ rz(math.pi)
                 z = TABLE_Z + pad + 0.004
                 kind = "lying"
             elif u[2] > 0:                            # standing on its head / leaning: grasp near the tip
@@ -351,7 +354,7 @@ class Expert:
         self.go(g[:2], z, r_g, 1.0, vmax=0.15, tol=0.003 if precise else 0.010, label="descend")
         if precise:
             self.go(g[:2], z, r_g, 1.0, hold=8, label="settle over shank")
-        self.go(g[:2], z, r_g, 0.0, hold=15, label="close")
+        self.go(g[:2], z, r_g, 0.0, hold=30 if alternate else 15, label="close")
         self.go(g[:2], max(z, TABLE_Z) + 0.18, r_g, 0.0, label="lift")
         return not precise or env.part_pose(name)[0][2] > 0.10
 
@@ -414,7 +417,25 @@ class Expert:
     def lying(self, name) -> bool:
         return bool(self.env._lying(name))
 
-    def insert_hole(self, name, goal):
+    def lifted(self, name):
+        part_pos = self.env.part_pose(name)[0]
+        return part_pos[2] > 0.10 and np.linalg.norm(part_pos - self.palm()[0]) < 0.21
+
+    def seat_flat_bolt(self, name, goal):
+        inserted = self.pick(name) and self.lifted(name) and self.insert_hole(name, goal, verify=True)
+        if inserted and self.env._goal_ok(goal):
+            return True
+        if self.steps >= MAX_STEPS - 240:
+            return inserted
+        palm, rot = self.palm()
+        self.go(palm[:2], max(palm[2], 0.22), rot, 1.0, max_steps=40, label="clear for bolt recovery")
+        if not self.lying(name):
+            return inserted
+        retried = (self.pick(name, precise=True, alternate=True)
+                   and self.lifted(name) and self.insert_hole(name, goal, verify=True))
+        return inserted or retried
+
+    def insert_hole(self, name, goal, verify=False):
         """A bolt grasped across its shank (lying) is turned tip-down by rotating the gripper 90 degrees about
         the finger axis, moved over its hole, lowered into the chamfer and released so the head seats on top."""
         env = self.env
@@ -426,13 +447,21 @@ class Expert:
         c = r0 @ self.c_loc                                   # finger closing axis (world)
         gp0 = 0.5 * (bp["under_head"] + bp["tip"])            # grasp point ~ shank middle
         g_local = r0.T @ (gp0 - palm0)                        # grasp point in the palm frame
+        part_local = r0.T @ (bp["centre"] - palm0)
         theta = math.pi / 2 if float(np.cross(c, u) @ UP) < 0 else -math.pi / 2
+
+        def retained():
+            palm, rot = self.palm()
+            error = env.part_pose(name)[0] - (palm + rot @ part_local)
+            return np.linalg.norm(error) < 0.025
 
         # 1. rotate about the grasp point (held fixed in space) in small increments
         for i in range(1, 9):
             r_i = axis_rotation(c, theta * i / 8) @ r0
             p_i = gp0 - r_i @ g_local
             self.go(p_i[:2], p_i[2], r_i, 0.0, vmax=0.25, tol=0.012, max_steps=40, label=f"tilt {i}/8")
+            if verify and not retained():
+                return False
         r_v = axis_rotation(c, theta) @ r0
         # where the tip hangs below the grasp point now
         tip_below = float(np.linalg.norm(bp["tip"] - gp0))   # tip hangs this far below the grasp point
@@ -441,15 +470,31 @@ class Expert:
         gp_hi = np.array([hole[0], hole[1], seat.top_z + tip_below + 0.03])
         p = gp_hi - r_v @ g_local
         self.go(p[:2], p[2], r_v, 0.0, vmax=0.2, tol=0.004, label="over hole")
+        if verify and not retained():
+            return False
+        correction = np.zeros(2)
+        if verify and np.linalg.norm(hole - env.bolt_points(name)["tip"][:2]) > seat.radius:
+            for _ in range(2):
+                error = hole - env.bolt_points(name)["tip"][:2]
+                if np.linalg.norm(error) < 0.003:
+                    break
+                xy = self.palm()[0][:2] + error
+                self.go(xy, self.palm()[0][2], r_v, 0.0, vmax=0.12, tol=0.002,
+                        max_steps=35, label="centre retained bolt")
+                correction = xy - p[:2]
+                if not retained():
+                    return False
         # 3. lower until the tip is 2 cm inside the mouth (stall detection accepts contact with the chamfer)
         gp_lo = np.array([hole[0], hole[1], seat.top_z + tip_below - 0.02])
         p = gp_lo - r_v @ g_local
+        p[:2] += correction
         self.go(p[:2], p[2], r_v, 0.0, vmax=0.05, tol=0.003, label="insert")
         p_now = self.palm()[0]
         self.go(p_now[:2], p_now[2], r_v, 1.0, hold=15, label="release")
         back = p_now - 0.06 * (r_v[:, 2])                    # back off along the approach axis, then up
         self.go(back[:2], back[2], r_v, 1.0, vmax=0.15, label="back off")
         self.go(back[:2], back[2] + 0.10, r_v, 1.0, label="retreat")
+        return True
 
     # ------------------------------------------------------------------ episode
     def run(self, seed):
@@ -488,17 +533,25 @@ class Expert:
                 if goal.seat == "tray" and self.pick(goal.part):
                     self.place_tray(goal.part, goal)
                 elif kind == "hex_pocket" and self.pick(goal.part):
-                    self.place_hex(goal.part, goal)
-                elif kind == "hole_vertical" and self.lying(goal.part):
-                    if self.pick(goal.part, precise=regrasp):
-                        self.insert_hole(goal.part, goal)
+                    if self.lifted(goal.part):
+                        self.place_hex(goal.part, goal)
                     else:
+                        self.skipped_goals.append(goal.part)
+                elif kind == "hole_vertical" and self.lying(goal.part):
+                    if regrasp:
+                        if self.pick(goal.part, precise=True):
+                            self.insert_hole(goal.part, goal)
+                        else:
+                            self.skipped_goals.append(goal.part)
+                    elif not self.seat_flat_bolt(goal.part, goal):
                         self.skipped_goals.append(goal.part)
                 else:
                     self.skipped_goals.append(goal.part)
                     continue
             p, r = self.palm()
-            self.go(p[:2], p[2], r, 1.0, hold=30 if self.skipped_goals else MAX_STEPS)
+            incomplete_fixture = any(env.seats[g.seat].kind == "hole_vertical" and not env._goal_ok(g)
+                                     for g in goals if g.seat in env.seats)
+            self.go(p[:2], p[2], r, 1.0, hold=30 if self.skipped_goals or incomplete_fixture else MAX_STEPS)
         except EpisodeDone:
             pass
         counted = env.last_eval.counted if env.last_eval is not None else 0
