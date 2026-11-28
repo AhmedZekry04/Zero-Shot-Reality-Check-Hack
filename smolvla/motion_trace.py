@@ -37,6 +37,7 @@ def trace_engine(stream):
             "target_before": target.tolist(), "target": env.target.tolist(),
             "measured_before": q.tolist(), "measured": result.obs.joint_pos.tolist(),
             "velocity_before": qd.tolist(), "velocity": result.obs.joint_vel.tolist(),
+            "command": [*action.values, action.gripper],
             "peak_speed_m_s": peak, "stop": result.limits.get("protective_stop"),
             "fk_error_m": float(np.linalg.norm(joint_origins(q)[-1] - flange)),
         }) + "\n")

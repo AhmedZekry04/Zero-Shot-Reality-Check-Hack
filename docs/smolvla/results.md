@@ -443,6 +443,26 @@ Replayed the eight corrected expert trajectories with the enforced engine and se
 
 The held labels require bilateral pad contact and at least 20 mm lift, and the empty labels require less than 10 mm lift without that held condition. Windows are repeated observations from eight setups, not 127 independent scenes; the no-false-positive result does not establish field precision. The patched search accounts for palm rotation, and retries now refresh the part position and patches from new side images after reopening, but rotation alone did not improve recall. Source localization and held-part recall are the measured perception bottlenecks. The tray fit errors may still matter to release and do not rule out other failures. Do not rerun the visual/guided gates until there is a materially better part detector.
 
+### Candidate-v1 protective stops
+
+The original enforced receipt logged 21 stops, all TCP net-force stops and all on repetitions without an evaluator-confirmed sustained pickup. The per-task counts (out of four) were: mock bolt on washer **4**; mock M36 then M24, mock washer over hole, mock standing bolt tray, mock washer on standing bolt, and mock M24 decoy **3 each**; public bolt and nut to fixture **2**; public bolt to tray **0**.
+
+The original comparison stored only summaries, not submitted commands or episode IDs. IDs are random at reset and salt the policy's action noise, so rerunning the same task and reset seed does not reconstruct the original motion. A fresh all-task run of the pinned candidate-v1 package captured submitted commands for CPU replay; its contact diagnoses apply to those new trajectories, not individually to the original 21.
+
+The fresh run produced 16 TCP-force stops. CPU replay matched all 16 stop steps and forces as well as every recorded joint state and target. All 16 were in a gripper-close phase without pickup. At the stopping step, the largest contributor to the net force was contact with the table on eight repetitions and with the fixture on eight; no part was the dominant contact. Seven had at least one zero arm command in the final 25 steps. Zero arm delta leaves the position target in place; it does not unload contact. All 16 showed more than 5 mm flange tracking error near the work surface at an observation boundary in the final 25 steps.
+
+The recovery ablation used only measured joints, palm height, and the policy's own target. When the palm was low and flange lag exceeded 5 mm, it recentered the target toward the measured pose and requested a small upward move without changing the gripper. Recovery used the production feedback adapter once and was tested as the only change to the pinned candidate-v1 code. A seven-repetition gate used the official tasks, scorer, and enforced engine, with paired policy episode identifiers to control the model's sampled noise. The identifiers were fixed for this diagnostic only.
+
+| Gate task | Reps | Candidate-v1 stops | Recovery stops |
+|---|---:|---:|---:|
+| Bolt to tray | 1 | 0 | 0 |
+| Bolt and nut to fixture | 2 | 1 | 0 |
+| Mock bolt on washer | 2 | 2 | 2 |
+| Mock washer over hole | 2 | 1 | 2 |
+| Total | 7 | 4 | 4 |
+
+Only the bolt-to-tray repetition scored: **0.099739** for candidate-v1 vs **0.097063** with recovery. Recovery delayed the two stops on mock bolt on washer (steps 267/284 to 662/653) but did not prevent them, and the avoided fixture stop was offset by a new stop on mock washer over hole. There were no completions. The mitigation failed the gate; no full recovery benchmark or candidate-v2 packaging was launched. Commands and exact replay details are preserved in `/home/ubuntu/smolvla-abs-shared-audit/candidate-v1-stop-audit-r1` and `candidate-v1-stop-replay-final.log`; paired gate artifacts are in `candidate-v1-paired-stop-gate-r1` and `candidate-recovery-paired-stop-gate-r1` under the same directory.
+
 ### Baseline reproduction
 
 Create a separate SmolVLA worktree (pin `5ded73f` to reproduce the original adapter results) and a detached reference worktree at `46885d9`. Set `RC_BUNDLE` to the extracted pack at `a4979fc`, and `RC_REFERENCE` to the reference worktree. Provision the team's Modal credentials through the environment. In the SmolVLA worktree:
