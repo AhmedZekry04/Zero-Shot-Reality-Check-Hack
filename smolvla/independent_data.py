@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import time
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,7 +11,11 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 from smolvla.data import FPS, GOAL_KEYS, JOINTS, LIVE_KEYS, PACK_REVISION, REPO_ID, SIZE
-from smolvla.final_data import EQUIVALENT_PACK, MANIFEST, SEMANTICS, sha256, validate, validate_task_definitions
+from smolvla.final_data import (
+    COMPARISON_SEEDS, EQUIVALENT_PACK, MANIFEST, SELECTION_SEEDS, SEMANTICS,
+    pinned_manifest, sha256, validate, validate_task_definitions, verify_files,
+)
+from smolvla import revised_pilot
 from smolvla.safety import box_margin, joint_origins
 
 FIRST_SEED = 61000
@@ -45,18 +50,20 @@ def tasks():
     return result
 
 
-def make_expert(task, mock_suite):
+def make_expert(task, mock_suite, *, revised=False):
     from rc_engine.packs import load_packs
     from rc_engine.tasks import builtin_catalog
 
-    from smolvla.expert import AttachedExpert
-
-    definitions = tasks()
-    validate_task_definitions(definitions, mock_suite)
+    definitions = revised_pilot.tasks() if revised else tasks()
+    validate_task_definitions(definitions, revised_pilot.benchmark_tasks(mock_suite) if revised else mock_suite)
     catalog = builtin_catalog()
     with TemporaryDirectory() as work:
         (Path(work) / "pilot.json").write_text(json.dumps(definitions[task]))
         load_packs(work, catalog)
+    if revised:
+        return revised_pilot.make_expert(task, catalog, SIZE)
+    from smolvla.expert import AttachedExpert
+
     return AttachedExpert(task, 0., record=False, debug=False, catalog=catalog, headless=True,
                           render_width=SIZE, square_frames=SIZE, max_steps=900)
 
@@ -71,13 +78,14 @@ def command(values):
     return JointDelta(tuple(float(x) for x in values[:6]), float(values[6]))
 
 
-def screen(expert, seed):
+def screen(expert, seed, *, revised=False):
     env = expert.env
     env.render = False
     if not env.enforce_safety_stop:
         raise ValueError("pilot requires RC_SAFETY_STOP=enforce")
     reset, step = env.reset, env.step
-    raw_rows, actions, targets, measured_next = [], [], [], []
+    raw_rows, actions, targets, measured_next, clean = [], [], [], [], []
+    grasp_misses, grasp_recovered, align_misses, align_recovered = set(), set(), set(), set()
 
     def record(action):
         values = np.array([*action.values, action.gripper], dtype=np.float32)
@@ -98,15 +106,91 @@ def screen(expert, seed):
         return raw
 
     env.reset, env.step = checked_start, record
+    if revised:
+        grasp, insert, recorder = expert._grasp_part, expert.insert_hole, expert.record_command
+        go = expert.go
+        scenario = env.task.task_id
+        insert_name = insert_seat = intended_grip = None
+        injected_grasp = injected_alignment = corrected_alignment = False
+        error_above = error_aligned = None
+        suppress_grasp = False
+
+        def audit_move(xy, z, rotation, grip, *args, **kwargs):
+            nonlocal intended_grip, injected_alignment, corrected_alignment, error_above, error_aligned
+            phase = kwargs.get("label")
+            if suppress_grasp and phase in {"close", "lift"}:
+                intended_grip = grip
+                try:
+                    return go(xy, z, rotation, 1.0, *args, **kwargs)
+                finally:
+                    intended_grip = None
+            if scenario == "pilot_v2_alignment_recovery" and phase == "over hole" and not injected_alignment:
+                injected_alignment = True
+                go(np.asarray(xy) + [0.012, 0.0], z, rotation, grip, *args, **kwargs)
+                error_above = float(np.linalg.norm(env.bolt_points(insert_name)["tip"][:2] - insert_seat))
+                return
+            result = go(xy, z, rotation, grip, *args, **kwargs)
+            if phase == "align bolt" and error_above is not None:
+                error_aligned = float(np.linalg.norm(env.bolt_points(insert_name)["tip"][:2] - insert_seat))
+                if error_above > 0.008 and error_aligned <= 0.005:
+                    corrected_alignment = True
+                    align_recovered.add(insert_name)
+            return result
+
+        def audit_grasp(name, *args, **kwargs):
+            nonlocal suppress_grasp, injected_grasp
+            before = env.part_pose(name)[0][2]
+            suppress_grasp = scenario == "pilot_v2_grasp_recovery" and not injected_grasp
+            injected_grasp |= suppress_grasp
+            try:
+                result = grasp(name, *args, **kwargs)
+            finally:
+                suppress_grasp = False
+            if result and env.part_pose(name)[0][2] > before + 0.06:
+                if name in grasp_misses:
+                    grasp_recovered.add(name)
+            else:
+                grasp_misses.add(name)
+            return result
+
+        def audit_insertion(name, goal):
+            nonlocal insert_name, insert_seat
+            insert_name, insert_seat = name, np.asarray(env.seats[goal.seat].xy)
+            placed = insert(name, goal)
+            if not placed:
+                align_misses.add(name)
+            elif name in align_misses:
+                align_recovered.add(name)
+            return placed
+
+        expert._grasp_part, expert.insert_hole, expert.go = audit_grasp, audit_insertion, audit_move
+        expert.record_command = lambda _, dq, grip: clean.append(
+            np.array([*dq, grip if intended_grip is None else intended_grip], dtype=np.float32))
     try:
         outcome = expert.run(seed)
     finally:
         env.reset, env.step = reset, step
+        if revised:
+            expert._grasp_part, expert.insert_hole, expert.go, expert.record_command = grasp, insert, go, recorder
+    if env.protective_stop:
+        outcome = f"stop:{env.protective_stop['limit']}"
     if outcome != "success":
         return outcome, {}
-    return outcome, {"state": np.stack(raw_rows), "submitted": np.stack(actions),
-                     "target_after": np.stack(targets), "measured_after": np.stack(measured_next),
-                     "score": expert.score, "instruction": expert.instruction, "room": env.episode.room}
+    trace = {"state": np.stack(raw_rows), "submitted": np.stack(actions),
+             "target_after": np.stack(targets), "measured_after": np.stack(measured_next),
+             "score": expert.score, "instruction": expert.instruction, "room": env.episode.room}
+    if revised:
+        if ((scenario == "pilot_v2_grasp_recovery" and not grasp_recovered)
+                or (scenario == "pilot_v2_alignment_recovery" and not corrected_alignment)):
+            return "completed_without_verified_recovery", {"alignment_errors_m": (error_above, error_aligned)}
+        trace["clean_intended_action"] = np.stack(clean)
+        if trace["clean_intended_action"].shape != trace["submitted"].shape:
+            raise ValueError(f"misaligned clean command trace for seed {seed}")
+        trace["grasp_recovered"] = bool(grasp_recovered)
+        trace["alignment_recovered"] = bool(align_recovered)
+        if scenario == "pilot_v2_alignment_recovery":
+            trace["alignment_errors_m"] = (error_above, error_aligned)
+    return outcome, trace
 
 
 def rendered_replay(expert, seed, trace):
@@ -138,17 +222,22 @@ def rendered_replay(expert, seed, trace):
             "source_task": expert.env.task.task_id, "seed": seed}
 
 
-def collect(task, first, last, limit, output, mock_suite, *, screen_only=False):
-    if not FIRST_SEED <= first <= last <= LAST_SEED or limit < 1:
+def collect(task, first, last, limit, output, mock_suite, *, screen_only=False, revised=False):
+    bounds = (revised_pilot.FIRST_SEED, revised_pilot.LAST_SEED) if revised else (FIRST_SEED, LAST_SEED)
+    if not bounds[0] <= first <= last <= bounds[1] or limit < 1:
         raise ValueError("invalid pilot seed range or quota")
-    expert = make_expert(task, mock_suite)
+    expert = make_expert(task, mock_suite, revised=revised)
     output.mkdir(parents=True, exist_ok=False)
     outcomes = Counter()
     try:
         for seed in range(first, last + 1):
-            outcome, trace = screen(expert, seed)
+            outcome, trace = screen(expert, seed, revised=revised)
             outcomes[outcome] += 1
-            print(f"{task} {seed}: {outcome} ({expert.steps} steps, {expert.score:.3f} points)", flush=True)
+            recovery = (f"; grasp recovery={trace['grasp_recovered']}, alignment recovery={trace['alignment_recovered']}"
+                        if revised and outcome == "success" else "")
+            if "alignment_errors_m" in trace:
+                recovery += f"; alignment errors [m]={trace['alignment_errors_m']}"
+            print(f"{task} {seed}: {outcome} ({expert.steps} steps, {expert.score:.3f} points{recovery})", flush=True)
             if outcome == "success" and not screen_only:
                 episode = rendered_replay(expert, seed, trace)
                 if outcomes["success"] == 1 and os.environ.get("MUJOCO_GL") == "egl":
@@ -167,12 +256,14 @@ def collect(task, first, last, limit, output, mock_suite, *, screen_only=False):
     return dict(outcomes)
 
 
-def export(episodes, output, uri, mock_suite):
+def export(episodes, output, uri, mock_suite, *, revised=False):
     from lerobot.configs.video import RGBEncoderConfig
     from lerobot.datasets import LeRobotDataset
 
-    definitions = tasks()
-    validate_task_definitions(definitions, mock_suite)
+    definitions = revised_pilot.tasks() if revised else tasks()
+    bounds = (revised_pilot.FIRST_SEED, revised_pilot.LAST_SEED) if revised else (FIRST_SEED, LAST_SEED)
+    benchmarks = revised_pilot.benchmark_tasks(mock_suite) if revised else mock_suite
+    validate_task_definitions(definitions, benchmarks)
     vector = {"dtype": "float32", "shape": (7,), "names": None}
     joints = {"dtype": "float32", "shape": (6,), "names": list(JOINTS)}
     camera = {"dtype": "video", "shape": (SIZE, SIZE, 3), "names": ["height", "width", "channels"]}
@@ -183,65 +274,124 @@ def export(episodes, output, uri, mock_suite):
         **dict.fromkeys(("seed", "source_step"), {"dtype": "int64", "shape": (1,), "names": None}),
         **dict.fromkeys(LIVE_KEYS + GOAL_KEYS, camera),
     }
+    if revised:
+        features["clean_intended_action"] = vector
     dataset = LeRobotDataset.create(
         REPO_ID, FPS, features, root=output, robot_type="ur12e_robotiq_2f140",
         video_backend="pyav", streaming_encoding=True, encoder_threads=1,
         rgb_encoder=RGBEncoderConfig(vcodec="h264", preset="ultrafast", crf=18, g=2),
     )
-    stats = Counter()
     records = []
+    timings = Counter()
     try:
         for path in sorted(episodes):
+            started = time.monotonic()
             with np.load(path) as archive:
                 task, seed = archive["source_task"].item(), archive["seed"].item()
-                if task not in definitions or not FIRST_SEED <= seed <= LAST_SEED:
+                if task not in definitions or not bounds[0] <= seed <= bounds[1]:
                     raise ValueError(f"ineligible source: {path}")
                 action, state = archive["submitted"], archive["state"].astype(np.float32)
+                clean = archive["clean_intended_action"] if revised else None
                 targets = [archive[key].astype(np.float32) for key in ("target_before", "target_after", "measured_after")]
                 images, goal = archive["images"], archive["goals"]
                 views = {key: np.ascontiguousarray(goal[:, :, i*3:i*3+3]) for i, key in enumerate(GOAL_KEYS)}
                 prompt = archive["instruction"].item()
+                timings["read_npz"] += time.monotonic() - started
+                started = time.monotonic()
                 for step in range(len(action)):
                     dataset.add_frame({
                         "task": prompt, "source_task": task, "seed": np.array([seed], dtype=np.int64),
                         "source_step": np.array([step], dtype=np.int64), "action": action[step],
                         "submitted_action": action[step], "observation.state": state[step],
+                        **({"clean_intended_action": clean[step]} if revised else {}),
                         **{key: values[step] for key, values in zip(("target_before", "target_after", "measured_after"), targets)},
                         **views, **{key: np.ascontiguousarray(images[step, :, :, i*3:i*3+3])
                                      for i, key in enumerate(LIVE_KEYS)},
                     })
+                timings["add_frames"] += time.monotonic() - started
+                started = time.monotonic()
                 dataset.save_episode()
-                stats[task] += 1
+                timings["save_episode"] += time.monotonic() - started
                 records.append({"task": task, "seed": seed, "frames": len(action),
                                 "room": archive["room"].item(), "points": archive["score"].item()})
+                if revised:
+                    records[-1].update({key: archive[key].item() for key in ("grasp_recovered", "alignment_recovered")})
+                    if "alignment_errors_m" in archive:
+                        records[-1]["alignment_errors_m"] = archive["alignment_errors_m"].tolist()
     finally:
+        started = time.monotonic()
         dataset.finalize()
+        timings["finalize"] += time.monotonic() - started
+    return finish_export(output, uri, definitions, benchmarks, records, timings, revised=revised)
+
+
+def finish_export(output, uri, definitions, benchmarks, records, timings, *, revised):
+    started = time.monotonic()
     manifest = {
         "schema_version": 1, "dataset_uri": uri, "contestant_pack": PACK_REVISION,
         "equivalent_pack": EQUIVALENT_PACK, "joint_order": list(JOINTS), "action_semantics": SEMANTICS["delta"],
         "tasks": definitions, "generation": {"profile": "public", "reference_revision": "46885d9",
         "safety": "enforce", "noise": 0, "replay_verified": len(records), "records": records,
-        "excluded_benchmark_seeds": list(range(9000, 9004)), "excluded_mock_suite": "zeroshot-mock-v1"},
+        "excluded_benchmark_seeds": [*COMPARISON_SEEDS, *SELECTION_SEEDS], "excluded_mock_suite": "zeroshot-mock-v1"},
         "files": {file.relative_to(output).as_posix(): sha256(file) for parent in ("data", "meta", "videos")
                   for file in sorted((output / parent).rglob("*")) if file.is_file()},
     }
+    if revised:
+        manifest["generation"].update(expert_revision=revised_pilot.EXPERT_REV,
+                                      expert_sha256=revised_pilot.EXPERT_SHA256,
+                                      noise=revised_pilot.DART_SIGMA_FRACTION,
+                                      excluded_public_tasks=["bolt_to_tray", "bolt_and_nut_to_fixture"])
     path = output / MANIFEST
     path.write_text(json.dumps(manifest, indent=2) + "\n")
-    return {**validate(output, uri, sha256(path), "delta", mock_suite), "task_counts": dict(stats)}
+    timings["manifest"] = time.monotonic() - started
+    started = time.monotonic()
+    report = validate(output, uri, sha256(path), "delta", benchmarks)
+    timings["preflight"] = time.monotonic() - started
+    return {**report, "task_counts": dict(Counter(row["task"] for row in records)), "phase_seconds": dict(timings)}
+
+
+def merge_exports(shards, output, uri, mocks):
+    from lerobot.datasets.aggregate import aggregate_datasets
+
+    roots, records = [], []
+    definitions = revised_pilot.tasks()
+    started = time.monotonic()
+    for root, report in shards:
+        manifest = pinned_manifest(root, report["dataset_uri"], report["manifest_sha256"], "delta")
+        verify_files(root, manifest)
+        generation = manifest["generation"]
+        rows = generation["records"]
+        if (generation.get("expert_revision") != revised_pilot.EXPERT_REV
+                or generation.get("expert_sha256") != revised_pilot.EXPERT_SHA256
+                or manifest["tasks"] != definitions
+                or generation["replay_verified"] != report["episodes"] or len(rows) != report["episodes"]):
+            raise ValueError(f"unverified revised export: {root}")
+        records.extend(rows)
+        roots.append(root)
+    timings = {"verify_shards": time.monotonic() - started}
+    if Counter(row["task"] for row in records) != revised_pilot.QUOTAS:
+        raise ValueError("merged shards do not meet the revised pilot quotas")
+    started = time.monotonic()
+    aggregate_datasets([REPO_ID] * len(roots), REPO_ID, roots=roots, aggr_root=output,
+                       concatenate_data=False, concatenate_videos=False)
+    timings["aggregate"] = time.monotonic() - started
+    return finish_export(output, uri, definitions, revised_pilot.benchmark_tasks(mocks), records, timings, revised=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("task", choices=QUOTAS)
+    parser.add_argument("task", choices=[*QUOTAS, *revised_pilot.QUOTAS])
     parser.add_argument("first", type=int)
     parser.add_argument("last", type=int)
     parser.add_argument("limit", type=int)
     parser.add_argument("output", type=Path)
     parser.add_argument("--mock-suite", type=Path, required=True)
     parser.add_argument("--screen-only", action="store_true")
+    parser.add_argument("--revised", action="store_true")
     args = parser.parse_args()
     print(json.dumps(collect(args.task, args.first, args.last, args.limit, args.output,
-                             json.loads(args.mock_suite.read_text())["tasks"], screen_only=args.screen_only)))
+                             json.loads(args.mock_suite.read_text())["tasks"], screen_only=args.screen_only,
+                             revised=args.revised)))
 
 
 if __name__ == "__main__":

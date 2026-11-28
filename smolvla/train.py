@@ -33,9 +33,28 @@ def collate(samples, camera_keys=LIVE_KEYS):
     ])
 
 
+def save_weights(policy, preprocess, postprocess, base, weights):
+    vlm_path = policy.config.vlm_model_name
+    try:
+        policy.config.vlm_model_name = "vlm"
+        policy.save_pretrained(weights)
+    finally:
+        policy.config.vlm_model_name = vlm_path
+    preprocess.save_pretrained(weights, config_filename="policy_preprocessor.json")
+    postprocess.save_pretrained(weights, config_filename="policy_postprocessor.json")
+    processor_path = weights / "policy_preprocessor.json"
+    processor_config = json.loads(processor_path.read_text())
+    for processor in processor_config["steps"]:
+        if processor.get("registry_name") == "tokenizer_processor":
+            processor["config"]["tokenizer_name"] = "vlm"
+    processor_path.write_text(json.dumps(processor_config, indent=2) + "\n")
+    shutil.copytree(base / "vlm", weights / "vlm",
+                    ignore=shutil.ignore_patterns(".cache", "model.safetensors"))
+
+
 def train(data: Path, base: Path, output: Path, steps: int, batch: int, workers: int,
-          learning_rate: float, max_seconds: int, seed: int) -> dict:
-    if steps < 1 or batch < 1 or workers < 0 or max_seconds < 1 or learning_rate <= 0:
+          learning_rate: float, max_seconds: int, seed: int, checkpoint_every: int = 0) -> dict:
+    if steps < 1 or batch < 1 or workers < 0 or max_seconds < 1 or learning_rate <= 0 or checkpoint_every < 0:
         raise ValueError("invalid training hyperparameters")
     started = time.monotonic()
     random.seed(seed)
@@ -72,7 +91,7 @@ def train(data: Path, base: Path, output: Path, steps: int, batch: int, workers:
     optimizer = torch.optim.AdamW(params, lr=learning_rate, betas=(0.9, 0.95), fused=True)
     torch.cuda.reset_peak_memory_stats()
     loop_started = time.monotonic()
-    losses = []
+    losses, checkpoints = [], []
     batches = iter(loader)
     for step in range(1, steps + 1):
         sample = next(batches, None)
@@ -92,31 +111,25 @@ def train(data: Path, base: Path, output: Path, steps: int, batch: int, workers:
         if step == 1 or step % 25 == 0:
             print(f"step={step} loss={sum(losses[-25:]) / len(losses[-25:]):.5f} "
                   f"elapsed_s={time.monotonic() - loop_started:.1f}", flush=True)
+        if checkpoint_every and step < steps and step % checkpoint_every == 0:
+            path = output / "checkpoints" / f"step-{step:06d}" / "weights"
+            save_weights(policy, preprocess, postprocess, base, path)
+            checkpoints.append(step)
+            print(f"saved checkpoint at step {step}", flush=True)
         if time.monotonic() - started >= max_seconds:
             break
     torch.cuda.synchronize()
     loop_seconds = time.monotonic() - loop_started
     peak_mib = torch.cuda.max_memory_allocated() / 1024**2
-    weights = output / "weights"
-    policy.config.vlm_model_name = "vlm"
     policy.eval().to(device="cpu", dtype=torch.bfloat16)
-    policy.save_pretrained(weights)
-    preprocess.save_pretrained(weights, config_filename="policy_preprocessor.json")
-    postprocess.save_pretrained(weights, config_filename="policy_postprocessor.json")
-    processor_path = weights / "policy_preprocessor.json"
-    processor_config = json.loads(processor_path.read_text())
-    for processor in processor_config["steps"]:
-        if processor.get("registry_name") == "tokenizer_processor":
-            processor["config"]["tokenizer_name"] = "vlm"
-    processor_path.write_text(json.dumps(processor_config, indent=2) + "\n")
-    shutil.copytree(base / "vlm", weights / "vlm",
-                    ignore=shutil.ignore_patterns(".cache", "model.safetensors"))
+    save_weights(policy, preprocess, postprocess, base, output / "weights")
     result = {
         "steps": len(losses), "batch_size": batch, "learning_rate": learning_rate, "seed": seed,
         "frames": len(dataset), "episodes": dataset.num_episodes, "chunk": CHUNK,
         "loss_first": losses[0], "loss_last_25_mean": sum(losses[-25:]) / len(losses[-25:]),
         "loop_seconds": loop_seconds, "train_seconds": time.monotonic() - started,
         "peak_allocated_gpu_mib": round(peak_mib, 1), "gpu": torch.cuda.get_device_name(),
+        "checkpoint_steps": checkpoints,
     }
     (output / "training.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
@@ -133,4 +146,5 @@ if __name__ == "__main__":
     parser.add_argument("--learning-rate", type=float, default=1e-4)
     parser.add_argument("--max-seconds", type=int, default=5400)
     parser.add_argument("--seed", type=int, default=2026)
+    parser.add_argument("--checkpoint-every", type=int, default=0)
     print(json.dumps(train(**vars(parser.parse_args())), indent=2), flush=True)

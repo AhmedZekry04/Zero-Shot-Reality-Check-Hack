@@ -12,6 +12,8 @@ AUDIT_FIELDS = {"task": "source_task", "seed": "seed", "step": "source_step",
                 "submitted": "submitted_action"}
 SEMANTICS = {"delta": "submitted_target_relative_delta", "abs": "absolute_controller_target"}
 EQUIVALENT_PACK = "60b22acaa2deda6b93b18d8af04e178f62a7c561"
+COMPARISON_SEEDS = range(9000, 9004)
+SELECTION_SEEDS = range(9100, 9104)
 
 
 def require(condition, message):
@@ -153,7 +155,7 @@ def validate_rows(rows, fields, tasks, task_indices, mode):
         ep, frame, index = (row[k] for k in ("episode_index", "frame_index", "index"))
         require(all(type(n) is int and n >= 0 for n in (seed, step, ep, frame, index, row["task_index"])),
                 "invalid episode, index, step or seed")
-        require(seed not in range(9000, 9004), f"benchmark seed: {seed}")
+        require(seed not in COMPARISON_SEEDS and seed not in SELECTION_SEEDS, f"benchmark seed: {seed}")
         require(task in tasks and row["task_index"] in task_indices, f"unknown task: {task}")
         prompt = task_indices[row["task_index"]]
         require(prompt in [p if isinstance(p, str) else p["text"] for p in tasks[task]["instructions"]],

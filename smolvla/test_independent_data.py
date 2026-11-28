@@ -1,15 +1,24 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pyarrow.parquet as pq
 
+from smolvla import revised_pilot
 from smolvla.data import GOAL_KEYS, LIVE_KEYS, SIZE
-from smolvla.independent_data import FIRST_SEED, export, tasks
+from smolvla.final_data import MANIFEST, read_json, sha256
+from smolvla.independent_data import FIRST_SEED, export, merge_exports, tasks
 
 
 class IndependentDataTest(unittest.TestCase):
+    def test_revised_pilot_pins_unchanged_expert_and_two_hundred_episodes(self):
+        self.assertEqual(sha256(Path(revised_pilot.__file__).with_name("rl_ground_zero_expert.py")),
+                         revised_pilot.EXPERT_SHA256)
+        self.assertEqual(sum(revised_pilot.QUOTAS.values()), 200)
+        self.assertEqual(revised_pilot.QUOTAS.keys(), revised_pilot.tasks().keys())
+
     def test_export_retains_independent_command_and_state_fields(self):
         task = "pilot_m24_bolt_tray"
         submitted = np.array([[0.025, 0, 0, 0, 0, 0, 1.0],
@@ -36,6 +45,38 @@ class IndependentDataTest(unittest.TestCase):
             np.testing.assert_allclose(rows["observation.state"], state)
             np.testing.assert_allclose(rows["measured_after"], state[:, :6] + 0.01)
             self.assertTrue(all((output / "videos" / key).is_dir() for key in LIVE_KEYS + GOAL_KEYS))
+
+    def test_merge_validated_shards_without_reencoding(self):
+        tasks_by_id = revised_pilot.tasks()
+        selected = list(tasks_by_id)[:2]
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            shards = []
+            for i, task in enumerate(selected):
+                raw = root / f"{i}.npz"
+                frames = 2 + i
+                goal = np.zeros((SIZE, SIZE, 9), dtype=np.uint8)
+                action = np.zeros((frames, 7), dtype=np.float32)
+                action[:, 6] = i
+                joints = np.zeros((frames, 6), dtype=np.float32)
+                np.savez_compressed(raw, source_task=task, seed=revised_pilot.FIRST_SEED + i,
+                                    submitted=action, clean_intended_action=action, state=np.zeros_like(action),
+                                    target_before=joints, target_after=joints, measured_after=joints,
+                                    images=np.repeat(goal[None], frames, axis=0), goals=goal,
+                                    instruction=tasks_by_id[task]["instructions"][0], room="office", score=100.0,
+                                    grasp_recovered=False, alignment_recovered=False)
+                output = root / f"shard-{i}"
+                shards.append((output, export([raw], output, f"pilot-volume:/shard-{i}", (), revised=True)))
+            merged = root / "merged"
+            quotas = dict.fromkeys(selected, 1)
+            with patch.object(revised_pilot, "QUOTAS", quotas):
+                report = merge_exports(shards, merged, "pilot-volume:/merged", ())
+            self.assertEqual((report["episodes"], report["frames"], report["task_counts"]), (2, 5, quotas))
+            self.assertEqual(read_json(merged / MANIFEST)["generation"]["replay_verified"], 2)
+            for camera in LIVE_KEYS + GOAL_KEYS:
+                source = [sha256(path) for shard, _ in shards for path in (shard / "videos" / camera).rglob("*.mp4")]
+                result = [sha256(path) for path in (merged / "videos" / camera).rglob("*.mp4")]
+                self.assertCountEqual(result, source)
 
 
 if __name__ == "__main__":

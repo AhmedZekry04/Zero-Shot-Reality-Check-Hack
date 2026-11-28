@@ -1,5 +1,6 @@
 """Modal entry points for the SmolVLA baseline."""
 
+import asyncio
 import base64
 import gzip
 import json
@@ -143,7 +144,7 @@ def collect_all(tag: str, first: int, last: int, tasks: str, shard_size: int) ->
 
 @app.function(gpu=["H100", "A100", "A10G"], cpu=16, memory=32768, timeout=7200, max_containers=1,
               volumes={str(PILOT): pilot_volume})
-def pilot_render(tag: str, jobs: list) -> dict:
+def pilot_render(tag: str, jobs: list, revised: bool = False) -> dict:
     import resource
     from threading import Event, Thread
 
@@ -169,7 +170,8 @@ def pilot_render(tag: str, jobs: list) -> dict:
             children = [
                 subprocess.Popen([sys.executable, "-m", "smolvla.independent_data", task, str(first), str(last),
                                   str(limit), str(scratch / f"{task}-{first}"),
-                                  "--mock-suite", "/reference/infra/mock_tasks/suite.json"], cwd=SOURCE, env=env)
+                                  "--mock-suite", "/reference/infra/mock_tasks/suite.json",
+                                  *(("--revised",) if revised else ())], cwd=SOURCE, env=env)
                 for task, first, last, limit in jobs
             ]
             failures = [child.wait() for child in children]
@@ -195,31 +197,100 @@ def pilot_render(tag: str, jobs: list) -> dict:
 
 
 @app.function(cpu=12, memory=32768, timeout=7200, block_network=True, volumes={str(PILOT): pilot_volume})
-def pilot_export(tag: str, minimum: int) -> dict:
+def pilot_export(tag: str, minimum: int, revised: bool = False, quotas: dict | None = None) -> dict:
     from smolvla.independent_data import QUOTAS, export
+    from smolvla.revised_pilot import QUOTAS as REVISED_QUOTAS
 
     root = PILOT / valid_tag(tag)
     paths = sorted((root / "raw").glob("*/*.npz"))
+    required_tasks = (REVISED_QUOTAS if revised else QUOTAS) if quotas is None else quotas
     if len(paths) < minimum or len(paths) > 200 or not all(
-            any(p.parent.name.startswith(task + "-") for p in paths) for task in QUOTAS):
-        raise ValueError(f"need {minimum}–200 successes covering all four tasks, collected {len(paths)}")
+            any(p.parent.name.startswith(task + "-") for p in paths) for task in required_tasks):
+        raise ValueError(f"need {minimum}–200 successes covering all {len(required_tasks)} tasks, collected {len(paths)}")
     uri = f"smolvla-independent-pilot-1795877809:/{tag}/lerobot"
     mocks = json.loads(Path("/reference/infra/mock_tasks/suite.json").read_text())["tasks"]
     with TemporaryDirectory(prefix="smolvla-pilot-export-", dir="/scratch") as work:
         output = Path(work) / "lerobot"
-        report = export(paths, output, uri, mocks)
+        report = export(paths, output, uri, mocks, revised=revised)
+        if quotas is not None and report["task_counts"] != quotas:
+            raise ValueError("exported shard does not meet its task quotas")
+        started = time.monotonic()
         shutil.copytree(output, root / "lerobot")
+        report["phase_seconds"]["stage"] = time.monotonic() - started
     (root / "preflight.json").write_text(json.dumps(report, indent=2) + "\n")
     pilot_volume.commit()
     return report
 
 
+@app.function(cpu=12, memory=32768, timeout=7200, block_network=True, volumes={str(PILOT): pilot_volume})
+def pilot_merge(tag: str, shards: list) -> dict:
+    from smolvla.independent_data import merge_exports
+
+    root = PILOT / valid_tag(tag)
+    root.mkdir(exist_ok=False)
+    mocks = json.loads(Path("/reference/infra/mock_tasks/suite.json").read_text())["tasks"]
+    uri = f"smolvla-independent-pilot-1795877809:/{tag}/lerobot"
+    with TemporaryDirectory(prefix="smolvla-pilot-merge-", dir="/scratch") as work:
+        output = Path(work) / "lerobot"
+        report = merge_exports([(PILOT / valid_tag(name) / "lerobot", receipt) for name, receipt in shards],
+                               output, uri, mocks)
+        started = time.monotonic()
+        shutil.copytree(output, root / "lerobot")
+        report["phase_seconds"]["stage"] = time.monotonic() - started
+    (root / "preflight.json").write_text(json.dumps(report, indent=2) + "\n")
+    pilot_volume.commit()
+    return report
+
+
+async def convert_revised_shards(tag, jobs, count):
+    generation = pilot_render.with_options(cpu=12, max_containers=1)
+    conversion = pilot_export.with_options(max_containers=2)
+
+    async def convert(i, work):
+        shard = f"{tag}-shard-{i}"
+        quotas = Counter()
+        for task, _, _, quota in work:
+            quotas[task] += quota
+        print(json.dumps({shard: await generation.remote.aio(shard, work, True)}, indent=2), flush=True)
+        receipt = await conversion.remote.aio(shard, sum(quotas.values()), True, dict(quotas))
+        print(json.dumps({shard: receipt}, indent=2), flush=True)
+        return shard, receipt
+
+    shards = await asyncio.gather(*(convert(i, jobs[i::count]) for i in range(count)))
+    print(json.dumps(await pilot_merge.remote.aio(tag, shards), indent=2), flush=True)
+
+
 @app.local_entrypoint()
-def independent_pilot(tag: str, smoke: bool = False) -> None:
+def independent_pilot(tag: str, smoke: bool = False, revised: bool = False, only: str = "",
+                      sharded: bool = False) -> None:
     from smolvla.independent_data import FIRST_SEED, QUOTAS
+    from smolvla import revised_pilot
 
     valid_tag(tag)
+    if only and not (revised and smoke):
+        raise ValueError("task selection is available only for the revised smoke")
+    if sharded and (not revised or smoke):
+        raise ValueError("sharded conversion requires the full revised pilot")
     jobs = []
+    if revised:
+        workers = revised_pilot.WORKERS_PER_TASK
+        chosen = set(only.split(",")) if only else set(revised_pilot.QUOTAS)
+        if not chosen <= revised_pilot.QUOTAS.keys():
+            raise ValueError(f"unknown smoke tasks: {chosen - revised_pilot.QUOTAS.keys()}")
+        for i, (task, quota) in enumerate(revised_pilot.QUOTAS.items()):
+            if task not in chosen:
+                continue
+            for j in range(1 if smoke else workers):
+                first = revised_pilot.FIRST_SEED + (i * workers + j) * revised_pilot.STRIPE
+                jobs.append((task, first, first + (19 if smoke else revised_pilot.STRIPE - 1),
+                             1 if smoke else quota // workers + (j < quota % workers)))
+        if sharded:
+            asyncio.run(convert_revised_shards(tag, jobs, workers))
+            return
+        print(json.dumps(pilot_render.with_options(cpu=24).remote(tag, jobs, True), indent=2), flush=True)
+        if not smoke:
+            print(json.dumps(pilot_export.remote(tag, 200, True), indent=2), flush=True)
+        return
     for i, (task, quota) in enumerate(QUOTAS.items()):
         start = FIRST_SEED + 250 * i
         if smoke:
@@ -316,7 +387,7 @@ def real_dataset(tag: str = "a4979fc-real-v3") -> dict:
               volumes={"/smolvla-data": data_volume.with_mount_options(read_only=True),
                        "/smolvla-models": model_volume})
 def train_model(data_tag: str, dataset: str, tag: str, steps: int, batch: int,
-                lr: float, max_seconds: int, final_export: dict | None = None) -> dict:
+                lr: float, max_seconds: int, final_export: dict | None = None, checkpoint_every: int = 0) -> dict:
     import torch
 
     started = time.monotonic()
@@ -341,11 +412,11 @@ def train_model(data_tag: str, dataset: str, tag: str, steps: int, batch: int,
         raise ValueError(f"stale training dataset: {source}; use a new tag")
     with TemporaryDirectory(prefix="smolvla-train-", dir="/scratch") as work:
         return train_in_scratch(Path(work), source, models, target, steps, batch, lr, max_seconds,
-                                real, final_export, started)
+                                real, final_export, started, checkpoint_every)
 
 
 def train_in_scratch(scratch, source, models, target, steps, batch, lr, max_seconds, real,
-                     final_export, started):
+                     final_export, started, checkpoint_every=0):
     data = scratch / "data"
     shutil.copytree(source, data)
     if final_export is not None:
@@ -357,6 +428,7 @@ def train_in_scratch(scratch, source, models, target, steps, batch, lr, max_seco
     run_python("-m", "smolvla.train", "--data", str(scratch / "data"), "--base", str(models / "base"),
                "--output", str(scratch / "out"), "--steps", str(steps), "--batch", str(batch),
                "--learning-rate", str(lr), "--max-seconds", str(max_seconds),
+               "--checkpoint-every", str(checkpoint_every),
                *(("--workers", "2") if real is not None else ()),
                env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
     training = scratch / "out" / "training.json"
@@ -364,11 +436,12 @@ def train_in_scratch(scratch, source, models, target, steps, batch, lr, max_seco
     if real is not None:
         result["data"] = real
     if final_export is not None:
-        (scratch / "out" / "weights" / "inference.json").write_text(
-            json.dumps({"action_mode": final_export["action_mode"]}) + "\n")
+        for weights in [scratch / "out" / "weights", *(scratch / "out").glob("checkpoints/*/weights")]:
+            (weights / "inference.json").write_text(json.dumps({"action_mode": final_export["action_mode"]}) + "\n")
         result["data"] = final_export
     gpu = result["gpu"]
-    rate = 0.001097 if "H100" in gpu else (0.000694 if "80GB" in gpu else 0.000583)
+    rate = (0.001261 if "H200" in gpu else 0.001097 if "H100" in gpu
+            else 0.000694 if "80GB" in gpu else 0.000583)
     result["estimated_gpu_usd"] = round(rate * result["train_seconds"], 4)
     result["gpu_rate_usd_per_second"] = rate
     billed_seconds = time.monotonic() - started
@@ -421,13 +494,15 @@ def preflight_export(dataset_uri: str, digest: str, mode: str, output: str = "")
 
 @app.local_entrypoint()
 def train_final(dataset_uri: str, manifest_sha256: str, action_mode: str = "delta",
-                tag: str = "", dataset_ready: bool = False) -> None:
+                tag: str = "", dataset_ready: bool = False, checkpoint_every: int = 0) -> None:
     """Preflight a pinned export; train only with explicit confirmation and a new tag."""
     from smolvla.final_data import source_uri
 
     kind, name, _ = source_uri(dataset_uri)
     if not re.fullmatch(r"[a-f0-9]{64}", manifest_sha256) or action_mode not in {"delta", "abs"}:
         raise ValueError("expected a manifest SHA-256 and action mode delta or abs")
+    if checkpoint_every < 0:
+        raise ValueError("checkpoint interval must be nonnegative")
     volumes = {}
     if kind == "volume":
         volumes["/final-source"] = modal.Volume.from_name(name).with_mount_options(read_only=True)
@@ -442,7 +517,7 @@ def train_final(dataset_uri: str, manifest_sha256: str, action_mode: str = "delt
     if not report["ok"]:
         raise ValueError("final dataset preflight failed")
     if dataset_ready:
-        result = train_model.remote(output, "validated", output, 3500, 8, 1e-4, 5400, report)
+        result = train_model.remote(output, "validated", output, 3500, 8, 1e-4, 5400, report, checkpoint_every)
         print(json.dumps({"checkpoint_tag": output, **result}, indent=2), flush=True)
 
 
@@ -465,10 +540,20 @@ def inference_settings(weights: Path) -> dict:
     return json.loads(path.read_text()) if path.is_file() else {}
 
 
+def checkpoint_weights(tag: str) -> Path:
+    run, sep, step = tag.partition("@")
+    root = ARTIFACTS / valid_tag(run)
+    if not sep:
+        return root / "weights"
+    if not re.fullmatch(r"[1-9]\d{0,5}", step):
+        raise ValueError(f"invalid checkpoint step: {step!r}")
+    return root / "checkpoints" / f"step-{int(step):06d}" / "weights"
+
+
 @app.function(gpu=["L4", "A10G"], cpu=4, memory=16384, timeout=2400, block_network=True,
               volumes={str(ARTIFACTS): model_volume.with_mount_options(read_only=True)})
 def selftest(tag: str) -> None:
-    weights = ARTIFACTS / valid_tag(tag) / "weights"
+    weights = checkpoint_weights(tag)
     repo = prepare_submission(Path("/scratch/smolvla-selftest"),
                               abs_targets=inference_settings(weights).get("action_mode") == "abs")
     shutil.copytree(SOURCE / "scripts", repo / "scripts")
@@ -488,8 +573,10 @@ def selftest(tag: str) -> None:
               block_network=True, volumes={str(ARTIFACTS): model_volume.with_mount_options(read_only=True)})
 def eval_task(tag: str, task: str, seeds: str, max_steps: int, prefix: int, trace: bool = False,
               motion: str = "") -> dict:
+    started = time.monotonic()
     with TemporaryDirectory(prefix="smolvla-eval-", dir="/scratch") as work:
-        return eval_in_scratch(Path(work), tag, task, seeds, max_steps, prefix, trace, motion)
+        result = eval_in_scratch(Path(work), tag, task, seeds, max_steps, prefix, trace, motion)
+    return {**result, "compute_seconds": time.monotonic() - started}
 
 
 def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
@@ -502,7 +589,7 @@ def eval_in_scratch(work: Path, tag: str, task: str, seeds: str, max_steps: int,
 
     setup()
     example = tag == "base-example"
-    saved = ARTIFACTS / "base" if example else ARTIFACTS / valid_tag(tag) / "weights"
+    saved = ARTIFACTS / "base" if example else checkpoint_weights(tag)
     settings = inference_settings(saved)
     repo = prepare_submission(work / "repo", example=example, abs_targets=settings.get("action_mode") == "abs")
     weights = work / "weights"
@@ -657,7 +744,7 @@ def diagnose_motion(output: str, tag: str = "a4979fc-synthetic-baseline-r1") -> 
 
 
 def evaluate(tag: str, seeds: str, max_steps: int, tasks: str, prefix: int, output: str,
-             motion: str = "") -> dict:
+             motion: str = "", max_containers: int = 0, protocol: str = "") -> dict:
     from statistics import mean
 
     sys.path.insert(0, str(REFERENCE))
@@ -668,7 +755,8 @@ def evaluate(tag: str, seeds: str, max_steps: int, tasks: str, prefix: int, outp
     if not set(chosen) <= set(all_tasks) or len(set(chosen)) != len(chosen):
         raise ValueError("select distinct held-out tasks")
     by_task = {}
-    for task_result in eval_task.starmap(
+    worker = eval_task.with_options(max_containers=max_containers) if max_containers else eval_task
+    for task_result in worker.starmap(
         [(tag, task, seeds, max_steps, prefix, False, motion) for task in chosen], order_outputs=False
     ):
         name, stats = next(iter(task_result["tasks"].items()))
@@ -680,7 +768,7 @@ def evaluate(tag: str, seeds: str, max_steps: int, tasks: str, prefix: int, outp
         return mean(points) if all(p is not None for p in points) else None
 
     public, mock = suite_mean(PUBLIC), suite_mean(MOCK)
-    estimate = 0.25 * public + 0.75 * mock if public is not None and mock is not None else None
+    estimate = 0.25 * public + 0.75 * mock if protocol != "screen" and public is not None and mock is not None else None
     latencies = sorted(ms for task in by_task.values() for ms in task["act_samples_ms"])
     timings = {
         "calls": len(latencies),
@@ -706,6 +794,8 @@ def evaluate(tag: str, seeds: str, max_steps: int, tasks: str, prefix: int, outp
               "prefix": 1 if tag == "base-example" else prefix or 8,
               "public_points": public, "mock_points": mock, "estimated_overall_mock_proxy": estimate,
               "act": timings, "summaries": summaries, "tasks": by_task}
+    if protocol:
+        report["benchmark_protocol"] = protocol
     if output:
         Path(output).write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({key: value for key, value in report.items() if key != "tasks"}), flush=True)
@@ -749,9 +839,20 @@ def real_baseline(tag: str = "a4979fc-real-baseline-r1", data_tag: str = "a4979f
 
 
 @app.local_entrypoint()
-def rescore(output: str, tag: str = "a4979fc-synthetic-baseline-r1") -> None:
+def rescore(output: str, tag: str = "a4979fc-synthetic-baseline-r1", max_containers: int = 0,
+            protocol: str = "comparison") -> None:
+    from smolvla.final_data import COMPARISON_SEEDS, SELECTION_SEEDS
+
+    if not 0 <= max_containers <= 8:
+        raise ValueError("evaluation container cap must be 0–8")
+    if protocol not in {"screen", "comparison", "held-out"}:
+        raise ValueError("unknown benchmark protocol")
+    group = SELECTION_SEEDS if protocol == "held-out" else COMPARISON_SEEDS
+    screen = protocol == "screen"
+    seeds = str(group.start) if screen else f"{group.start}-{group.stop - 1}"
     selftest.remote(tag)
-    evaluate(tag, "9000-9003", 0, "", 8, output, motion="summary")
+    evaluate(tag, seeds, 600 if screen else 0, "", 8, output, motion="summary",
+             max_containers=max_containers, protocol=protocol)
 
 
 @app.local_entrypoint()

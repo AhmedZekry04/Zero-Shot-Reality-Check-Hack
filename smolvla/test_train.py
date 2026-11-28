@@ -1,0 +1,41 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from smolvla.train import save_weights
+
+
+class CheckpointTest(unittest.TestCase):
+    def test_checkpoint_is_portable_without_mutating_live_model_config(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            base = root / "base"
+            (base / "vlm").mkdir(parents=True)
+            (base / "vlm" / "tokenizer.json").write_text("{}")
+            (base / "vlm" / "model.safetensors").touch()
+            weights = root / "checkpoints" / "step-000875" / "weights"
+            policy, pre, post = Mock(), Mock(), Mock()
+            policy.config = SimpleNamespace(vlm_model_name=str(base / "vlm"))
+
+            def save_policy(path):
+                path.mkdir(parents=True)
+                (path / "config.json").write_text(json.dumps(vars(policy.config)))
+
+            def save_processor(path, config_filename):
+                (path / config_filename).write_text(json.dumps({"steps": [
+                    {"registry_name": "tokenizer_processor", "config": {"tokenizer_name": str(base / "vlm")}},
+                ]}))
+
+            policy.save_pretrained.side_effect = save_policy
+            pre.save_pretrained.side_effect = save_processor
+            save_weights(policy, pre, post, base, weights)
+
+            self.assertEqual(policy.config.vlm_model_name, str(base / "vlm"))
+            self.assertEqual(json.loads((weights / "config.json").read_text())["vlm_model_name"], "vlm")
+            processor = json.loads((weights / "policy_preprocessor.json").read_text())["steps"][0]
+            self.assertEqual(processor["config"]["tokenizer_name"], "vlm")
+            self.assertTrue((weights / "vlm" / "tokenizer.json").is_file())
+            self.assertFalse((weights / "vlm" / "model.safetensors").exists())

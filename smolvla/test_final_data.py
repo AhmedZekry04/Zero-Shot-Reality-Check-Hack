@@ -142,6 +142,9 @@ class FinalDataTest(unittest.TestCase):
         self.replace_rows(sim_seed=[9002] * 3)
         with self.assertRaisesRegex(ValueError, "benchmark seed"):
             self.check()
+        self.replace_rows(sim_seed=[9102] * 3)
+        with self.assertRaisesRegex(ValueError, "benchmark seed"):
+            self.check()
 
     def test_gripper_and_feature_shape_fail(self):
         self.replace_rows(action=[[0.] * 6 + [1.01]] * 3)
