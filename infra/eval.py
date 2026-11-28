@@ -11,10 +11,11 @@ import sys
 import time
 
 from rc_runner.engine_client import EngineClient
-from rc_runner.episode import EpisodeSettings
+from rc_runner.episode import EpisodeSettings, run_episode
 from rc_runner.launch import POLICY_ENV
 from rc_runner.policy_client import PolicyClient
-from rc_runner.practice import act_timing, episode_rows, parse_seeds, practice, startup_and_warmup, wait_for_engine
+from rc_runner.practice import act_timing, episode_rows, parse_seeds, startup_and_warmup, wait_for_engine
+from rc_runner.scoring import aggregate, require_engine_scorer
 
 from .suite import DEFAULT_SEEDS, MOCK, PUBLIC, ROOT, suite_mean, summarize
 
@@ -69,6 +70,11 @@ def evaluate(engine_url: str, repo: Path, weights: Path, tasks: list[str], seeds
     log_dir.mkdir(parents=True, exist_ok=True)
     engine = EngineClient(engine_url)
     wait_for_engine(engine, 180, engine_url)
+    require_engine_scorer(engine.readyz())
+    schema_version, engine_tasks = engine.tasks()
+    by_id = {task["task_id"]: task for task in engine_tasks}
+    if missing := set(tasks) - by_id.keys():
+        raise ValueError(f"engine does not serve: {', '.join(sorted(missing))}")
     step_cap = max_steps if max_steps is not None else 1200
     settings = EpisodeSettings(judged=True, episode_timeout=90, max_steps=max_steps, final_hold=0)
     startup, rows, act_ms, failures = {}, [], [], {}
@@ -77,28 +83,47 @@ def evaluate(engine_url: str, repo: Path, weights: Path, tasks: list[str], seeds
         log_path = log_dir / f"{task}.policy.log"
         print(f"policy start for {task}: {log_path}", file=sys.stderr, flush=True)
         with log_path.open("w") as log:
-            started = time.monotonic()
-            policy = PolicyClient("http://127.0.0.1:8080", act_timeout=90, connect_timeout=5, retries=0)
-            process = subprocess.Popen([sys.executable, "-I", "-m", "rc_runtime"],
-                                       cwd=repo, env=env, stdout=log, stderr=subprocess.STDOUT)
+            policy, process = None, None
+            results = []
             try:
-                startup[task] = startup_and_warmup(engine, policy, task_id=task, seed=seeds[0],
-                                                  alive=lambda: process.poll() is None, started=started)
-                _, results, failure = practice(engine, policy, tasks_filter=[task], seeds=seeds,
-                                               journal_dir=None, settings=settings,
-                                               episode_options={"profile": "public"})
+                for ordinal, seed in enumerate(seeds, 1):
+                    if process is None:
+                        started = time.monotonic()
+                        policy = PolicyClient("http://127.0.0.1:8080", act_timeout=90, connect_timeout=5, retries=0)
+                        process = subprocess.Popen([sys.executable, "-I", "-m", "rc_runtime"],
+                                                   cwd=repo, env=env, stdout=log, stderr=subprocess.STDOUT)
+                        launch = startup_and_warmup(engine, policy, task_id=task, seed=seed,
+                                                    alive=lambda: process.poll() is None, started=started)
+                        if task in startup:
+                            startup[task].setdefault("restarts", []).append(launch)
+                        else:
+                            startup[task] = launch
+                    result = run_episode(engine=engine, policy=policy, task=by_id[task], label=task,
+                                         seed=seed, ordinal=ordinal, settings=settings,
+                                         schema_version=schema_version, episode_options={"profile": "public"})
+                    results.append(result)
+                    print(f"{task} seed={seed} success={result.success} steps={result.steps} score={result.score}",
+                          file=sys.stderr, flush=True)
+                    if result.policy_pending or result.failure_code == "policy_timeout":
+                        record_peak_rss(startup[task], process)
+                        stop(process)
+                        policy.close()
+                        process = policy = None
                 for row in episode_rows(results):
                     if not (row["success"] or row["failure_code"] or row["end_reason"]) and row["steps"] == step_cap:
                         row["end_reason"] = "step_limit"
                     rows.append(row)
                 act_ms.extend(ms for result in results for ms in result.act_ms)
-                if failure:
-                    failures[task] = failure
+                score = aggregate(results, [task])
+                if score.failure_code:
+                    failures[task] = score.failure_message
             finally:
-                if task in startup:
-                    startup[task]["policy_peak_rss_bytes"] = process_peak_rss(process.pid)
-                policy.close()
-                stop(process)
+                if process is not None:
+                    if task in startup:
+                        record_peak_rss(startup[task], process)
+                    stop(process)
+                if policy is not None:
+                    policy.close()
     summary = summarize(rows)
     engine_build = engine.readyz().get("build")
     engine.close()
@@ -116,6 +141,12 @@ def evaluate(engine_url: str, repo: Path, weights: Path, tasks: list[str], seeds
         "episodes": rows,
         "failures": failures,
     }
+
+
+def record_peak_rss(startup: dict, process: subprocess.Popen) -> None:
+    previous = startup.get("policy_peak_rss_bytes")
+    current = process_peak_rss(process.pid)
+    startup["policy_peak_rss_bytes"] = max((v for v in (previous, current) if v is not None), default=None)
 
 
 def main() -> None:

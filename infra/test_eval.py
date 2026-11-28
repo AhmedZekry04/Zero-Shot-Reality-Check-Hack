@@ -19,6 +19,36 @@ class EvaluationTest(unittest.TestCase):
         self.assertEqual(suite_mean(scores, ("a", "b")), 27.25)
         self.assertIsNone(suite_mean(scores, ("a", "b", "c")))
 
+    def test_pending_policy_is_stopped_before_next_repetition(self):
+        from unittest.mock import Mock, patch
+
+        from rc_runner.episode import EpisodeResult
+
+        from .eval import evaluate
+
+        task = PUBLIC[0]
+        mock_engine = Mock()
+        mock_engine.readyz.return_value = {"scorer": "engine-v2"}
+        mock_engine.tasks.return_value = (3, [{"task_id": task}])
+        pending = EpisodeResult(1, task, 9000, score=2.5, policy_pending=True)
+        next_rep = EpisodeResult(2, task, 9001, score=0.0)
+        processes = [Mock(pid=1000), Mock(pid=1001)]
+        policies = [Mock(), Mock()]
+        events = Mock()
+        events.Popen.side_effect = processes
+        events.run_episode.side_effect = [pending, next_rep]
+        with tempfile.TemporaryDirectory() as directory, patch.multiple(
+            "infra.eval", EngineClient=Mock(return_value=mock_engine), wait_for_engine=Mock(),
+            PolicyClient=Mock(side_effect=policies), startup_and_warmup=Mock(side_effect=lambda *a, **k: {}),
+            run_episode=events.run_episode, stop=events.stop, policy_env=Mock(), process_peak_rss=Mock(return_value=None)
+        ), patch("infra.eval.subprocess.Popen", events.Popen):
+            path = Path(directory)
+            result = evaluate("unused", path, path, [task], [9000, 9001], path)
+        self.assertEqual([call[0] for call in events.mock_calls],
+                         ["Popen", "run_episode", "stop", "Popen", "run_episode", "stop"])
+        self.assertEqual([call.kwargs["policy"] for call in events.run_episode.call_args_list], policies)
+        self.assertEqual([row["score"] for row in result["episodes"]], [2.5, 0.0])
+
     def test_chunk_networks_accept_noncontiguous_batches(self):
         import torch
 
