@@ -905,13 +905,31 @@ class EvaluationTest(unittest.TestCase):
                  score=0.0, stop={"term": "speed:tcp"}, phases={"hover": 2}),
         ]
         jobs = [(task, 0), (task, 100)]
-        summary = report(rows, jobs)
+        engine_revision = "f" * 40
+        summary = report(rows, jobs, engine_revision)
+        self.assertEqual(summary["engine_commit"], engine_revision)
         self.assertEqual(summary["tasks"][task], dict(repetitions=2, completed=1, mean_points=48.5,
                          mean_success_steps=200, mean_quality=0.9, quality_limit={"tray.pos": 1}, stops=1,
                          mean_phase_steps={"carry": 99.0, "hover": 1.0, "settle": 1.0}))
         self.assertIsNone(summary["public_seed_sets"][task]["100–115"]["mean_quality"])
         with self.assertRaisesRegex(ValueError, "do not match"):
-            report(rows[:1], jobs)
+            report(rows[:1], jobs, engine_revision)
+
+    def test_expert_gate_reads_revision_from_imported_engine_bundle(self):
+        from .expert_gate import engine_commit
+
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            engine = root / "practice" / "engine" / "rc_engine" / "__init__.py"
+            engine.parent.mkdir(parents=True)
+            engine.touch()
+            (root / "PUBLISHED_FROM").write_text("b" * 40)
+            marker = root / "practice" / "PUBLISHED_FROM"
+            marker.write_text("a" * 40 + "\n")
+            self.assertEqual(engine_commit(engine), "a" * 40)
+            marker.write_text("unknown")
+            with self.assertRaisesRegex(ValueError, "Invalid engine commit"):
+                engine_commit(engine)
 
     def test_expert_inserts_m24_bolt_with_decoys(self):
         from rc_engine.packs import load_packs

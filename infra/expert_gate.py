@@ -1,4 +1,4 @@
-"""Profile the privileged expert on the fixed a4979fc judged gate."""
+"""Profile the privileged expert on the judged gate."""
 from __future__ import annotations
 
 import argparse
@@ -6,12 +6,23 @@ from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 import json
 from pathlib import Path
+import re
 from statistics import mean
 
 from .suite import MOCK, PACK, PUBLIC
 
-ENGINE = "a4979fcf6edbb147c6e76ac9f7c1f22112e00589"
 SEED_SETS = {"0–15": range(16), "100–115": range(100, 116), "9000–9031": range(9000, 9032)}
+
+
+def engine_commit(module_file):
+    for parent in Path(module_file).resolve().parents:
+        marker = parent / "PUBLISHED_FROM"
+        if marker.is_file():
+            commit = marker.read_text().strip()
+            if not re.fullmatch(r"[0-9a-f]{40}", commit):
+                raise ValueError(f"Invalid engine commit in {marker}")
+            return commit
+    raise ValueError(f"No PUBLISHED_FROM alongside the imported engine at {module_file}")
 
 
 def run(job):
@@ -59,7 +70,7 @@ def aggregate(rows):
                 mean_phase_steps={phase: steps / len(rows) for phase, steps in phase_steps.most_common()})
 
 
-def report(rows, jobs):
+def report(rows, jobs, engine_revision):
     if len(rows) != len(jobs) or {(r["task"], r["seed"]) for r in rows} != set(jobs):
         raise ValueError("The gate rows do not match the requested task/seed pairs")
     tasks, breakdown = {}, {}
@@ -69,7 +80,7 @@ def report(rows, jobs):
         if task in PUBLIC:
             breakdown[task] = {label: aggregate(selected) for label, seeds in SEED_SETS.items()
                                if (selected := [r for r in episodes if r["seed"] in seeds])}
-    return dict(engine_commit=ENGINE, safety_stop_mode="measure", tasks=tasks, public_seed_sets=breakdown)
+    return dict(engine_commit=engine_revision, safety_stop_mode="measure", tasks=tasks, public_seed_sets=breakdown)
 
 
 def main():
@@ -86,6 +97,12 @@ def main():
             if args.seed is None or seed == args.seed]
     if not jobs:
         parser.error("No gate repetitions match the selection")
+    import rc_engine
+
+    try:
+        engine_revision = engine_commit(rc_engine.__file__)
+    except ValueError as exc:
+        parser.error(str(exc))
     rows = [json.loads(line) for line in args.resume.read_text().splitlines()] if args.resume else []
     seen = {(r["task"], r["seed"]) for r in rows}
     if len(seen) != len(rows) or not seen <= set(jobs):
@@ -99,7 +116,7 @@ def main():
             for row in pool.map(run, pending[start:start + batch_size], chunksize=3):
                 rows.append(row)
                 print(json.dumps(row), flush=True)
-    args.summary.write_text(json.dumps(report(rows, jobs), indent=2) + "\n")
+    args.summary.write_text(json.dumps(report(rows, jobs, engine_revision), indent=2) + "\n")
 
 
 if __name__ == "__main__":
