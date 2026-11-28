@@ -71,11 +71,15 @@ The feedback adapter no longer assumes catch-up inside a chunk. It uses the late
 | Checkpoint / adapter | Public mean | Mock mean | Weighted estimate | Completions | Protective stops | /act mean/p50/p95 (ms) | Peak GPU (MiB) |
 |---|---:|---:|---:|---:|---|---|---:|
 | Synthetic / baseline | 0.000 | 0.207 | 0.155 | 0/32 | 13 speed, 1 right plane | 262.1/252.7/316.9 | 2228 |
-| Synthetic / feedback | — | — | — | — | — | — | — |
+| Synthetic / feedback | 0.249 | 0.160 | 0.182 | 0/32 | 0 | 248.3/247.5/262.5 | 2227 |
 | Real / baseline | 0.000 | 0.000 | 0.000 | 0/32 | 1 front plane | 250.3/249.6/269.5 | 2228 |
-| Real / feedback | — | — | — | — | — | — | — |
+| Real / feedback | 0.000 | 0.000 | 0.000 | 0/32 | 0 | 244.2/243.2/259.3 | 2229 |
 
-Both unchanged checkpoints with the feedback adapter passed the attached self-test (`10 passed · 0 skipped · 0 notes`, `ALL PASS`). The full eight-task rescores are pending. The synthetic checkpoint remains the higher-scoring **baseline** and the first candidate for additional validation, not a release candidate. Neither an official feedback score nor a played-checkpoint speed margin is established yet.
+Both unchanged checkpoints with the feedback adapter passed the attached self-test (`10 passed · 0 skipped · 0 notes`, `ALL PASS`). In the [full synthetic feedback rescore](https://modal.com/apps/zeroshot/main/ap-xjC2Xs4s1hoJSUHKRA097q) on A10, all 32 repetitions reached the 1,200-step limit without a runner-reported clamp or protective stop. Peak measured flange speed across engine substeps was **0.163 m/s**, below the 0.5 m/s target in all 32 repetitions, not a guarantee beyond these trials. The official per-task scores were **0.497** for `bolt_and_nut_to_fixture` and **0.958** for `mock_m36_then_m24`, and zero for all six other tasks. Three repetitions received partial credit; none finished, so finish precision is not applicable. The estimate rose from 0.155 to 0.182 despite lower mock points. Hardware mix and random policy samples differ between evaluations; this is not a paired trajectory or latency comparison. Eval spend was not measured.
+
+In the [full real feedback rescore](https://modal.com/apps/zeroshot/main/ap-4HKCMJtyOXWDIRrFDbkZLn) on A10, all 32 repetitions reached the 1,200-step limit without a runner-reported clamp or protective stop. Peak measured flange speed was **0.123 m/s**. All eight per-task means remained zero.
+
+The ranking by estimated weighted proxy is synthetic with feedback, synthetic baseline, then both preliminary real versions (tied). The synthetic checkpoint with feedback is the first candidate for further validation, not a release candidate.
 
 ### Attached-pack unadapted diagnostic
 
@@ -90,7 +94,7 @@ Both unchanged checkpoints with the feedback adapter passed the attached self-te
 - **Engine and scoring:** the attachment was extracted and verified. Local Docker image `rc-engine:a4979fc`; Modal loads the attached engine, runner, and checks into the pinned v13 runtime. Scoring uses the official implementation.
 - **Action/API:** schema 3; six commanded joint deltas plus absolute gripper, at most 16 actions. Both adapter versions track applied commands from the new HOME and constrain J1/J3 and joint origins. The baseline commanded-motion envelope was 14 mm per step; the feedback version's tighter envelope is described above.
 - **Training/eval isolation:** real-world training uses no simulated benchmark definitions or seeds; the six mock tasks loaded and reset in the attached engine at all four held-out seeds, with no initial arm safety violations.
-- **Packaging and runtime:** offline checkpoint and local VLM/tokenizer paths; no privileged data at inference. Both passed the attached starter's `ALL PASS` self-test and ran the full shared benchmark. Neither is a release candidate given zero completions and observed protective stops; judged-hardware performance is unverified.
+- **Packaging and runtime:** offline checkpoint and local VLM/tokenizer paths; no privileged data at inference. Both passed the attached starter's `ALL PASS` self-test and ran the full shared benchmark with both adapter versions. Neither is a release candidate: the original adapter hit protective stops, and the feedback adapter still completed no task. Judged-hardware performance is unverified.
 
 ## Dataset limitations
 
@@ -111,7 +115,7 @@ Both unchanged checkpoints with the feedback adapter passed the attached self-te
 
 ## Reproduce
 
-Create a separate worktree on the SmolVLA branch and a detached reference worktree at `46885d9`. Set `RC_BUNDLE` to the extracted pack at `a4979fc`, and `RC_REFERENCE` to the reference worktree. Provision the team's Modal credentials through the environment. In the SmolVLA worktree:
+Create a separate SmolVLA worktree (pin `5ded73f` to reproduce the original adapter results) and a detached reference worktree at `46885d9`. Set `RC_BUNDLE` to the extracted pack at `a4979fc`, and `RC_REFERENCE` to the reference worktree. Provision the team's Modal credentials through the environment. In the SmolVLA worktree:
 
 ```sh
 docker build -t rc-engine:a4979fc "$RC_BUNDLE/engine"
