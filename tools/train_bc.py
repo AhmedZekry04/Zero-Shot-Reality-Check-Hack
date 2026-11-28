@@ -27,11 +27,20 @@ def load(paths):
     cat = {k: np.concatenate([d[k] for d in parts]) for k in ("imgs", "props", "acts", "eps", "instr")}
     # make episode ids unique across files
     offset, eps = 0, []
+    row_offset, image_rows = 0, []
     for d in parts:
         e = d["eps"]
         eps.append(e - e.min() + offset)
         offset += int(e.max() - e.min()) + 1
+        rows = d["image_indices"] if "image_indices" in d else np.arange(len(e))
+        if (rows.shape != (len(d["imgs"]),) or not np.issubdtype(rows.dtype, np.integer)
+                or not len(rows) or (rows < 0).any() or (rows >= len(e)).any()
+                or (rows[1:] <= rows[:-1]).any()):
+            raise ValueError("image_indices must identify increasing action rows, one per image")
+        image_rows.append(rows.astype(np.int64) + row_offset)
+        row_offset += len(e)
     cat["eps"] = np.concatenate(eps)
+    cat["image_rows"] = np.concatenate(image_rows)
     return cat
 
 
@@ -42,7 +51,10 @@ def main():
     ap.add_argument("--steps", type=int, default=15000)
     ap.add_argument("--batch", type=int, default=256)
     ap.add_argument("--exec-steps", type=int, default=4)
+    ap.add_argument("--log-every", type=int, default=1000)
     a = ap.parse_args()
+    if a.log_every <= 0:
+        ap.error("--log-every must be positive")
     files = sorted(glob.glob(f"{a.data}/*.npz"))
     d = load(files)
     imgs, props, acts, eps, instr = d["imgs"], d["props"], d["acts"], d["eps"], d["instr"]
@@ -61,13 +73,15 @@ def main():
                            np.asarray([feats[s] for s in instr], np.float32)], 1).astype(np.float32)
     uniq = np.unique(eps)
     val_eps = set(np.random.default_rng(0).choice(uniq, max(1, len(uniq) // 20), replace=False).tolist())
-    val = np.array([e in val_eps for e in eps])
+    image_rows = d["image_rows"]
+    val = np.array([e in val_eps for e in eps[image_rows]])
     tr_idx, va_idx = np.where(~val)[0], np.where(val)[0]
     dev = "cuda" if torch.cuda.is_available() else "cpu"
-    print(f"files {len(files)} samples {n} (train {len(tr_idx)}, val {len(va_idx)}) episodes {len(uniq)} "
+    print(f"files {len(files)} samples {len(image_rows)} (train {len(tr_idx)}, val {len(va_idx)}) episodes {len(uniq)} "
           f"device {dev}", flush=True)
-    x_img = torch.from_numpy(imgs)                       # N x 54 x 96 x 9 uint8 (CPU)
+    x_img = torch.from_numpy(imgs)                       # images only, 54 x 96 x 9 uint8 (CPU)
     x_prop, y = torch.from_numpy(prop), torch.from_numpy(targets)
+    x_rows = torch.from_numpy(image_rows)
 
     def batch(idx, augment):
         im = x_img[idx].to(dev, non_blocking=True).permute(0, 3, 1, 2).float() / 255.0
@@ -77,7 +91,8 @@ def main():
             im = F.pad(im, (4, 4, 4, 4), mode="replicate")
             dx, dy = np.random.randint(0, 9, 2)
             im = im[:, :, dy:dy + 54, dx:dx + 96].clamp(0, 1)
-        return im, x_prop[idx].to(dev), y[idx].to(dev)
+        rows = x_rows[idx]
+        return im, x_prop[rows].to(dev), y[rows].to(dev)
 
     net = BCNet().to(dev)
     opt = torch.optim.AdamW(net.parameters(), lr=1e-3, weight_decay=1e-4)
@@ -94,7 +109,7 @@ def main():
         torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
         opt.step()
         sched.step()
-        if it % 1000 == 0 or it == a.steps:
+        if it % a.log_every == 0 or it == a.steps:
             net.eval()
             with torch.no_grad():
                 vi = torch.from_numpy(va_idx[:: max(1, len(va_idx) // 2048)])
@@ -109,7 +124,7 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
     save_file({k: v.detach().cpu().contiguous() for k, v in net.state_dict().items()}, str(out_dir / "model.safetensors"))
     (out_dir / "config.json").write_text(json.dumps({"arch": "BCNet", "chunk": CHUNK, "exec_steps": a.exec_steps,
-                                                     "train_steps": a.steps, "samples": int(n),
+                                                     "train_steps": a.steps, "samples": int(len(image_rows)),
                                                      "episodes": int(len(uniq))}, indent=1))
     print("saved", sorted(p.name for p in out_dir.iterdir()), flush=True)
 
