@@ -11,6 +11,69 @@ from .suite import DEFAULT_SEEDS, MOCK, PACK, PUBLIC, suite_mean, summarize
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_fixed_bench_pnp_recovers_calibrated_camera_and_rejects_sparse_matches(self):
+        import numpy as np
+
+        from policy.camera_geometry import SIDE, calibrated_rig, project
+        from policy.side_calibration import SIZE, _fit
+        from policy.skills import ROBOT_HOME_Q
+
+        nominal = SIDE[1]
+        corrections = np.zeros((3, 6))
+        corrections[2] = [0.5, -0.4, 0.3, -0.6, 0.25, 0.4]
+        actual = calibrated_rig(ROBOT_HOME_Q, corrections)[2]
+        rng = np.random.default_rng(42)
+        points = rng.uniform([0.4, -0.35, -0.18], [0.82, 0.15, -0.02], (80, 3))
+        xy, visible = project(points, actual)
+        points, px = points[visible], xy[visible] * SIZE - 0.5
+        fitted, count, residual = _fit(points, px, nominal)
+        self.assertEqual(count, len(px))
+        self.assertLess(residual, 1e-4)
+        np.testing.assert_allclose(fitted, actual, atol=1e-5)
+        self.assertIsNone(_fit(points[:8], px[:8], nominal))
+
+    def test_fixture_seats_follow_detected_fixture_and_blank_image_has_no_fixture(self):
+        import numpy as np
+
+        from policy.camera_geometry import camera_rig
+        from policy.fixture_pose import NOMINAL, estimate_fixture, seat_observations
+        from policy.skills import ROBOT_HOME_Q
+
+        baseline = seat_observations(NOMINAL)
+        shifted = seat_observations(NOMINAL + [0.02, -0.03, 0.])
+        self.assertEqual([s.seat_id for s in shifted], [s.seat_id for s in baseline])
+        for old, new in zip(baseline, shifted, strict=True):
+            np.testing.assert_allclose(np.subtract(new.position, old.position), [0.02, -0.03, 0.])
+        cameras = camera_rig(ROBOT_HOME_Q)
+        self.assertIsNone(estimate_fixture(np.zeros((3, 144, 256, 3), dtype=np.uint8), cameras))
+
+    def test_hover_rays_refine_target_only_with_a_consistent_visible_wrist(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.camera_geometry import camera_rig, project
+        from policy.instruction_parser import PartObservation
+        from policy.scene_perception import PartPose, ScenePerception
+        from policy.skills import ROBOT_HOME_Q
+
+        scene = ScenePerception.__new__(ScenePerception)
+        scene.correction = np.zeros((3, 6))
+        scene.detector = Mock(part_ids=["bolt_m16x50"])
+        fixture = np.array([0.73, -0.15, -0.17])
+        points = fixture + np.array([[0., 0., 0.], [-0.025, 0., 0.], [0.025, 0., 0.]])
+        rig = camera_rig(ROBOT_HOME_Q)
+        xy = np.stack([project(points, cam)[0] for cam in rig])[:, None]
+        confidence = np.ones((3, 1, 3))
+        scene.detector.landmarks.return_value = (xy, confidence, None)
+        coarse = PartPose(PartObservation("bolt_m16x50", "bolt", 16, (0.73, -0.16, -0.17), 50),
+                          np.array([1., 0., 0.]), 0., 1.)
+        frames = np.zeros((3, 144, 256, 3), dtype=np.uint8)
+        fit = scene.refine_part(frames, ROBOT_HOME_Q, coarse)
+        np.testing.assert_allclose(fit.part.position, fixture, atol=1e-7)
+        confidence[1] = 0.
+        self.assertIs(scene.refine_part(frames, ROBOT_HOME_Q, coarse), coarse)
+
     def test_safety_freeze_rejects_ordinary_and_mixed_receipts(self):
         from infra.collection import committed_dataset
 

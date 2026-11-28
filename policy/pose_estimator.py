@@ -24,6 +24,14 @@ class PoseEstimate:
     axis: np.ndarray
 
 
+def frame_triplet(field):
+    images = []
+    for cam in CAMERAS:
+        with Image.open(BytesIO(base64.b64decode(field[cam]))) as image:
+            images.append(np.asarray(image.convert("RGB").resize((WIDTH, HEIGHT), Image.Resampling.BILINEAR)))
+    return np.stack(images)
+
+
 class PoseEstimator:
     def __init__(self, weights: Path, *, device: str | None = None):
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -37,25 +45,25 @@ class PoseEstimator:
         self.model.to(self.device).eval()
 
     @torch.inference_mode()
+    def landmarks(self, frames):
+        if not self.keypoints:
+            raise ValueError("landmark inference requires keypoint weights")
+        maps, visibility, corrections = self.model(torch.from_numpy(frames[None]).to(self.device))
+        return decode(maps)[0].cpu().numpy(), visibility[0].sigmoid().cpu().numpy(), corrections[0].cpu().numpy()
+
+    @torch.inference_mode()
     def estimate(self, obs: dict, *, goal: bool = False) -> dict[str, PoseEstimate]:
-        if goal and not self.supports_goal:
-            raise ValueError("Pose checkpoint was not trained on goal views")
-        field = obs["goal" if goal else "images"]
-        images = []
-        for cam in CAMERAS:
-            with Image.open(BytesIO(base64.b64decode(field[cam]))) as image:
-                images.append(np.asarray(image.convert("RGB").resize((WIDTH, HEIGHT), Image.Resampling.BILINEAR)))
-        triplet = torch.from_numpy(np.stack(images)[None]).to(self.device)
+        frames = frame_triplet(obs["goal" if goal else "images"])
         joints = [0.0] * 6 if goal else obs["proprio"]["joint_pos"]
         if self.keypoints:
-            maps, visibility, corrections = self.model(triplet)
-            cameras = calibrated_rig(joints, corrections[0].cpu().numpy())
-            probabilities, xyz, axis = reconstruct(decode(maps)[0].cpu().numpy(),
-                                                   visibility[0].sigmoid().cpu().numpy(), cameras, goal=goal)
+            pixels, visibility, corrections = self.landmarks(frames)
+            cameras = calibrated_rig(joints, corrections)
+            probabilities, xyz, axis = reconstruct(pixels, visibility, cameras, goal=goal)
             return {name: PoseEstimate(float(p), pos, direction)
                     for name, p, pos, direction in zip(self.part_ids, probabilities, xyz, axis, strict=True)}
         logits, xyz, axis = self.model(
-            triplet, torch.tensor([joints], dtype=torch.float32, device=self.device),
+            torch.from_numpy(frames[None]).to(self.device),
+            torch.tensor([joints], dtype=torch.float32, device=self.device),
             torch.tensor([goal], device=self.device),
         )
         return {name: PoseEstimate(float(p), pos, direction)

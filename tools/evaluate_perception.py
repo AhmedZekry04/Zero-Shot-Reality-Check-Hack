@@ -1,0 +1,246 @@
+"""Cache a4979fc HOME and pre-contact views and benchmark camera-only estimates."""
+import argparse
+from collections import defaultdict
+import json
+from pathlib import Path
+import time
+
+import cv2
+import mujoco
+import numpy as np
+import torch
+from scipy.spatial.transform import Rotation
+
+from rc_engine.packs import load_packs
+from rc_engine.tasks import builtin_catalog
+
+from infra.recording_schema import PHASES
+from infra.suite import MOCK, PACK, PUBLIC
+from policy.camera_geometry import camera_rig, project
+from policy.fixture_pose import SEATS, seat_observations
+from policy.scene_perception import ScenePerception
+from policy.skills import CLOSING_LOCAL, arm_box_margin, palm_down_rotation, palm_kinematics
+from policy.skills import branch_ik
+from tools.check_side_calibration import BASE, images
+
+
+def hover(env, point):
+    """Render a pre-contact view from reachable IK, without changing parts or stepping physics."""
+    home = env.data.qpos[:6].copy()
+    _, r, _ = palm_kinematics(home)
+    rotation = palm_down_rotation([0, 1, 0], r, CLOSING_LOCAL)
+    target = point - BASE + [0., 0., 0.24]
+    q = home
+    for _ in range(3):
+        def fk(joints):
+            nonlocal jac
+            p, rot, jac = palm_kinematics(joints)
+            return p, rot
+
+        jac = None
+        q = branch_ik(q, target, rotation, fk, lambda: jac, iters=40)
+        cam = camera_rig(q)[1]
+        center = cam[:3] - 0.25 * cam[3:12].reshape(3, 3)[:, 2]
+        target[:2] += (point - BASE - center)[:2]
+    xy, visible = project(point - BASE, camera_rig(q)[1])
+    if not visible or np.max(np.abs(xy - 0.5)) > 0.42 or arm_box_margin(q) < 0.0:
+        return home, None
+    env.data.qpos[:6] = q
+    mujoco.mj_forward(env.model, env.data)
+    try:
+        return q, images(env)
+    finally:
+        env.data.qpos[:6] = home
+        mujoco.mj_forward(env.model, env.data)
+
+
+def capture(task, first, last, path):
+    catalog = builtin_catalog()
+    load_packs(PACK, catalog)
+    env = catalog.make(task)
+    env.configure_episode("three_view", 1200)
+    env.render = False
+    path.mkdir(parents=True, exist_ok=True)
+    try:
+        for seed in range(first, last + 1):
+            env.reset(seed, {"profile": "public"})
+            frames, joints = images(env), env.data.qpos[:6].copy()
+            names, positions, axes, yaws = [], [], [], []
+            hover_frames, hover_joints, hover_valid = [], [], []
+            for part in env.task.parts:
+                pt, rot = env.part_pose(part.name)
+                names.append(part.part.part_id)
+                positions.append(pt - BASE)
+                axis, angle = part_orientation(part.part.shape, rot)
+                axes.append(axis)
+                yaws.append(angle)
+                q, frame = hover(env, pt)
+                hover_frames.append(frame if frame is not None else frames)
+                hover_joints.append(q)
+                hover_valid.append(frame is not None)
+            goal = next((env.seats[g.seat] for g in env.task.goals if g.seat), env.seats["tray"])
+            seat_q, seat_frame = hover(env, np.r_[goal.xy, goal.top_z])
+            np.savez_compressed(path / f"{seed}.npz", frames=frames, joints=joints, names=names, xyz=positions,
+                                axes=axes, yaws=yaws, hover_frames=hover_frames, hover_joints=hover_joints,
+                                hover_valid=hover_valid, fixture=[env.fixture_pose.x, env.fixture_pose.y,
+                                                                  env.fixture_pose.yaw],
+                                seat_frame=seat_frame if seat_frame is not None else frames,
+                                seat_q=seat_q, seat_valid=seat_frame is not None)
+    finally:
+        env.close()
+    print(f"{task}: cached {last - first + 1} seeds in [{first}, {last}]", flush=True)
+
+
+def timing(fn, timings, key, *args):
+    start = time.perf_counter()
+    result = fn(*args)
+    timings[key].append((time.perf_counter() - start) * 1000)
+    return result
+
+
+def angle_delta(a, b, period=2 * np.pi):
+    return abs(float(np.rad2deg((a - b + period / 2) % period - period / 2)))
+
+
+def part_orientation(kind, rotation):
+    axis = rotation[:, 0 if kind == "bolt" else 2]
+    defined = ((kind == "bolt" and np.linalg.norm(axis[:2]) > 0.25) or
+               (kind == "nut" and abs(axis[2]) > 0.92))
+    yaw = float(np.arctan2(rotation[1, 0], rotation[0, 0])) if defined else np.nan
+    return axis, yaw
+
+
+def part_row(estimate, truth, truth_yaw, stage, sku, task, seed, refined):
+    kind = sku.split("_", 1)[0]
+    return dict(task=task, seed=seed, stage=stage, kind=kind, object=sku, refined=refined,
+                mm=float(1000 * np.linalg.norm(np.subtract(estimate.part.position, truth)))
+                if estimate is not None else None,
+                yaw=angle_delta(estimate.yaw_rad, truth_yaw, np.pi / 3 if kind == "nut" else 2 * np.pi)
+                if estimate is not None and estimate.yaw_rad is not None and np.isfinite(truth_yaw) else None)
+
+
+def fixture_rows(fixture, truth, label, task, seed):
+    actual = {s.seat_id: s.position for s in seat_observations(truth)}
+    fit = {s.seat_id: s.position for s in seat_observations(fixture)} if fixture is not None else {}
+    yield dict(task=task, seed=seed, stage=label, kind="fixture", object="fixture",
+               mm=float(1000 * np.linalg.norm(fixture[:2] - truth[:2])) if fixture is not None else None,
+               yaw=angle_delta(fixture[2], truth[2]) if fixture is not None else None)
+    for name, kind, _, _ in SEATS:
+        yield dict(task=task, seed=seed, stage=label, kind=kind, object=name,
+                   mm=float(1000 * np.linalg.norm(np.subtract(actual[name], fit[name]))) if name in fit else None,
+                   yaw=angle_delta(fixture[2], truth[2]) if name in fit else None)
+
+
+def evaluate(root, weights):
+    model = ScenePerception(weights, device="cpu")
+    timings, rows = defaultdict(list), []
+    for task in PUBLIC + MOCK:
+        paths = sorted((root / task).glob("*.npz"))
+        catalog = builtin_catalog()
+        load_packs(PACK, catalog)
+        env = catalog.make(task)
+        env.render = False
+        for path in paths:
+            seed = int(path.stem)
+            with np.load(path) as archive:
+                d = {key: archive[key] for key in archive.files}
+            frames, joints = d["frames"], d["joints"]
+            if "yaws" not in d:
+                if any(s.startswith("nut_") for s in d["names"]):
+                    env.reset(seed, {"profile": "public"})
+                    d["yaws"] = [part_orientation(p.part.shape, env.part_pose(p.name)[1])[1] for p in env.task.parts]
+                else:
+                    d["yaws"] = [np.arctan2(a[1], a[0]) if s.startswith("bolt_") and
+                                 np.linalg.norm(a[:2]) > 0.25 else np.nan
+                                 for s, a in zip(d["names"], d["axes"], strict=True)]
+            timing(model.calibrate, timings, "calibrate_with_fixture", frames, joints)
+            coarse = timing(model.coarse, timings, "coarse", frames, joints)
+            fixture_refined = (timing(model.refine_fixture, timings, "refine_fixture", d["seat_frame"], d["seat_q"])
+                               if d["seat_valid"] else model.fixture)
+            rows.extend(fixture_rows(model.fixture, d["fixture"], "coarse", task, seed))
+            rows.extend(fixture_rows(fixture_refined, d["fixture"], "wrist", task, seed))
+            for i, sku in enumerate(d["names"]):
+                fit = coarse.get(sku)
+                refined = (timing(model.refine_part, timings, "refine_part",
+                                  d["hover_frames"][i], d["hover_joints"][i], fit)
+                           if fit is not None and d["hover_valid"][i] else fit)
+                for stage, estimate in (("coarse", fit), ("wrist", refined)):
+                    rows.append(part_row(estimate, d["xyz"][i], d["yaws"][i], stage, sku, task, seed,
+                                         stage == "wrist" and refined is not fit))
+        env.close()
+        print(f"Scored {task}: {len(paths)} episodes", flush=True)
+    return dict(rows=rows, timings=timings)
+
+
+def evaluate_recorder(root, weights):
+    model = ScenePerception(weights, device="cpu")
+    timings, rows = defaultdict(list), []
+    for path in sorted(root.glob("*.npz")):
+        seed = int(path.stem)
+        if not 60651 <= seed < 60684:
+            raise ValueError(f"Outside the excluded recorder seed slice: {seed}")
+        with np.load(path) as data:
+            frames = np.stack(np.split(data["imgs"], 3, axis=-1), axis=1)[:, [1, 0, 2]]
+            joints = data["props"][:, :6]
+            phases = np.asarray(PHASES)[data["phase"]]
+            goal, active = data["goal_part"], data["active_goal"]
+            sku, names, poses = data["part_id"], data["part_name"], data["part_pose"]
+            fixture = data["fixture_pose"][0]
+        task = "recorder-heldout"
+        timing(model.calibrate, timings, "calibrate_with_fixture", frames[0], joints[0])
+        rows.extend(fixture_rows(model.fixture, fixture, "coarse", task, seed))
+        seat_views = np.flatnonzero(np.isin(phases, ("lower", "insert")))
+        fixture_refined = model.fixture
+        if len(seat_views):
+            i = seat_views[0]
+            fixture_refined = timing(model.refine_fixture, timings, "refine_fixture", frames[i], joints[i])
+        rows.extend(fixture_rows(fixture_refined, fixture, "wrist", task, seed))
+        for index in np.unique(active[active >= 0]):
+            hovering = np.flatnonzero((active == index) & (phases == "hover"))
+            if not len(hovering):
+                continue
+            first, last = hovering[0], hovering[-1]
+            part = np.flatnonzero(names[first] == goal[first, index])
+            if len(part) != 1:
+                raise ValueError(f"{path}: ambiguous active goal part")
+            part = part.item()
+            label = sku[first, part]
+            fit = timing(model.coarse, timings, "coarse", frames[first], joints[first]).get(label)
+            refined = timing(model.refine_part, timings, "refine_part", frames[last], joints[last], fit) if fit else None
+            for stage, estimate, frame in (("coarse", fit, first), ("wrist", refined, last)):
+                truth = poses[frame, part]
+                rot = Rotation.from_quat(truth[3:], scalar_first=True).as_matrix()
+                _, angle = part_orientation(label.split("_", 1)[0], rot)
+                rows.append(part_row(estimate, truth[:3] - BASE, angle, stage, label, task, seed,
+                                     stage == "wrist" and refined is not fit))
+    print(f"Scored recorder holds: {len(set(r['seed'] for r in rows))} episodes", flush=True)
+    return dict(rows=rows, timings=timings)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cache", type=Path, required=True)
+    parser.add_argument("--task", choices=PUBLIC + MOCK)
+    parser.add_argument("--first", type=int, default=50200)
+    parser.add_argument("--last", type=int, default=50263)
+    parser.add_argument("--weights", type=Path)
+    parser.add_argument("--report", type=Path)
+    parser.add_argument("--recorder", action="store_true")
+    args = parser.parse_args()
+    cv2.setNumThreads(1)
+    torch.set_num_threads(2)
+    if args.task:
+        if not 50200 <= args.first <= args.last <= 50263:
+            parser.error("use the held-out 50200–50263 range")
+        capture(args.task, args.first, args.last, args.cache / args.task)
+    else:
+        if args.weights is None or args.report is None:
+            parser.error("provide weights and report when scoring")
+        evaluator = evaluate_recorder if args.recorder else evaluate
+        result = evaluator(args.cache, args.weights)
+        args.report.write_text(json.dumps(result))
+        print(f"Wrote {len(result['rows'])} pose records to {args.report}")
+
+
+if __name__ == "__main__":
+    main()
