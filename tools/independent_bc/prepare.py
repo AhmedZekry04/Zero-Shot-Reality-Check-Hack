@@ -1,0 +1,52 @@
+"""Reconstruct policy-input pixels and diagnostic poses on a hash-verified tray trajectory."""
+import argparse
+import base64
+import io
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+from rc_engine.schema import encode_policy_images
+from rc_engine.tasks import builtin_catalog
+
+from policy.net import CAMS, IMG_H, IMG_W
+from tools.independent_bc.replay import dispatch, poses, read_trace, state, verify_engine
+
+
+def prepare(path, dest):
+    verify_engine()
+    d = read_trace(path)
+    env = builtin_catalog().make("bolt_to_tray")
+    env.configure_episode("three_view", 1200, None)
+    env.render = True
+    images, geometry = [], []
+    try:
+        raw = env.reset(int(d["seed"][0]), {"profile": "public"})
+        for i, command in enumerate(d["submitted_actions"]):
+            np.testing.assert_array_equal(state(raw), d["pre_state"][i])
+            geometry.append(poses(env))
+            encoded = encode_policy_images(raw.images, 90)
+            cams = [np.asarray(Image.open(io.BytesIO(base64.b64decode(encoded[cam]))).convert("RGB")
+                               .resize((IMG_W, IMG_H), Image.Resampling.BILINEAR)) for cam in CAMS]
+            images.append(np.concatenate(cams, axis=2))
+            step, clipped = dispatch(env, command[:6], command[6])
+            if clipped or env.state_hash() != d["state_hash"][i]:
+                raise ValueError(f"{path}, tick {i}: exact reconstruction failed")
+            raw = step.obs
+        instruction = env.spec.sentence()
+        if not step.success or not np.all(d["instr"] == instruction):
+            raise ValueError(f"{path}: success or instruction mismatch")
+        np.savez_compressed(dest, imgs=images, poses=geometry, states=d["pre_state"], eps=d["seed"],
+                            instr=d["instr"], command=d["submitted_actions"], measured=d["measured_joint_delta"])
+    finally:
+        env.close()
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("trace", nargs="+", type=Path)
+    p.add_argument("--out", required=True, type=Path)
+    a = p.parse_args()
+    a.out.mkdir(exist_ok=True, parents=True)
+    for trace in a.trace:
+        prepare(trace, a.out / trace.name)
