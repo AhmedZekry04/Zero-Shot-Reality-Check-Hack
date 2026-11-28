@@ -12,11 +12,15 @@
 
 | Run | Training | Full public score | Full mock score | Weighted mock proxy | Status |
 |---|---|---:|---:|---:|---|
-| Base example | Unadapted; six outputs, closed gripper | — | — | — | Old-engine diagnostic only; attached-pack repeat pending |
+| Base example | Unadapted; six outputs, closed gripper | — | — | — | Attached-pack diagnostic: protective stop on step 1 |
 | UR12e smoke | 200 updates; up to 8 demonstration episodes | — | — | — | Pending |
 | UR12e baseline | Full successful synthetic demo set | — | — | — | Pending |
 
 Old-engine demonstrations, including `v13-synthetic-r2/demos`, are excluded: the home pose, tool and wrist camera orientation, spawn region, and safety model changed. The baseline collects new exact-command samples on the dedicated `smolvla-ur12e-data-1795877809` volume and checks source and conversion receipts for the attached pack revision.
+
+### Attached-pack unadapted diagnostic
+
+`bolt_to_tray`, seed 9000, capped at 120 steps: **0.00 official points**, no completion, precision 0, `protective_stop` on step 1, no protocol failure. The only measured /act call took **311.4 ms** (not a stable latency estimate). NVIDIA A10G sandbox peak, including the engine, was **1,672 MiB**. [Modal run](https://modal.com/apps/zeroshot/main/ap-nzZxVa241ALL0wxpP1ybQZ). This is one diagnostic repetition, not a full public score.
 
 ### Pre-attachment unadapted diagnostic
 
