@@ -430,6 +430,19 @@ The visual variant found one candidate on five setups. Six reached a verificatio
 
 The completed workers used **361.5 s** for verification and **467.3 s** for guidance (roughly **$0.8 combined**, excluding startup and storage). Traces are at `smolvla-overfit-diagnostics:/pilot-feedback-tray8-{verified,guided}-r1-{0,1,2,3}`. Candidate-v1 remains the unchanged benchmarked package.
 
+### Offline tray-perception audit
+
+Replayed the eight corrected expert trajectories with the enforced engine and separately replayed the same arm commands with the jaws open to collect labeled empty lifts. Estimators received only camera images and joint-derived palm motion. Simulator seat/part positions and pad contacts were used only to score predictions.
+
+| Perception check | Result |
+|---|---|
+| Tray centre, 20 mm horizontal tolerance | 8/8 localized within tolerance; median 7.8 mm, max 17.4 mm |
+| Source part, 25 mm 3D position tolerance | 3/8 recall; 3/6 precision (one candidate on six scenes) |
+| Held-part visual check, original translation-only search | 17/64 recall; 17/17 precision; 0/63 empty-lift positives |
+| Held-part visual check, rotation-aware search | 16/64 recall; 16/16 precision; 0/63 empty-lift positives |
+
+The held labels require bilateral pad contact and at least 20 mm lift, and the empty labels require less than 10 mm lift without that held condition. Windows are repeated observations from eight setups, not 127 independent scenes; the no-false-positive result does not establish field precision. The patched search accounts for palm rotation, and retries now refresh the part position and patches from new side images after reopening, but rotation alone did not improve recall. Source localization and held-part recall are the measured perception bottlenecks. The tray fit errors may still matter to release and do not rule out other failures. Do not rerun the visual/guided gates until there is a materially better part detector.
+
 ### Baseline reproduction
 
 Create a separate SmolVLA worktree (pin `5ded73f` to reproduce the original adapter results) and a detached reference worktree at `46885d9`. Set `RC_BUNDLE` to the extracted pack at `a4979fc`, and `RC_REFERENCE` to the reference worktree. Provision the team's Modal credentials through the environment. In the SmolVLA worktree:
