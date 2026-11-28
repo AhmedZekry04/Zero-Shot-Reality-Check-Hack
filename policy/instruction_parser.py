@@ -115,10 +115,13 @@ def _clauses(instruction):
             yield verb[0] if verb else "", subject, context
 
 
-def _goal_part(candidates, goal):
+def _goal_part(candidates, goal, motion):
     moved = [part for part in candidates if part.part_id in goal
-             and dist(part.position, goal[part.part_id].position) >= MIN_GOAL_MOTION_M]
-    return moved[0] if len(moved) == 1 else None
+             and dist(part.position, goal[part.part_id].position) >= MIN_GOAL_MOTION_M
+             and motion.get(part.part_id) is not False]
+    confirmed = [part for part in moved if motion.get(part.part_id) is True]
+    selected = confirmed or moved
+    return selected[0] if len(selected) == 1 else None
 
 
 def parse_instruction(
@@ -126,8 +129,11 @@ def parse_instruction(
     current: Sequence[PartObservation],
     seats: Sequence[SeatObservation],
     goal: Sequence[PartObservation] = (),
+    *,
+    goal_motion: dict[str, bool] | None = None,
 ) -> list[PlanStep]:
-    """Resolve explicit references first. Use goal/current pose differences only for ambiguous clauses."""
+    """Resolve explicit references first, then use goal poses and pixel evidence for ambiguity."""
+    motion = {} if goal_motion is None else goal_motion
     tray = next((seat for seat in seats if seat.kind == "tray"), None)
     clauses = list(_clauses(instruction))
     excluded = set()
@@ -143,7 +149,7 @@ def parse_instruction(
         context_without_ref = _TRAY_REF.sub("", context)
         candidates = [p for p in _parts(subject, context, current, tray) if p.part_id not in used]
         explicit_part = bool(_PART.search(subject)) and len(candidates) == 1
-        part = candidates[0] if explicit_part else _goal_part(candidates, goal_by_id)
+        part = candidates[0] if explicit_part else _goal_part(candidates, goal_by_id, motion)
         if part is None:
             continue
         goal_position = goal_by_id[part.part_id].position if part.part_id in goal_by_id else None
@@ -167,7 +173,7 @@ def parse_instruction(
                 targets, explicit_seat = _seat_candidates(context_without_ref, part, seats)
                 if explicit_seat and len(targets) == 1:
                     seat_id = targets[0].seat_id
-                elif goal_position is not None and (used_goal or _goal_part([part], goal_by_id)):
+                elif goal_position is not None and (used_goal or _goal_part([part], goal_by_id, motion)):
                     closest = _best(targets, lambda s: dist(s.position[:2], goal_position[:2]))
                     if len(closest) == 1:
                         seat_id, used_goal = closest[0].seat_id, True

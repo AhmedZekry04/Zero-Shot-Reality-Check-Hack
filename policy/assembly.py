@@ -105,7 +105,8 @@ class AssemblyPlanner(CameraPlanner):
             return
         current, goal = _usable(current), _usable(goal)
         steps = parse_instruction(obs["instruction"], [p.part for p in current.values()], seats,
-                                  [p.part for p in goal.values()])
+                                  [p.part for p in goal.values()],
+                                  goal_motion=getattr(self.perception, "goal_motion", None))
         if not steps:
             self._stop("no_reliable_plan")
             return
@@ -122,98 +123,167 @@ class AssemblyPlanner(CameraPlanner):
             if part is None or (step.on_part_id and support is None):
                 self._stop("missing_target_or_support")
                 return
-            _, reference, _ = palm_kinematics(joints)
-            axis = _axis(part)
-            stack = part.part.kind == "bolt" and bool(step.on_part_id)
-            grasp = grasp_target(step.part_id, np.asarray(part.part.position), axis, reference,
-                                 near_head=stack) if axis is not None else None
-            if grasp is None:
-                hover = np.asarray(part.part.position) + 0.20 * UP
-                obs = yield _Move(hover, reference, 1.0)
-            else:
-                target, rotation = grasp
-                obs = yield _Move(target + 0.10 * UP, rotation, 1.0)
-            frames = frame_triplet(obs["images"])
-            joints = obs["proprio"]["joint_pos"]
-            refined = self.perception.refine_part(frames, joints, part)
-            axis = _axis(refined)
-            _, reference, _ = palm_kinematics(joints)
-            grasp = grasp_target(step.part_id, np.asarray(refined.part.position), axis, reference,
-                                 near_head=stack) if axis is not None else None
-            if grasp is None:
-                self._stop("unreliable_grasp_orientation")
-                return
-            part = refined
-            fixture = self.perception.fixture
-            dest = _destination(step, part.part, {s.seat_id: s for s in seats}, support, fixture, axis)
-            if dest is None:
-                self._stop("unresolved_destination")
-                return
-            center, desired_axis, desired_yaw = dest
-            if desired_yaw is not None and part.yaw_rad is None:
-                self._stop("unreliable_nut_yaw")
-                return
-            target, rotation = grasp
-            obs = yield _Move(target, rotation, 1.0, tolerance=0.004)
-            obs = yield _Move(target, rotation, 0.0, hold=18)
-            obs = yield _Move(target + 0.17 * UP, rotation, 0.0)
-            if obs["proprio"]["gripper"] <= 0.02:
-                self._stop("empty_grasp")
-                return
-            palm, carried_rotation, _ = palm_kinematics(obs["proprio"]["joint_pos"])
-            turn = axis_turn(axis, desired_axis, carried_rotation @ CLOSING_LOCAL)
-            if desired_yaw is not None:
-                symmetry = np.pi / 3
-                turn = yaw((desired_yaw - part.yaw_rad + symmetry / 2) % symmetry - symmetry / 2) @ turn
-            offset = turn @ (target - part.part.position)
-            rotation = turn @ carried_rotation
-            clearance = max(0.085, (part.part.length_mm or 0) / 1000 + 0.025)
-            hover = center + offset + clearance * UP
-            hover[2] = max(hover[2], TABLE_Z + 0.32)
-            raised = palm + 0.055 * UP
-            raised[2] = max(raised[2], hover[2])
-            obs = yield _Move(raised, carried_rotation, 0.0)
-            obs = yield _Move(hover, rotation, 0.0)
-            frames = frame_triplet(obs["images"])
-            joints = obs["proprio"]["joint_pos"]
-            if step.target_seat_id and part.part.kind in ("bolt", "washer"):
-                palm, _, _ = palm_kinematics(joints)
-                carried_center = palm - offset
-                carried = replace(part, part=replace(part.part, position=tuple(carried_center)))
-                observed = self.perception.refine_part(frames, joints, carried, expected_z=carried_center[2])
-                if (observed.probability >= MIN_CONFIDENCE
-                        and np.linalg.norm(np.asarray(observed.part.position) - carried_center) <= 0.020):
-                    offset = palm - observed.part.position
-            fixture = self.perception.refine_fixture(frames, joints)
-            if step.target_seat_id:
-                if fixture is None:
-                    self._stop("missing_fixture")
+            for attempt in range(4):
+                try:
+                    obs, center, retry_part, reason = yield from self._try_step(obs, step, part, support, seats, attempt)
+                except (OSError, KeyError, ValueError):
+                    self._stop("invalid_images_or_perception")
                     return
-                fitted = {s.seat_id: s for s in seat_observations(fixture)}
-                updated = _destination(step, part.part, fitted, support, fixture, axis)
-                if updated is None:
-                    self._stop("unresolved_destination")
+                if center is not None:
+                    prior[step.part_id] = center
+                    break
+                if reason is None:
                     return
-                center, _, seat_yaw = updated
-                if seat_yaw is not None:
-                    correction = yaw(seat_yaw - desired_yaw)
-                    offset, rotation = correction @ offset, correction @ rotation
-            elif support is not None:
-                support = self.perception.refine_part(frames, joints, support)
-                updated = _destination(step, part.part, {}, support, fixture, axis)
-                if updated is None:
-                    self._stop("unreliable_support")
+                if attempt == 3:
+                    self._stop(reason)
                     return
-                center, _, _ = updated
-            tray = step.target_seat_id == "tray" and not step.pose
-            release_clearance = 0.045 if tray else 0.019 if (
-                part.part.kind == "washer" and step.target_seat_id) else 0.002
-            lower = center + offset + release_clearance * UP
-            obs = yield _Move(lower, rotation, 0.0, tolerance=0.005)
-            obs = yield _Move(lower, rotation, 1.0, hold=18)
-            obs = yield _Move(lower + 0.10 * UP, rotation, 1.0)
-            prior[step.part_id] = center
+                if reason == "placement_miss" and not self._can_regrasp(retry_part):
+                    self._stop("placement_miss_unsafe_regrasp")
+                    return
+                part = retry_part
+                palm, rotation, _ = palm_kinematics(obs["proprio"]["joint_pos"])
+                obs = yield _Move(palm, rotation, 1.0, hold=10)
+                if attempt == 2 or reason == "placement_miss":
+                    raised = palm.copy()
+                    raised[2] = max(palm[2], TABLE_Z + .32)
+                    obs = yield _Move(raised, rotation, 1.0)
         self._stop("plan_complete")
+
+    def _can_regrasp(self, part):
+        fixture = self.perception.fixture
+        if fixture is None:
+            return False
+        position = np.asarray(part.part.position)
+        local = (position[:2] - fixture[:2]) @ yaw(fixture[2])[:2, :2]
+        # This controller's top-down pickup is calibrated for the bench, not the fixture.
+        return (TABLE_Z <= position[2] <= TABLE_Z + .07
+                and np.any(np.abs(local) > np.array([.125, .115]) + .06))
+
+    def _missed_placement(self, obs, step, center, fixture):
+        frames = frame_triplet(obs["images"])
+        joints = obs["proprio"]["joint_pos"]
+        candidate = self.perception.coarse(frames, joints).get(step.part_id)
+        if candidate is None or candidate.probability < MIN_CONFIDENCE:
+            return None
+
+        def off_target(part):
+            point = np.asarray(part.part.position)
+            if not np.isfinite(point).all():
+                return False
+            if step.target_seat_id == "tray" and not step.pose and fixture is not None:
+                local = (point[:2] - center[:2]) @ yaw(fixture[2])[:2, :2]
+                return np.any(np.abs(local) > [.058, .12])
+            return np.linalg.norm(point - center) > .03
+
+        if not off_target(candidate):
+            return None
+        observed = self.perception.refine_part(frames, joints, candidate)
+        if observed is not candidate and observed.probability >= MIN_CONFIDENCE and off_target(observed):
+            return observed
+        return None
+
+    def _try_step(self, obs, step, part, support, seats, attempt):
+        joints = obs["proprio"]["joint_pos"]
+        _, reference, _ = palm_kinematics(joints)
+        axis = _axis(part)
+        stack = part.part.kind == "bolt" and bool(step.on_part_id)
+        grasp = grasp_target(step.part_id, np.asarray(part.part.position), axis, reference,
+                             near_head=stack) if axis is not None else None
+        if grasp is None:
+            hover = np.asarray(part.part.position) + 0.20 * UP
+            obs = yield _Move(hover, reference, 1.0)
+        else:
+            target, rotation = grasp
+            obs = yield _Move(target + 0.10 * UP, rotation, 1.0)
+        frames = frame_triplet(obs["images"])
+        joints = obs["proprio"]["joint_pos"]
+        refined = self.perception.refine_part(frames, joints, part)
+        if attempt and (refined is part or refined.probability < MIN_CONFIDENCE):
+            self._stop("unreliable_retry_pose")
+            return obs, None, None, None
+        axis = _axis(refined)
+        _, reference, _ = palm_kinematics(joints)
+        grasp = grasp_target(step.part_id, np.asarray(refined.part.position), axis, reference,
+                             near_head=stack) if axis is not None else None
+        if grasp is None:
+            self._stop("unreliable_grasp_orientation")
+            return obs, None, None, None
+        part = refined
+        fixture = self.perception.fixture
+        dest = _destination(step, part.part, {s.seat_id: s for s in seats}, support, fixture, axis)
+        if dest is None:
+            self._stop("unresolved_destination")
+            return obs, None, None, None
+        center, desired_axis, desired_yaw = dest
+        if desired_yaw is not None and part.yaw_rad is None:
+            self._stop("unreliable_nut_yaw")
+            return obs, None, None, None
+        target, rotation = grasp
+        if attempt == 2:
+            direction = (rotation @ CLOSING_LOCAL).copy()
+            direction[2] = 0.0
+            target = target + .003 * direction
+        obs = yield _Move(target, rotation, 1.0, tolerance=0.004)
+        obs = yield _Move(target, rotation, 0.0, hold=18)
+        obs = yield _Move(target + 0.17 * UP, rotation, 0.0)
+        if obs["proprio"]["gripper"] <= 0.02:
+            return obs, None, part, "empty_grasp"
+        palm, carried_rotation, _ = palm_kinematics(obs["proprio"]["joint_pos"])
+        turn = axis_turn(axis, desired_axis, carried_rotation @ CLOSING_LOCAL)
+        if desired_yaw is not None:
+            symmetry = np.pi / 3
+            turn = yaw((desired_yaw - part.yaw_rad + symmetry / 2) % symmetry - symmetry / 2) @ turn
+        offset = turn @ (target - part.part.position)
+        rotation = turn @ carried_rotation
+        clearance = max(0.085, (part.part.length_mm or 0) / 1000 + 0.025)
+        hover = center + offset + clearance * UP
+        hover[2] = max(hover[2], TABLE_Z + 0.32)
+        raised = palm + 0.055 * UP
+        raised[2] = max(raised[2], hover[2])
+        obs = yield _Move(raised, carried_rotation, 0.0)
+        obs = yield _Move(hover, rotation, 0.0)
+        frames = frame_triplet(obs["images"])
+        joints = obs["proprio"]["joint_pos"]
+        if step.target_seat_id and part.part.kind in ("bolt", "washer"):
+            palm, _, _ = palm_kinematics(joints)
+            carried_center = palm - offset
+            carried = replace(part, part=replace(part.part, position=tuple(carried_center)))
+            observed = self.perception.refine_part(frames, joints, carried, expected_z=carried_center[2])
+            if (observed.probability >= MIN_CONFIDENCE
+                    and np.linalg.norm(np.asarray(observed.part.position) - carried_center) <= 0.020):
+                offset = palm - observed.part.position
+        fixture = self.perception.refine_fixture(frames, joints)
+        if step.target_seat_id:
+            if fixture is None:
+                self._stop("missing_fixture")
+                return obs, None, None, None
+            fitted = {s.seat_id: s for s in seat_observations(fixture)}
+            updated = _destination(step, part.part, fitted, support, fixture, axis)
+            if updated is None:
+                self._stop("unresolved_destination")
+                return obs, None, None, None
+            center, _, seat_yaw = updated
+            if seat_yaw is not None:
+                correction = yaw(seat_yaw - desired_yaw)
+                offset, rotation = correction @ offset, correction @ rotation
+        elif support is not None:
+            support = self.perception.refine_part(frames, joints, support)
+            updated = _destination(step, part.part, {}, support, fixture, axis)
+            if updated is None:
+                self._stop("unreliable_support")
+                return obs, None, None, None
+            center, _, _ = updated
+        tray = step.target_seat_id == "tray" and not step.pose
+        release_clearance = 0.045 if tray else 0.019 if (
+            part.part.kind == "washer" and step.target_seat_id) else 0.002
+        lower = center + offset + release_clearance * UP
+        obs = yield _Move(lower, rotation, 0.0, tolerance=0.005)
+        obs = yield _Move(lower, rotation, 1.0, hold=18)
+        obs = yield _Move(lower + 0.10 * UP, rotation, 1.0)
+        missed = self._missed_placement(obs, step, center, fixture)
+        if missed is not None:
+            return obs, None, missed, "placement_miss"
+        return obs, center, None, None
 
 
 class Policy(BasePolicy):

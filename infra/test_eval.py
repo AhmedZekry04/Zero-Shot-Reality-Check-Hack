@@ -11,6 +11,137 @@ from .suite import DEFAULT_SEEDS, MOCK, PACK, PUBLIC, suite_mean, summarize
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_goal_difference_resolves_ambiguous_part_without_overriding_language(self):
+        import numpy as np
+
+        from policy.camera_geometry import calibration, project
+        from policy.goal_difference import goal_differences
+        from policy.instruction_parser import PartObservation, SeatObservation, parse_instruction
+
+        def bolt(size, x, y):
+            return PartObservation(f"bolt_m{size}", "bolt", size, (x, y, -1.), 70)
+
+        a, b = bolt(16, -.30, -.20), bolt(24, -.30, .20)
+        g_a, g_b = bolt(16, .30, -.20), bolt(24, .30, .20)
+        current, goal = ({p.part_id: p for p in parts} for parts in ((a, b), (g_a, g_b)))
+        cameras = np.array([calibration([x, 0, 0], np.eye(3), 60.) for x in (0., .05, -.05)])
+        frames = np.zeros((3, 144, 256, 3), dtype=np.uint8)
+        goal_frames = frames.copy()
+        for j, camera in enumerate(cameras):
+            for p, images in ((a, frames), (g_a, goal_frames)):
+                xy, _ = project(np.array(p.position), camera)
+                x, y = (xy * [256, 144]).astype(int)
+                images[j, y - 4:y + 5, x - 4:x + 5] = 180
+        seats = [SeatObservation("tray", "tray", None, g_a.position)]
+        instruction = "Put the bolt in the tray."
+        self.assertEqual(parse_instruction(instruction, [a, b], seats, [g_a, g_b]), [])
+        motion = goal_differences(frames, goal_frames, cameras, current, goal, (0, 1, 2))
+        self.assertEqual(motion, {a.part_id: True, b.part_id: False})
+        plan = parse_instruction(instruction, [a, b], seats, [g_a, g_b], goal_motion=motion)
+        self.assertEqual([step.pair for step in plan], [(a.part_id, "tray")])
+        self.assertTrue(plan[0].used_goal)
+        plan = parse_instruction("Put the M24 bolt in the tray.", [a, b], seats, [g_a, g_b], goal_motion=motion)
+        self.assertEqual([step.pair for step in plan], [(b.part_id, "tray")])
+        self.assertFalse(plan[0].used_goal)
+        self.assertEqual(goal_differences(frames, goal_frames, cameras, current, goal, (1,)), {})
+        self.assertEqual(goal_differences(frames, goal_frames, cameras, current, {}, (0, 1, 2)), {})
+        with self.assertRaisesRegex(ValueError, "same view and image dimensions"):
+            goal_differences(frames, goal_frames[1:], cameras, current, goal, (0, 2))
+
+    def test_assembly_empty_grasp_retries_with_offset_then_reapproaches_and_holds(self):
+        from dataclasses import replace
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.assembly import AssemblyPlanner
+        from policy.fixture_pose import seat_observations
+        from policy.instruction_parser import PartObservation
+        from policy.scene_perception import PartPose
+        from policy.skills import ROBOT_HOME_Q
+
+        part = PartPose(PartObservation("bolt_m16x50", "bolt", 16, (.80, -.16, -.17), 50),
+                        np.array([1., 0., 0.]), 0., .95)
+        perception = Mock()
+        perception.fixture = np.array([.59, 0., -np.pi / 2])
+        perception.start.return_value = ([part], seat_observations(perception.fixture), [])
+        perception.refine_part.side_effect = lambda _, __, pose: replace(pose)
+        planner = AssemblyPlanner(perception)
+        obs = dict(images={}, instruction="Put the bolt in the tray.",
+                   proprio=dict(joint_pos=ROBOT_HOME_Q, gripper=0.0))
+        with patch("policy.assembly.frame_triplet", return_value=None):
+            plan = planner._sequence(obs)
+            moves = [next(plan)]
+            with self.assertRaises(StopIteration):
+                for _ in range(20):
+                    moves.append(plan.send(obs))
+        picks = [move.position for move in moves if move.tolerance == .004]
+        self.assertEqual(len(picks), 4)
+        self.assertEqual(perception.refine_part.call_count, 4)
+        np.testing.assert_allclose(picks[0], picks[1])
+        np.testing.assert_allclose(picks[0], picks[3])
+        self.assertAlmostEqual(np.linalg.norm(picks[2] - picks[0]), .003)
+        self.assertEqual(len([move for move in moves if move.hold == 10]), 3)
+        self.assertEqual(planner.stop_reason, "empty_grasp")
+
+    def test_assembly_retries_wrist_confirmed_placement_miss_from_safe_bench_pose(self):
+        from dataclasses import replace
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.assembly import AssemblyPlanner
+        from policy.fixture_pose import seat_observations
+        from policy.instruction_parser import PartObservation
+        from policy.scene_perception import PartPose
+        from policy.skills import ROBOT_HOME_Q
+
+        part = PartPose(PartObservation("bolt_m16x50", "bolt", 16, (.80, -.16, -.17), 50),
+                        np.array([1., 0., 0.]), 0., .95)
+        perception = Mock()
+        perception.fixture = np.array([.59, 0., -np.pi / 2])
+        perception.start.return_value = ([part], seat_observations(perception.fixture), [])
+        perception.refine_fixture.return_value = perception.fixture
+        perception.refine_part.side_effect = lambda _, __, pose, **kw: replace(pose)
+        obs = dict(images={}, instruction="Put the bolt in the tray.",
+                   proprio=dict(joint_pos=ROBOT_HOME_Q, gripper=.5))
+        on_fixture = replace(part, part=replace(part.part, position=(.59, -.06, -.08)))
+        for name, candidate, expected, pickups in (
+            ("off bench", on_fixture, "placement_miss_unsafe_regrasp", 1),
+            ("bench", part, "plan_complete", 2),
+            ("no positive evidence", None, "plan_complete", 1),
+        ):
+            with self.subTest(name=name), patch("policy.assembly.frame_triplet", return_value=None):
+                planner = AssemblyPlanner(perception)
+                perception.coarse.side_effect = [{part.part.part_id: candidate} if candidate else {}, {}]
+                plan = planner._sequence(obs)
+                moves = [next(plan)]
+                with self.assertRaises(StopIteration):
+                    for _ in range(26):
+                        moves.append(plan.send(obs))
+                self.assertEqual(planner.stop_reason, expected)
+                self.assertEqual(sum(move.tolerance == .004 for move in moves), pickups)
+
+    def test_assembly_retry_can_be_cut_short_by_act_reserve(self):
+        from unittest.mock import Mock
+
+        from policy.assembly import Policy, STOP_PLANNING
+        from policy.skills import MotionLimiter, ROBOT_HOME_Q
+
+        policy = Policy()
+        policy._initialize(Mock())
+        policy.episode = "retry"
+        policy.motion = MotionLimiter()
+        policy.responses = {}
+        policy.act_seconds = STOP_PLANNING
+        policy.planner.act = Mock()
+        obs = dict(episode_id="retry", step=3,
+                   proprio=dict(joint_pos=ROBOT_HOME_Q, joint_vel=[0.] * 6, gripper=.5))
+        result = policy.act(obs)
+        self.assertEqual(policy.planner.stop_reason, "act_budget_reserve")
+        policy.planner.act.assert_not_called()
+        self.assertTrue(all(a["gripper"] == .5 and a["values"] == [0.] * 6 for a in result["actions"]))
+
     def test_pose_budget_resumes_only_matching_configuration(self):
         from infra.pose_noise_budget import budget_config_hash, read_journal
 

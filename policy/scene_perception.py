@@ -10,6 +10,7 @@ import numpy as np
 
 from .camera_geometry import calibrated_rig, project, triangulate
 from .fixture_pose import estimate_fixture, seat_observations
+from .goal_difference import goal_differences
 from .instruction_parser import PartObservation
 from .pose_estimator import PoseEstimator, frame_triplet
 from .side_calibration import SIZE, SideCalibrator
@@ -182,7 +183,14 @@ class ScenePerception:
         self.calibrate(frames, joints)
         current = self.coarse(frames, joints)
         seats = seat_observations(self.fixture) if self.fixture is not None else []
-        goal = self.coarse(frame_triplet(obs["goal"]), ROBOT_HOME_Q)
+        goal_frames = frame_triplet(obs["goal"])
+        goal = self.coarse(goal_frames, ROBOT_HOME_Q)
+        views = (0, 1, 2) if np.max(np.abs(np.asarray(joints) - ROBOT_HOME_Q)) < .01 else (0, 2)
+        self.goal_motion = goal_differences(
+            frames, goal_frames, self.rig(joints),
+            {name: pose.part for name, pose in current.items()},
+            {name: pose.part for name, pose in goal.items()}, views,
+        )
         return list(current.values()), seats, list(goal.values())
 
     def refine_part(self, frames, joints, coarse: PartPose, *, expected_z: float | None = None) -> PartPose:
