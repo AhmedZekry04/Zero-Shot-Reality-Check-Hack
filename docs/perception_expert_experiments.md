@@ -308,4 +308,84 @@ The evaluator-only oracle path was exercised locally in the official v13 image. 
 
 The base-corrected oracle run covered seeds 9000–9002 (200-step cap). All three achieved evaluator-reported bilateral grasp and sustained pickup; max lifts were 0.1431, 0.1514, and 0.1487 m. The episodes then ended with `policy_http_error`/`protocol_error` (HTTP 500 during placement), so this is not a successful end-to-end oracle result. See `/home/ubuntu/perception-v1-evidence/milestone2/oracle_debug/base-fixed/policy-run/result.json`, `policy-run/bolt_to_tray.policy.log`, and `seed-{9000,9001,9002}-actions.jsonl`. Closure overlays and corresponding perceived/GT JSON are at `/home/ubuntu/perception-v1-evidence/milestone2/oracle_debug/base-fixed/seed-{9000,9001,9002}-closure.{png,json}`; seed 9000's overlay was visually checked.
 
-Perception substitutions and the 24-seed post-fix evaluation remain pending: the oracle policy still errors after grasp during placement, so no ablation table or completion-rate gate is reported. No follow-on tasks were run.
+### Placement exception, perception ablations, and transport-state fix
+
+The placement HTTP 500 was traced in `/home/ubuntu/perception-v1-evidence/milestone2/oracle_debug/traceback/seed-9000-policy-traceback.log` to `KeyError: 'hex_m30'` in `PerceivedWorld.seat_pose()` during `SkillController.place_vertical_bolt()`. The debug-only oracle seated-pose map did not contain the inferred SKU key. Seat poses now come from fixture geometry; oracle goal assignment is overridden from evaluator metadata only when the explicit debug flag is enabled. With this fix, oracle `bolt_to_tray` completed seeds 9000, 9001, and 9002 in 155, 317, and 158 steps, with scores 104.5269, 94.2048, and 104.2504, respectively.
+
+One-at-a-time evaluator-only substitutions used seeds 9000–9005, a 240-step cap, and the same policy/executor/action-chunk path. Results by failure stage:
+
+| Mode | Completion | Grasp | Sustained pickup | Suspected drop | Misplaced at cap |
+|---|---:|---:|---:|---:|---:|
+| No substitution | 0/6 | 6/6 | 6/6 | 6/6 | 0/6 |
+| Fixture pose | 0/6 | 6/6 | 6/6 | 6/6 | 0/6 |
+| Part xy | 0/6 | 6/6 | 6/6 | 6/6 | 0/6 |
+| Part z | 0/6 | 6/6 | 6/6 | 1/6 | 5/6 |
+| Bolt axis/yaw | 0/6 | 6/6 | 6/6 | 6/6 | 0/6 |
+| Pose class | 0/6 | 6/6 | 6/6 | 6/6 | 0/6 |
+| Goal seat assignment | 0/6 | 6/6 | 6/6 | 6/6 | 0/6 |
+| Full oracle | 3/6 | 6/6 | 6/6 | 0/6 | 3/6 |
+
+The part-z substitution is the only single estimate that substantially improved transport retention, but it did not complete placement within the cap. The full-oracle washer variants remained misplaced at the cap; the three bolt variants completed.
+
+Closure overlays use fresh wrist-frame inference (the model keypoint circles) and GT projections (crosses); the JSON records 3D perceived-vs-GT values, the estimates used by the controller, and pixel errors:
+
+- `/home/ubuntu/perception-v1-evidence/milestone2/oracle_debug/closure-evidence-v2/seed-9000-closure.png` and `.json`
+- `/home/ubuntu/perception-v1-evidence/milestone2/oracle_debug/closure-evidence-v2/seed-9001-closure.png` and `.json`
+- `/home/ubuntu/perception-v1-evidence/milestone2/oracle_debug/closure-evidence-v2/seed-9002-closure.png` and `.json`
+
+All three overlays were visually checked. For seed 9000 at closure, the perceived part position was 13.72 mm from GT (xy errors -8.66/-10.08 mm; z +3.40 mm); the current-frame center keypoint was 2.20 px from GT. For seed 9001 the part position error was 0.82 mm and center-keypoint error 1.99 px. The nominal-side-view fixture fits were still coarse (20–39 mm xy error on these samples).
+
+Action traces after grasp exposed the placement failure chain. The resting-height prior was being applied again while the part was held: for seed 9000 the policy estimate stayed at z=0.023 m while GT part z rose to about 0.160 m. `SkillController.place_tray()` then computed the in-hand vertical offset from palm height minus this clamped part z, corrupting the release height. This is reachable on the no-oracle path: post-lift wrist re-observations call `_part_estimates()`, whose resting-height correction previously treated a carried bolt/washer as if it were still resting on the table. The part-z oracle substitution avoided the clamp by restoring dynamic GT z at each step, matching its improved retention in the ablation.
+
+`PerceiveExpertPolicy` now captures the perceived part-to-palm rigid transform when the gripper closes and updates the held part pose and bolt points from measured palm FK while the gripper remains closed; it clears the transform on release. The oracle mode keeps using current GT values. A no-oracle v13 smoke then completed seeds 9000 and 9001 (325/152 steps, scores 93.8452/104.8089; 2/2 completion). Seed 9000 held the part for 236/237 transport steps; seed 9001 for 58/61. Smoke evidence: `/home/ubuntu/perception-v1-evidence/milestone2/oracle_debug/carry-offset-smoke/policy-run/result.json`.
+
+### Post-fix full-perception `bolt_to_tray` evaluation
+
+The corrected no-oracle policy completed **22/24** runs (91.7%; mean score 90.12), with the privileged expert completing **22/24** (mean score 95.60) on the identical seeds. Both policy failures were suspected transport drops (9002 and 9106); the expert failures were seed 9102 (`misplaced`) and 9114 (`dropped`). There were no policy HTTP failures or protective stops. The completion gate was met, so the conditional `bolt_and_nut_to_fixture` and six-task mock-pack evaluations were launched.
+
+| Seed | Policy score / success (steps) | Policy failure stage | Expert score / success (steps) | Expert failure |
+|---:|---:|---|---:|---|
+| 9000 | 93.85 / yes (325) | — | 104.53 / yes (155) | — |
+| 9001 | 104.81 / yes (152) | — | 103.89 / yes (162) | — |
+| 9002 | 0.57 / no (1200) | dropped | 104.90 / yes (151) | — |
+| 9003 | 104.43 / yes (156) | — | 103.45 / yes (167) | — |
+| 9100 | 96.26 / yes (275) | — | 105.29 / yes (147) | — |
+| 9101 | 103.89 / yes (162) | — | 103.71 / yes (164) | — |
+| 9102 | 97.34 / yes (255) | — | 4.06 / no (260) | misplaced |
+| 9103 | 103.03 / yes (172) | — | 103.80 / yes (163) | — |
+| 9104 | 90.11 / yes (421) | — | 97.46 / yes (253) | — |
+| 9105 | 102.69 / yes (176) | — | 103.45 / yes (167) | — |
+| 9106 | 3.55 / no (1200) | dropped | 105.29 / yes (147) | — |
+| 9107 | 93.41 / yes (335) | — | 103.54 / yes (166) | — |
+| 9108 | 92.98 / yes (345) | — | 104.62 / yes (154) | — |
+| 9109 | 93.11 / yes (342) | — | 103.54 / yes (166) | — |
+| 9110 | 96.36 / yes (273) | — | 105.39 / yes (146) | — |
+| 9111 | 105.39 / yes (146) | — | 103.80 / yes (163) | — |
+| 9112 | 96.47 / yes (271) | — | 105.39 / yes (146) | — |
+| 9113 | 104.25 / yes (158) | — | 103.45 / yes (167) | — |
+| 9114 | 97.29 / yes (256) | — | 4.07 / no (261) | dropped |
+| 9115 | 93.58 / yes (331) | — | 103.71 / yes (164) | — |
+| 9116 | 94.02 / yes (321) | — | 105.29 / yes (147) | — |
+| 9117 | 104.25 / yes (158) | — | 103.54 / yes (166) | — |
+| 9118 | 87.89 / yes (491) | — | 104.71 / yes (153) | — |
+| 9119 | 103.37 / yes (168) | — | 103.45 / yes (167) | — |
+
+Across 8,089 policy calls, cumulative `/act` time was 81.31 s; mean per-run p95 latency was 45.2 ms (maximum per-run p95 163.6 ms). Each repetition stayed within the 90 s cumulative act budget. Four local v13 workers evaluated six seeds each; the maximum worker wall time was 970.23 s, and summed worker wall time was 3,137.01 s. The expert comparison was reused from the identical-seed v13 run (27.99 s). No Modal resources or external compute charges were used for this evaluation.
+
+Per-run result and evaluator-only diagnostic artifacts are under `/home/ubuntu/perception-v1-evidence/milestone2/oracle_debug/full-perception-24/worker-{0,1,2,3}/policy-run/result.json`, `diagnostics.jsonl`, `bolt_to_tray.policy.log`, and `engine.log`. The same-seed expert rows are in `/home/ubuntu/perception-v1-evidence/milestone2/bolt_to_tray_policy_vs_expert.json`. The diagnostic stream remained evaluator-side; no oracle fields were enabled for this full-perception run.
+
+### Conditional evaluations
+
+Because the full-perception completion rate exceeded 50%, the policy and expert were also run on the same 24 seeds for `bolt_and_nut_to_fixture` and all six mock-pack tasks. The privileged expert results completed in 245.91 s:
+
+| Task | Expert completion | Mean score |
+|---|---:|---:|
+| `bolt_and_nut_to_fixture` | 11/24 | 39.34 |
+| `mock_m24_hole_decoy` | 18/24 | 64.30 |
+| `mock_m36_then_m24` | 24/24 | 80.41 |
+| `mock_washer_over_hole` | 24/24 | 99.74 |
+| `mock_washer_on_standing_bolt` | 24/24 | 89.18 |
+| `mock_bolt_on_washer` | 9/24 | 30.13 |
+| `mock_bolt_standing_tray` | 24/24 | 90.79 |
+
+The expert per-seed results are in `/home/ubuntu/perception-v1-evidence/milestone2/conditional/expert-results.json`. The first policy launch attempt for mock tasks omitted `--task-packs` and the engine rejected those task IDs as unknown; the runner was corrected to load `/submission/infra/mock_tasks`, and the six mock runs were restarted. The corrected policy evaluation workers and their result/log artifacts are under `/home/ubuntu/perception-v1-evidence/milestone2/conditional/`; per-task scores and diagnostics will be appended after these runs complete.

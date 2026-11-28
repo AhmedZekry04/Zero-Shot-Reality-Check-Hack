@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import re
+import traceback
 from types import SimpleNamespace
 from typing import Any
 
@@ -163,6 +164,10 @@ class PerceiveExpertPolicy(Policy):
         self._debug_saved_closures = set()
         self._debug_perceived_part_poses = {}
         self._debug_perceived_bolts = {}
+        self._last_gripper_target = 1.0
+        self._carry_offset = None
+        self._carry_rotation = None
+        self._carry_bolt_offsets = None
 
     def _reset_episode(self, episode_id):
         self.episode_id = episode_id
@@ -182,6 +187,49 @@ class PerceiveExpertPolicy(Policy):
         self._debug_last_gripper = 1.0
         self._debug_perceived_part_poses = {}
         self._debug_perceived_bolts = {}
+        self._last_gripper_target = 1.0
+        self._carry_offset = None
+        self._carry_rotation = None
+        self._carry_bolt_offsets = None
+
+    def _update_carried_part(self, observation):
+        if (self._carry_offset is None or self.world is None or self.target_sku is None
+                or (self.debug_oracle and self.debug_ablation == "oracle")):
+            return
+        self.world.set_joint_state(observation["proprio"]["joint_pos"])
+        palm_pos, palm_rot = self.world.palm()
+        part_pos = palm_pos + palm_rot @ self._carry_offset
+        part_rot = palm_rot @ self._carry_rotation
+        self.last_part_poses[self.target_sku] = (part_pos, part_rot)
+        self.world._part_poses[self.target_sku] = (part_pos, part_rot)
+        if self._carry_bolt_offsets is not None:
+            bolt_points = {
+                key: palm_pos + palm_rot @ offset
+                for key, offset in self._carry_bolt_offsets.items()
+                if key != "axis"
+            }
+            bolt_points["axis"] = palm_rot @ self._carry_bolt_offsets["axis"]
+            bolt_points["centre"] = part_pos
+            self.last_bolts[self.target_sku] = bolt_points
+            self.world._bolts[self.target_sku] = bolt_points
+
+    def _track_gripper_action(self, observation, action):
+        grip = float(action.get("gripper", 1.0))
+        if (self._carry_offset is None and self._last_gripper_target >= 0.5 and grip < 0.5
+                and self.world is not None and self.target_sku in self.last_part_poses):
+            self.world.set_joint_state(observation["proprio"]["joint_pos"])
+            palm_pos, palm_rot = self.world.palm()
+            part_pos, part_rot = self.world.part_pose(self.target_sku)
+            self._carry_offset = palm_rot.T @ (part_pos - palm_pos)
+            self._carry_rotation = palm_rot.T @ part_rot
+            points = self.last_bolts.get(self.target_sku)
+            self._carry_bolt_offsets = None if points is None else {
+                key: palm_rot.T @ value if key == "axis" else palm_rot.T @ (value - palm_pos)
+                for key, value in points.items()
+            }
+        elif self._carry_offset is not None and self._last_gripper_target < 0.5 and grip >= 0.5:
+            self._carry_offset = self._carry_rotation = self._carry_bolt_offsets = None
+        self._last_gripper_target = grip
 
     def _load_part_specs(self):
         records = self.fastener_manifest.get("parts", {})
@@ -224,13 +272,13 @@ class PerceiveExpertPolicy(Policy):
             frames.append((array - MEAN) / STD)
         return self.torch.from_numpy(np.stack(frames)).to(self.device)
 
-    def _infer(self, observation, field, *, wrist_only=False):
+    def _infer(self, observation, field, *, wrist_only=False, update_current=True):
         cameras = ("wrist",) if wrist_only else CAMERAS
         images = self._image_tensor(observation, field, cameras)
         with self.torch.inference_mode():
             logits = self.net(images)
         points, peaks = _decode_heatmaps(logits.float())
-        if wrist_only:
+        if wrist_only and update_current:
             self.current_points[0] = points[0]
             self.current_peaks[0] = peaks[0]
         return points, peaks
@@ -325,6 +373,27 @@ class PerceiveExpertPolicy(Policy):
                         rotation = np.array([[math.cos(yaw), -math.sin(yaw), 0.0],
                                              [math.sin(yaw), math.cos(yaw), 0.0],
                                              [0.0, 0.0, 1.0]])
+            resting_class = None
+            if geometry["shape"] == "bolt" and sku in bolts_out:
+                axis = bolts_out[sku]["tip"] - bolts_out[sku]["head"]
+                vertical_fraction = abs(float(axis[2])) / max(float(np.linalg.norm(axis)), 1e-9)
+                if vertical_fraction < 0.25:
+                    resting_class = 0
+                elif vertical_fraction > 0.75:
+                    resting_class = 1
+            elif geometry["shape"] == "washer":
+                resting_class = 0
+            if resting_class is not None:
+                height = part_resting_height(sku, resting_class, self.part_geometry_data)
+                if height is not None:
+                    delta_z = float(height - center[2])
+                    center = center.copy()
+                    center[2] = height
+                    if sku in bolts_out:
+                        bolts_out[sku] = {
+                            key: value + np.array([0.0, 0.0, delta_z]) if key != "axis" else value
+                            for key, value in bolts_out[sku].items()
+                        }
             poses_out[sku] = (center, rotation)
         if poses_out:
             self.last_part_poses = poses_out
@@ -387,12 +456,6 @@ class PerceiveExpertPolicy(Policy):
                 self.last_part_poses[sku] = (estimate, rotation)
 
     def _seat_poses(self):
-        if self.debug_oracle and self._debug_seated_poses:
-            return {
-                goal["seat"] or "tray": (
-                    lambda target, slot=0, slots=1: self._debug_seated_poses[target.part])
-                for goal in self._debug_oracle_state["goals"]
-            }
         if self.last_fixture is None:
             return {}
         x, y, yaw = self.last_fixture
@@ -420,28 +483,86 @@ class PerceiveExpertPolicy(Policy):
         if not isinstance(oracle, dict):
             raise RuntimeError("oracle debug mode requires harness-provided _debug_oracle data")
         self._debug_oracle_state = oracle
-        if self.target_sku is None:
+        mode = self.debug_ablation
+        modes = {"oracle", "none", "fixture", "part_xy", "part_z", "bolt_axis",
+                 "pose_class", "seat_assignment"}
+        if mode not in modes:
+            raise RuntimeError(f"unknown debug ablation {mode!r}")
+        if mode == "none":
             return
-        name = oracle["sku_to_name"].get(self.target_sku)
-        if name is None:
-            raise RuntimeError(f"oracle has no engine part for SKU {self.target_sku!r}")
-        pose = oracle["part_poses"][name]
-        self.last_part_poses[self.target_sku] = (
-            np.asarray(pose["position"], dtype=np.float64),
-            np.asarray(pose["rotation"], dtype=np.float64),
-        )
-        if name in oracle["bolt_points"]:
-            self.last_bolts[self.target_sku] = {
-                key: np.asarray(value, dtype=np.float64)
-                for key, value in oracle["bolt_points"][name].items()
-            }
-        self.last_fixture = tuple(float(x) for x in oracle["fixture_pose"])
+        self._debug_seats = oracle["seats"]
         self._debug_seated_poses = {
             sku: (np.asarray(value["position"], dtype=np.float64),
                   np.asarray(value["quaternion"], dtype=np.float64))
             for sku, value in oracle["seated_poses"].items()
         }
-        self._debug_seats = oracle["seats"]
+        if mode == "fixture":
+            self.last_fixture = tuple(float(x) for x in oracle["fixture_pose"])
+            return
+        if self.target_sku is None:
+            if mode == "oracle":
+                self.last_fixture = tuple(float(x) for x in oracle["fixture_pose"])
+            return
+        name = oracle["sku_to_name"].get(self.target_sku)
+        if name is None:
+            raise RuntimeError(f"oracle has no engine part for SKU {self.target_sku!r}")
+        truth = oracle["part_poses"][name]
+        truth_pos = np.asarray(truth["position"], dtype=np.float64)
+        truth_rot = np.asarray(truth["rotation"], dtype=np.float64)
+        perceived = self.last_part_poses.get(self.target_sku)
+        points = self.last_bolts.get(self.target_sku)
+        truth_points = {
+            key: np.asarray(value, dtype=np.float64)
+            for key, value in oracle["bolt_points"].get(name, {}).items()
+        }
+        if mode == "oracle":
+            self.last_part_poses[self.target_sku] = (truth_pos, truth_rot)
+            if truth_points:
+                self.last_bolts[self.target_sku] = truth_points
+            self.last_fixture = tuple(float(x) for x in oracle["fixture_pose"])
+        elif mode in {"part_xy", "part_z"} and perceived is not None:
+            pos, rot = np.asarray(perceived[0]).copy(), np.asarray(perceived[1]).copy()
+            delta = np.zeros(3)
+            indices = (0, 1) if mode == "part_xy" else (2,)
+            for index in indices:
+                delta[index] = truth_pos[index] - pos[index]
+                pos[index] = truth_pos[index]
+            self.last_part_poses[self.target_sku] = (pos, rot)
+            if points:
+                self.last_bolts[self.target_sku] = {
+                    key: value + delta if key != "axis" else value
+                    for key, value in points.items()
+                }
+        elif mode == "bolt_axis" and perceived is not None and truth_points and points:
+            pos = np.asarray(perceived[0]).copy()
+            center = np.asarray(points.get("centre", perceived[0]), dtype=np.float64)
+            truth_center = truth_points["centre"]
+            offset = center - truth_center
+            self.last_part_poses[self.target_sku] = (pos, truth_rot)
+            self.last_bolts[self.target_sku] = {
+                key: value + offset if key != "axis" else value
+                for key, value in truth_points.items()
+            }
+        elif mode == "pose_class" and perceived is not None:
+            pos = np.asarray(perceived[0]).copy()
+            self.last_part_poses[self.target_sku] = (pos, truth_rot)
+            if points and truth_points and "axis" in points:
+                predicted_axis = np.asarray(points["axis"], dtype=np.float64).copy()
+                truth_axis = truth_points["axis"]
+                predicted_axis /= max(np.linalg.norm(predicted_axis), 1e-12)
+                class_z = 0.0 if abs(truth_axis[2]) < 0.25 else math.copysign(0.35, truth_axis[2])
+                horiz = predicted_axis.copy()
+                horiz[2] = 0.0
+                horiz /= max(np.linalg.norm(horiz), 1e-12)
+                axis = horiz * math.sqrt(1.0 - class_z * class_z) + np.array([0.0, 0.0, class_z])
+                center = np.asarray(points.get("centre", pos), dtype=np.float64)
+                length = float(np.linalg.norm(points["tip"] - points["head"]))
+                head = center - 0.5 * length * axis
+                tip = center + 0.5 * length * axis
+                self.last_bolts[self.target_sku] = {
+                    **points, "head": head, "under_head": head + 0.012 * axis,
+                    "tip": tip, "axis": axis,
+                }
 
     def _trace_debug_action(self, observation, action):
         oracle = self._debug_oracle_state
@@ -455,6 +576,7 @@ class PerceiveExpertPolicy(Policy):
             "episode_id": observation.get("episode_id"),
             "step": step,
             "oracle_step": oracle["step"],
+            "debug_ablation": self.debug_ablation,
             "sku": self.target_sku,
             "delta": action.get("values"),
             "gripper": action.get("gripper"),
@@ -494,31 +616,84 @@ class PerceiveExpertPolicy(Policy):
         draw = ImageDraw.Draw(frame)
         q = np.asarray(observation["proprio"]["joint_pos"], dtype=np.float64)
         camera_pos, camera_rot, camera_intr = self._wrist_pose(q)
-        points = {
+        predicted_points, predicted_peaks = self._infer(
+            observation, "images", wrist_only=True, update_current=False)
+        truth_points = {
             "center": oracle["part_poses"][name]["position"],
             **{key: value for key, value in oracle["bolt_points"].get(name, {}).items()
                if key in ("head", "tip")},
         }
-        key_colors = {"center": "red", "head": "orange", "tip": "yellow"}
-        for key, world in points.items():
+        truth_colors = {"center": "red", "head": "orange", "tip": "yellow"}
+        predicted_colors = {"center": "lime", "head": "cyan", "tip": "blue"}
+        projected_truth, current_keypoints, keypoint_errors = {}, {}, {}
+        indices = {}
+        for key in ("center", "head", "tip"):
+            index = self.keypoint_index.get(f"part:{self.target_sku}:{key}")
+            if index is None:
+                continue
+            indices[key] = index
+            pixel = predicted_points[0, index]
+            current_keypoints[key] = {
+                "xy": pixel.astype(float).tolist(),
+                "peak": float(predicted_peaks[0, index]),
+            }
+        for key, world in truth_points.items():
             projection = project_world(np.asarray(world), camera_pos, camera_rot, camera_intr)
             if projection is None:
                 continue
             x, y = projection[0]
-            draw.line((x - 7, y, x + 7, y), fill=key_colors[key], width=2)
-            draw.line((x, y - 7, x, y + 7), fill=key_colors[key], width=2)
-        indices = [self.keypoint_index.get(f"part:{self.target_sku}:{key}")
-                   for key in ("center", "head", "tip")]
-        colors = ("lime", "cyan", "blue")
-        for index, color in zip(indices, colors):
-            if index is None:
-                continue
-            x, y = self.current_points[0, index]
-            draw.ellipse((x - 4, y - 4, x + 4, y + 4), outline=color, width=2)
+            projected_truth[key] = [float(x), float(y)]
+            draw.line((x - 7, y, x + 7, y), fill=truth_colors[key], width=2)
+            draw.line((x, y - 7, x, y + 7), fill=truth_colors[key], width=2)
+            if key in indices:
+                px, py = predicted_points[0, indices[key]]
+                draw.ellipse((px - 4, py - 4, px + 4, py + 4),
+                             outline=predicted_colors[key], width=2)
+                keypoint_errors[key] = float(np.linalg.norm(
+                    np.asarray([px, py]) - np.asarray([x, y])))
+        draw.rectangle((4, 4, 525, 22), fill="black")
+        draw.text((8, 7), "GT cross: center/head/tip red/orange/yellow; model circles lime/cyan/blue",
+                  fill="white")
         path = self.debug_dir / f"seed-{seed}-closure.png"
         frame.save(path)
         perceived_pose = self._debug_perceived_part_poses.get(self.target_sku)
         perceived_bolts = self._debug_perceived_bolts.get(self.target_sku)
+        ground_truth_pose = oracle["part_poses"][name]
+        truth_position = np.asarray(ground_truth_pose["position"], dtype=np.float64)
+        perceived_position = (None if perceived_pose is None else
+                              np.asarray(perceived_pose[0], dtype=np.float64))
+        pose_error = None
+        if perceived_pose is not None:
+            relative_rotation = np.asarray(perceived_pose[1]) @ np.asarray(ground_truth_pose["rotation"]).T
+            cosine = np.clip((np.trace(relative_rotation) - 1.0) / 2.0, -1.0, 1.0)
+            pose_error = {
+                "position_xyz_mm": ((perceived_position - truth_position) * 1000.0).tolist(),
+                "position_norm_mm": float(np.linalg.norm(perceived_position - truth_position) * 1000.0),
+                "rotation_deg": float(math.degrees(math.acos(cosine))),
+            }
+        fixture_truth = np.asarray(oracle["fixture_pose"], dtype=np.float64)
+        fixture_error = None
+        if self.last_fixture is not None:
+            fixture_estimate = np.asarray(self.last_fixture, dtype=np.float64)
+            yaw_error = (fixture_estimate[2] - fixture_truth[2] + math.pi) % (2 * math.pi) - math.pi
+            fixture_error = {
+                "xy_mm": float(np.linalg.norm(fixture_estimate[:2] - fixture_truth[:2]) * 1000.0),
+                "yaw_deg": float(math.degrees(yaw_error)),
+            }
+        predicted_goal = None
+        if self.world is not None and self.world.task.goals:
+            goal = self.world.task.goals[0]
+            predicted_goal = {"seat": goal.seat, "pose": goal.pose}
+        goal_truth = next((value for value in oracle["goals"] if value["part"] == self.target_sku), None)
+        axis_error = None
+        if perceived_bolts is not None and name in oracle["bolt_points"]:
+            perceived_axis = perceived_bolts["tip"] - perceived_bolts["head"]
+            truth_axis = np.asarray(oracle["bolt_points"][name]["tip"]) - np.asarray(
+                oracle["bolt_points"][name]["head"])
+            perceived_axis /= max(float(np.linalg.norm(perceived_axis)), 1e-12)
+            truth_axis /= max(float(np.linalg.norm(truth_axis)), 1e-12)
+            axis_error = float(math.degrees(math.acos(np.clip(perceived_axis @ truth_axis, -1.0, 1.0))))
+        used_pose = self.last_part_poses.get(self.target_sku)
         closure = {
             "seed": seed,
             "episode_id": observation.get("episode_id"),
@@ -526,14 +701,28 @@ class PerceiveExpertPolicy(Policy):
             "sku": self.target_sku,
             "perceived_part_pose": None if perceived_pose is None else {
                 "position": perceived_pose[0].tolist(), "rotation": perceived_pose[1].tolist()},
-            "ground_truth_part_pose": oracle["part_poses"][name],
+            "ground_truth_part_pose": ground_truth_pose,
             "perceived_bolt_points": None if perceived_bolts is None else {
                 key: value.tolist() for key, value in perceived_bolts.items()},
             "ground_truth_bolt_points": oracle["bolt_points"].get(name),
-            "projected_ground_truth_keypoints": {
-                key: project_world(np.asarray(world), camera_pos, camera_rot, camera_intr)[0].tolist()
-                for key, world in points.items()
-                if project_world(np.asarray(world), camera_pos, camera_rot, camera_intr) is not None
+            "projected_ground_truth_keypoints": projected_truth,
+            "perceived_closure_keypoints": current_keypoints,
+            "closure_keypoint_error_px": keypoint_errors,
+            "perceived_vs_ground_truth": {
+                "part_pose": pose_error,
+                "bolt_axis_deg": axis_error,
+                "fixture_pose": fixture_error,
+                "goal_assignment": {
+                    "perceived": predicted_goal,
+                    "ground_truth": None if goal_truth is None else {
+                        "seat": goal_truth["seat"], "pose": goal_truth["pose"], "on": goal_truth["on"]},
+                    "seat_match": None if goal_truth is None or predicted_goal is None
+                    else predicted_goal["seat"] == goal_truth["seat"],
+                },
+                "policy_part_pose_used": None if used_pose is None else {
+                    "position": np.asarray(used_pose[0]).tolist(),
+                    "rotation": np.asarray(used_pose[1]).tolist(),
+                },
             },
         }
         with (self.debug_dir / f"seed-{seed}-closure.json").open("w") as stream:
@@ -568,6 +757,9 @@ class PerceiveExpertPolicy(Policy):
             self.current_points, self.current_peaks, CAMERAS, poses)
         part_poses, bolts = self._part_estimates(
             self.current_points, self.current_peaks, CAMERAS, poses)
+        if not initial and self._refine_count:
+            self._refine_target_from_wrist(poses)
+            part_poses, bolts = dict(self.last_part_poses), dict(self.last_bolts)
         if self.debug_oracle:
             self._debug_perceived_part_poses = {
                 sku: (np.asarray(value[0]).copy(), np.asarray(value[1]).copy())
@@ -577,9 +769,6 @@ class PerceiveExpertPolicy(Policy):
                 sku: {key: np.asarray(value).copy() for key, value in points.items()}
                 for sku, points in bolts.items()
             }
-        if not initial and self._refine_count:
-            self._refine_target_from_wrist(poses)
-            part_poses, bolts = dict(self.last_part_poses), dict(self.last_bolts)
         if self.debug_oracle and self.target_sku is not None:
             self._apply_debug_oracle(observation)
             part_poses, bolts = dict(self.last_part_poses), dict(self.last_bolts)
@@ -617,7 +806,7 @@ class PerceiveExpertPolicy(Policy):
                 distance += 0.03
             return distance
 
-        seat = min(candidates, key=goal_cost)
+        seat = ("tray" if "tray" in instruction else min(candidates, key=goal_cost))
         pose = "standing" if any(word in instruction for word in ("stand", "upright", "vertical")) else "lying"
         if self.part_geometry_data[sku]["shape"] == "bolt":
             head = self._triangulate(f"part:{sku}:head", self.goal_points, self.goal_peaks,
@@ -665,7 +854,16 @@ class PerceiveExpertPolicy(Policy):
         self.target_sku = sku
         self._apply_debug_oracle(observation)
         goals_seat, pose = self._goal_target(sku, str(observation.get("instruction", "")))
-        goal = SimpleNamespace(part=sku, seat=goals_seat, pose=pose, on=None)
+        goal_on = None
+        if self.debug_oracle and self.debug_ablation in {"oracle", "seat_assignment"}:
+            goal_truth = next(
+                (value for value in self._debug_oracle_state["goals"] if value["part"] == sku),
+                None,
+            )
+            if goal_truth is None:
+                raise RuntimeError(f"oracle has no goal assignment for SKU {sku!r}")
+            goals_seat, pose, goal_on = goal_truth["seat"], goal_truth["pose"], goal_truth["on"]
+        goal = SimpleNamespace(part=sku, seat=goals_seat, pose=pose, on=goal_on)
         seat_poses = self._seat_poses()
         seat_specs = {name: SimpleNamespace(
             kind=("tray" if name == "tray" else
@@ -699,7 +897,7 @@ class PerceiveExpertPolicy(Policy):
         self.skills = self.controller.execute(goals)
         return next(self.skills)
 
-    def act(self, obs: dict[str, Any]) -> dict[str, Any]:
+    def _act(self, obs: dict[str, Any]) -> dict[str, Any]:
         if obs.get("episode_id") != self.episode_id:
             self._reset_episode(obs.get("episode_id"))
         if self.debug_oracle:
@@ -729,9 +927,24 @@ class PerceiveExpertPolicy(Policy):
                 self.world._bolts.update(self.last_bolts)
                 self.world.fixture_pose = self.last_fixture
                 self.world._seat_poses.update(self._seat_poses())
+        self._update_carried_part(obs)
         try:
             action = self.skills.send(obs)
         except StopIteration:
             self.executor.done = True
             action = {"type": "joint_delta", "values": [0.0] * 6, "gripper": 1.0}
+        self._track_gripper_action(obs, action)
         return self._trace_debug_action(obs, action)
+
+    def act(self, obs: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return self._act(obs)
+        except Exception:
+            if self.debug_oracle and self.debug_dir is not None:
+                oracle = obs.get("_debug_oracle") or {}
+                seed = oracle.get("seed", "unknown")
+                path = self.debug_dir / f"seed-{seed}-policy-traceback.log"
+                with path.open("a") as stream:
+                    stream.write(f"episode_id={obs.get('episode_id')} step={obs.get('step')}\n")
+                    traceback.print_exc(file=stream)
+            raise
