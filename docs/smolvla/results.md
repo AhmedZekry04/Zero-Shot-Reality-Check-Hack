@@ -4,9 +4,9 @@
 
 - Branch: `devin/1795877809-smolvla` (PR base: `dev`).
 - Reference: authoritative contestant pack `a4979fcf6edbb147c6e76ac9f7c1f22112e00589` (v13), and team harness commit `46885d9`. The reference worktree is read-only input; neither privileged code nor benchmark fixtures are part of the submission policy.
-- Training source: pinned synthetic expert, disjoint `train_*` tasks, seeds 25000+. Disable expert noise so actions are the exact requested command, not shifted measured positions. Store live and goal camera triplets in wrist/left/right order. The Phase 1 real-robot dataset is not used.
-- Model: pretrained `lerobot/smolvla_base@5e8d12a`, UR12e 7-D features, new state/action normalization, 16-step training horizon, eight-step execution prefix, frozen vision/expert-only BF16 fine-tuning. Goal pixels are retained but not used by this baseline.
-- Images are stored at 224×224 and resized to 256×256 before the vision encoder so its 16×16 patch grid is divisible by the connector's pixel-shuffle factor of four.
+- Training source: all **90 real episodes / 22,410 frames** in `w3joe/reality-check-dataset` LeRobot v3.0 at `39a058fa0a71ab0ae60dbdc14a83bab9e4964551`, 20 Hz. The local copy, current `v3.0` tag, and `main` resolve to this revision; the pack describes a 93-episode MIT dataset, but this downloadable v3.0 has 90 episodes and no Hub license field. No synthetic or benchmark episodes enter this baseline.
+- Arm labels are **achieved-motion proxies**, not recorded commands: subtract consecutive same-episode measured joint positions, clip to ±0.05 rad, and preserve the recorded gripper target. The audit found zero difference between the source arm labels and the next measured positions on nonterminal rows, **310 clipped frames / 314 clipped joint values**, max raw delta **0.08118 rad**, and **90 terminal zero-delta holds**.
+- Model: pretrained `lerobot/smolvla_base@5e8d12a`, 7-D features, fresh state/action statistics, 16-step horizon and eight-step execution prefix. BF16, frozen vision/expert-only, seed 2026, batch 8, LR 1e-4, up to 3,500 updates or 90 minutes on A100. The original 640×360 wrist/left/right videos and task strings are preserved; the model pads/resizes to 256×256. No goals are available in the real dataset or used in this baseline.
 - Evaluation: public tasks and six mock tasks, seeds 9000–9003, official engine v2 points, 1,200 steps and 90 s act-request budget. Estimate = 25% public mean + 75% mock mean; this is **not** an actual hidden leaderboard score. Shorter evaluations are plumbing checks.
 
 ## Runs
@@ -14,12 +14,10 @@
 | Run | Training | Full public score | Full mock score | Weighted mock proxy | Status |
 |---|---|---:|---:|---:|---|
 | Base example | Unadapted; six outputs, closed gripper | — | — | — | Attached-pack diagnostic: protective stop on step 1 |
-| UR12e smoke | 200 updates; up to 8 demonstration episodes | — | — | — | Pending |
-| UR12e baseline | Full successful synthetic demo set | — | — | — | Pending |
+| Synthetic plumbing smoke | 200 updates on 8 episodes | — | — | — | Attached starter `ALL PASS`; not the comparison baseline |
+| Real-data UR12e baseline | All 90 episodes, achieved-motion proxies | — | — | — | Training on A100 |
 
-Old-engine demonstrations, including `v13-synthetic-r2/demos`, are excluded: the home pose, tool and wrist camera orientation, spawn region, and safety model changed. The baseline collects new exact-command samples on the dedicated `smolvla-ur12e-data-1795877809` volume and checks source and conversion receipts for the attached pack revision.
-
-The smoke collection yielded **12 successful episodes / 5,544 frames**; the smoke conversion retained **8 episodes / 3,776 frames**. The 25000–25003 baseline collection yielded **43 successful episodes / 19,358 frames**. The first GPU smoke reached the vision connector but failed before an optimizer update: the 224-pixel input produced a 14×14 patch grid incompatible with its pixel shuffle. The retry increases only the model input size; the same dataset is reused.
+The earlier synthetic collection provided 12 successful episodes / 5,544 frames for a smoke and a separate 43-episode / 19,358-frame set. Neither is used in the real baseline. Follow-up collection and broader synthetic conversion were stopped when the team switched strategy; no hyperparameter sweep was launched. The first GPU smoke failed on the vision connector because its 224-pixel input gave a 14×14 patch grid incompatible with a shuffle factor of four. Changing only the model input to 256 resolved that failure on the explicit A100 retry: 200 updates in 68.37 s end to end, 2,217.8 MiB peak PyTorch GPU allocation, estimated $0.0399 GPU-only. It reached the attached starter's `ALL PASS` and ran 120 steps on `bolt_to_tray` seed 9000 without a protective stop: 0.0 points, 252.9/255.4/268.9 ms mean/p50/p95, 1,977 MiB sandbox VRAM peak on A10. [Synthetic smoke](https://modal.com/apps/zeroshot/main/ap-F94X8JddhjnmADiGEfLvO7).
 
 ### Attached-pack unadapted diagnostic
 
@@ -33,7 +31,7 @@ The smoke collection yielded **12 successful episodes / 5,544 frames**; the smok
 
 - **Engine and scoring:** the attachment was extracted and verified. Local Docker image `rc-engine:a4979fc`; Modal loads the attached engine, runner, and checks into the pinned v13 runtime. Scoring uses the official implementation.
 - **Action/API:** schema 3; six commanded joint deltas plus absolute gripper, at most 16 actions. The adapter tracks applied commands from the new HOME, constrains J1/J3 and joint origins, and limits estimated flange travel to 14 mm per control step. This is a commanded-motion envelope, not a guarantee against physical stops.
-- **Training/eval isolation:** training uses the disjoint `train_*` pack; the six mock tasks loaded and reset in the attached engine at all four held-out seeds, with no initial arm safety violations. A headless expert check at seed 25000 completed one multi-nut, one standing-bolt, and one washer-over-hole episode without protective stops; one insert-decoy task timed out with partial credit and no stop.
+- **Training/eval isolation:** real-world training uses no simulated benchmark definitions or seeds; the six mock tasks loaded and reset in the attached engine at all four held-out seeds, with no initial arm safety violations.
 - **Packaging and runtime:** offline checkpoint and local VLM/tokenizer paths; no privileged data at inference. The attached starter's `ALL PASS` self-test, full closed-loop score, and judged-hardware performance remain release gates.
 
 ## Reproduce
@@ -42,13 +40,8 @@ Create a separate worktree on the SmolVLA branch and a detached reference worktr
 
 ```sh
 docker build -t rc-engine:a4979fc "$RC_BUNDLE/engine"
-modal run -d smolvla/modal_run.py::prepare --smoke --output /path/to/smoke.json
 modal run -d smolvla/modal_run.py::initial --output /path/to/initial.json
-modal run -d smolvla/modal_run.py::prepare --tag a4979fc-baseline-data-r1 \
-  --first 25000 --last 25003 --shard-size 2
-modal run -d smolvla/modal_run.py::experiment --data-tag a4979fc-baseline-data-r1 --tag a4979fc-baseline-r1 \
-  --steps 15000 --max-seconds 5400 --episode-limit 0 \
-  --seeds 9000-9003 --max-steps 0 --tasks '' --output /path/to/baseline.json
+SMOLVLA_TRAIN_GPU=A100 modal run -d smolvla/modal_run.py::real_baseline --output /path/to/baseline.json
 ```
 
-Model weights and training metadata are kept on `smolvla-ur12e-models-1795877809`. GPU-only cost estimates use the advertised Modal rate and do not include CPU, RAM, idle container time or storage. Do not publish or submit without team approval.
+Model weights and training metadata are kept on `smolvla-ur12e-models-1795877809`. The run logs estimated training compute (GPU, requested CPU and RAM) separately from GPU-only cost; neither includes startup/idle, storage, data conversion, or evaluation, and neither is an invoice total. Do not publish or submit without team approval.

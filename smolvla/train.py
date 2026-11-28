@@ -1,10 +1,11 @@
-"""Fine-tune the pretrained SmolVLA expert on exact commanded UR12e deltas."""
+"""Fine-tune the pretrained SmolVLA expert on seven-dimensional UR12e actions."""
 
 import argparse
 import json
 import random
 import shutil
 import time
+from functools import partial
 from pathlib import Path
 
 import torch
@@ -15,16 +16,21 @@ from lerobot.policies.smolvla.processor_smolvla import make_smolvla_pre_post_pro
 from torch.utils.data import DataLoader
 
 from smolvla.data import FPS, LIVE_KEYS, REPO_ID, SIZE
+from smolvla.real_data import CAMERA_KEYS as REAL_CAMERAS, REPO_ID as REAL_REPO
 
 CHUNK = 16
 MODEL_IMAGE_SIZE = 256
-TRAIN_KEYS = ("task", "observation.state", "action", "action_is_pad", *LIVE_KEYS)
+TRAIN_KEYS = ("task", "observation.state", "action", "action_is_pad")
 
 
-def collate(samples):
+def collate(samples, camera_keys=LIVE_KEYS):
     from torch.utils.data import default_collate
 
-    return default_collate([{key: sample[key] for key in TRAIN_KEYS} for sample in samples])
+    return default_collate([
+        {**{key: sample[key] for key in TRAIN_KEYS},
+         **{name: sample[key] for name, key in zip(LIVE_KEYS, camera_keys, strict=True)}}
+        for sample in samples
+    ])
 
 
 def train(data: Path, base: Path, output: Path, steps: int, batch: int, workers: int,
@@ -36,12 +42,15 @@ def train(data: Path, base: Path, output: Path, steps: int, batch: int, workers:
     torch.manual_seed(seed)
     torch.set_float32_matmul_precision("high")
     output.mkdir(parents=True, exist_ok=False)
+    real = (data / "real_conversion.json").is_file()
+    camera_keys = REAL_CAMERAS if real else LIVE_KEYS
     dataset = LeRobotDataset(
-        REPO_ID, root=data, video_backend="pyav", return_uint8=True,
+        REAL_REPO if real else REPO_ID, root=data, video_backend="pyav", return_uint8=True,
         delta_timestamps={"action": [offset / FPS for offset in range(CHUNK)]},
     )
     loader = DataLoader(dataset, batch_size=batch, shuffle=True, num_workers=workers,
-                        pin_memory=True, persistent_workers=workers > 0, collate_fn=collate)
+                        pin_memory=True, persistent_workers=workers > 0,
+                        collate_fn=partial(collate, camera_keys=camera_keys))
     config = PreTrainedConfig.from_pretrained(base, local_files_only=True)
     config.device = "cuda"
     config.vlm_model_name = str(base / "vlm")
@@ -51,7 +60,8 @@ def train(data: Path, base: Path, output: Path, steps: int, batch: int, workers:
     config.freeze_vision_encoder = config.train_expert_only = True
     config.input_features = {
         "observation.state": PolicyFeature(FeatureType.STATE, (7,)),
-        **{key: PolicyFeature(FeatureType.VISUAL, (3, SIZE, SIZE)) for key in LIVE_KEYS},
+        **{key: PolicyFeature(FeatureType.VISUAL, (3, 360, 640) if real else (3, SIZE, SIZE))
+           for key in LIVE_KEYS},
     }
     config.output_features = {"action": PolicyFeature(FeatureType.ACTION, (7,))}
     stats = {key: dataset.meta.stats[key] for key in ("observation.state", "action")}

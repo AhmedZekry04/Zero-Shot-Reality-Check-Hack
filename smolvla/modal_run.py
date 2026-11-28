@@ -6,6 +6,8 @@ import re
 import shutil
 import subprocess
 import sys
+import time
+from collections import Counter
 from pathlib import Path
 
 import modal
@@ -179,30 +181,71 @@ def convert_data(tag: str, episode_limit: int) -> str:
     return name
 
 
-@app.function(gpu=["H100", "A100"], cpu=8, memory=49152, timeout=7800, block_network=True,
+@app.function(cpu=4, memory=12288, timeout=2700, volumes={str(ARTIFACTS): data_volume})
+def real_dataset(tag: str = "a4979fc-real-v3") -> dict:
+    from huggingface_hub import snapshot_download
+
+    from smolvla.real_data import REPO_ID, REVISION, adapt
+
+    target = ARTIFACTS / valid_tag(tag) / "lerobot"
+    receipt = target / "real_conversion.json"
+    if receipt.is_file():
+        report = json.loads(receipt.read_text())
+        if report["revision"] != REVISION:
+            raise ValueError(f"unexpected real dataset revision: {report['revision']}")
+        return report
+    scratch = Path("/scratch/smolvla-real-dataset")
+    snapshot_download(REPO_ID, repo_type="dataset", revision=REVISION, token=False, local_dir=scratch,
+                      allow_patterns=["README.md", "data/**", "meta/**", "videos/**"])
+    report = adapt(scratch)
+    shutil.copytree(scratch, target, ignore=shutil.ignore_patterns(".cache"))
+    data_volume.commit()
+    print(json.dumps(report), flush=True)
+    return report
+
+
+@app.function(gpu=os.environ.get("SMOLVLA_TRAIN_GPU") or ["H100", "A100"],
+              cpu=8, memory=49152, timeout=7800, block_network=True,
               volumes={"/smolvla-data": data_volume.with_mount_options(read_only=True),
                        "/smolvla-models": model_volume})
 def train_model(data_tag: str, dataset: str, tag: str, steps: int, batch: int,
                 lr: float, max_seconds: int) -> dict:
+    import torch
+
+    started = time.monotonic()
+    print(f"Training on {torch.cuda.get_device_name()}; dataset={data_tag}/{dataset}", flush=True)
     models = Path("/smolvla-models")
     target = models / valid_tag(tag)
     if target.exists():
         raise FileExistsError(target)
     source = ARTIFACTS / valid_tag(data_tag) / valid_tag(dataset)
-    if json.loads((source / "conversion.json").read_text()).get("contestant_pack") != PACK_REVISION:
+    real_receipt = source / "real_conversion.json"
+    real = json.loads(real_receipt.read_text()) if real_receipt.is_file() else None
+    if real is not None:
+        from smolvla.real_data import REVISION
+
+        if real["revision"] != REVISION:
+            raise ValueError(f"unexpected real dataset revision: {real['revision']}")
+    elif json.loads((source / "conversion.json").read_text()).get("contestant_pack") != PACK_REVISION:
         raise ValueError(f"stale training dataset: {source}; use a new tag")
     scratch = Path("/scratch/smolvla-train")
     shutil.copytree(source, scratch / "data")
     run_python("-m", "smolvla.train", "--data", str(scratch / "data"), "--base", str(models / "base"),
                "--output", str(scratch / "out"), "--steps", str(steps), "--batch", str(batch),
                "--learning-rate", str(lr), "--max-seconds", str(max_seconds),
+               *(("--workers", "2") if real is not None else ()),
                env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
     training = scratch / "out" / "training.json"
     result = json.loads(training.read_text())
+    if real is not None:
+        result["data"] = real
     gpu = result["gpu"]
     rate = 0.001097 if "H100" in gpu else (0.000694 if "80GB" in gpu else 0.000583)
     result["estimated_gpu_usd"] = round(rate * result["train_seconds"], 4)
     result["gpu_rate_usd_per_second"] = rate
+    billed_seconds = time.monotonic() - started
+    result["estimated_modal_compute_usd"] = round(billed_seconds * (rate + 8 * 0.0000131 + 48 * 0.00000222), 4)
+    result["estimated_modal_compute_seconds"] = round(billed_seconds, 2)
     training.write_text(json.dumps(result, indent=2) + "\n")
     shutil.copytree(scratch / "out", target)
     model_volume.commit()
@@ -242,7 +285,7 @@ def selftest(tag: str) -> None:
 
 @app.function(gpu=["L4", "A10G"], cpu=4, memory=16384, timeout=2700, max_containers=8,
               block_network=True, volumes={str(ARTIFACTS): model_volume.with_mount_options(read_only=True)})
-def eval_task(tag: str, task: str, seeds: str, max_steps: int, prefix: int) -> dict:
+def eval_task(tag: str, task: str, seeds: str, max_steps: int, prefix: int, trace: bool = False) -> dict:
     import infra.eval as harness
     from infra.modal_eval import run_harness, setup
     from rc_runner.practice import act_timing
@@ -269,20 +312,62 @@ def eval_task(tag: str, task: str, seeds: str, max_steps: int, prefix: int) -> d
         (weights / "inference.json").write_text(json.dumps({"prefix": prefix}))
     os.environ["MUJOCO_GL"] = "egl"
     act_ms = []
+    stops = {}
+    frames = {}
     run_episode = harness.run_episode
+    engine_client = harness.EngineClient
+
+    class StopRecordingClient(engine_client):
+        def record_frame(self, response, step):
+            if self.trace is not None:
+                images = response["observation"].get("images") or {}
+                if "left" in images:
+                    self.trace[step] = images["left"]
+
+        trace = None
+
+        def reset(self, *args, **kwargs):
+            response = super().reset(*args, **kwargs)
+            self.record_frame(response, 0)
+            return response
+
+        def step(self, *args, **kwargs):
+            response = super().step(*args, **kwargs)
+            if stop := (response.get("info") or {}).get("protective_stop"):
+                self.last_stop = stop
+            step = response.get("step", 0)
+            if self.trace is not None and (step in (200, 600) or response.get("done")):
+                self.record_frame(response, step)
+            return response
 
     def capture(*args, **kwargs):
+        client = kwargs["engine"]
+        client.last_stop = None
+        client.trace = {} if trace else None
         result = run_episode(*args, **kwargs)
         act_ms.extend(result.act_ms)
+        if client.last_stop is not None:
+            stops[result.seed] = client.last_stop
+        if client.trace is not None:
+            frames[result.seed] = client.trace
+            client.trace = None
         return result
 
     harness.run_episode = capture
+    harness.EngineClient = StopRecordingClient
     try:
         result = run_harness(repo, weights, task, seeds, max_steps or None, Path("/scratch/smolvla-logs"))
     finally:
         harness.run_episode = run_episode
+        harness.EngineClient = engine_client
+    for row in result["episodes"]:
+        if row["end_reason"] == "protective_stop" and row["seed"] in stops:
+            row["protective_stop"] = stops[row["seed"]]
+            print(f"{task} seed={row['seed']} protective_stop={row['protective_stop']}", flush=True)
     result["act"] = {**act_timing(act_ms), "mean_ms": sum(act_ms) / len(act_ms) if act_ms else None}
     result["act_samples_ms"] = act_ms
+    if trace:
+        result["frames"] = frames
     return result
 
 
@@ -317,10 +402,24 @@ def evaluate(tag: str, seeds: str, max_steps: int, tasks: str, prefix: int, outp
         "p50_ms": latencies[(len(latencies) - 1) // 2] if latencies else None,
         "p95_ms": latencies[(95 * len(latencies) - 1) // 100] if latencies else None,
     }
+    summaries = {}
+    for name, group in (("public", PUBLIC), ("mock", MOCK)):
+        rows = [row for task in group if task in by_task for row in by_task[task]["episodes"]]
+        quality = [row["quality"] for row in rows if row["quality"] is not None]
+        memory = [by_task[task]["sandbox_peak_gpu_mib"] for task in group
+                  if task in by_task and by_task[task]["sandbox_peak_gpu_mib"] is not None]
+        if rows:
+            summaries[name] = {"repetitions": len(rows), "successes": sum(row["success"] for row in rows),
+                               "mean_precision": mean(quality) if quality else None,
+                               "mean_steps": mean(row["steps"] for row in rows),
+                               "end_reasons": dict(Counter(row["end_reason"] or row["failure_code"]
+                                                           or ("success" if row["success"] else "failed")
+                                                           for row in rows)),
+                               "peak_sandbox_gpu_mib": max(memory, default=None)}
     report = {"tag": tag, "contestant_pack": PACK_REVISION, "seeds": seeds, "max_steps": max_steps or 1200,
               "prefix": 1 if tag == "base-example" else prefix or 8,
               "public_points": public, "mock_points": mock, "estimated_overall_mock_proxy": estimate,
-              "act": timings, "tasks": by_task}
+              "act": timings, "summaries": summaries, "tasks": by_task}
     if output:
         Path(output).write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps({key: value for key, value in report.items() if key != "tasks"}), flush=True)
@@ -334,6 +433,7 @@ def experiment(data_tag: str = "a4979fc-exact-r2", tag: str = "a4979fc-exact-r2-
                output: str = "", evaluate_only: bool = False, prefix: int = 0) -> None:
     if not evaluate_only:
         dataset = convert_data.remote(data_tag, episode_limit)
+        print(f"Dataset ready: {data_tag}/{dataset}; requesting training", flush=True)
         result = train_model.remote(data_tag, dataset, tag, steps, batch, lr, max_seconds)
         print(json.dumps(result), flush=True)
     selftest.remote(tag)
@@ -345,3 +445,33 @@ def initial(output: str = "", seeds: str = "9000", max_steps: int = 120,
             tasks: str = "bolt_to_tray") -> None:
     stage_models.remote()
     evaluate("base-example", seeds, max_steps, tasks, 0, output)
+
+
+@app.local_entrypoint()
+def real_baseline(tag: str = "a4979fc-real-baseline-r1", data_tag: str = "a4979fc-real-v3",
+                  output: str = "", steps: int = 3500, max_seconds: int = 5400,
+                  evaluate_only: bool = False) -> None:
+    if not evaluate_only:
+        data = real_dataset.remote(data_tag)
+        print(f"Real dataset ready: {json.dumps(data)}", flush=True)
+        training = train_model.remote(data_tag, "lerobot", tag, steps, 8, 1e-4, max_seconds)
+        print(f"Real baseline training: {json.dumps(training)}", flush=True)
+        if output:
+            Path(output).with_suffix(".training.json").write_text(json.dumps(training, indent=2) + "\n")
+    selftest.remote(tag)
+    evaluate(tag, "9000-9003", 0, "", 8, output)
+
+
+@app.local_entrypoint()
+def inspect_rollouts(output: str, tag: str = "a4979fc-real-baseline-r1") -> None:
+    from base64 import b64decode
+
+    destination = Path(output)
+    destination.mkdir(parents=True, exist_ok=True)
+    tasks = ("bolt_to_tray", "mock_bolt_standing_tray")
+    for report in eval_task.starmap([(tag, task, "9000", 0, 8, True) for task in tasks], order_outputs=False):
+        task = next(iter(report["tasks"]))
+        for seed, trace in report.pop("frames").items():
+            for step, jpg in trace.items():
+                (destination / f"{task}-{seed}-{step:04d}.jpg").write_bytes(b64decode(jpg))
+        (destination / f"{task}.json").write_text(json.dumps(report, indent=2) + "\n")

@@ -31,15 +31,19 @@ def format_chunk(actions: torch.Tensor, prefix: int) -> dict:
     ]}
 
 
-def image_tensor(encoded: str) -> torch.Tensor:
+def image_tensor(encoded: str, pad: bool = True) -> torch.Tensor:
     with Image.open(io.BytesIO(base64.b64decode(encoded, validate=True))) as image:
         if image.format != "JPEG" or image.size != (640, 360):
             raise ValueError("expected a 640x360 JPEG")
-        padded = ImageOps.pad(image.convert("RGB"), (SIZE, SIZE), method=Image.Resampling.BILINEAR)
-        return torch.from_numpy(np.array(padded)).permute(2, 0, 1).contiguous()
+        rgb = image.convert("RGB")
+        if pad:
+            rgb = ImageOps.pad(rgb, (SIZE, SIZE), method=Image.Resampling.BILINEAR)
+        return torch.from_numpy(np.array(rgb)).permute(2, 0, 1).contiguous()
 
 
 class UR12eSmolVLA(Policy):
+    pad_input = True
+
     def load(self) -> None:
         from lerobot.configs import PreTrainedConfig
         from lerobot.policies import make_pre_post_processors
@@ -71,7 +75,9 @@ class UR12eSmolVLA(Policy):
         self.memo = None
         self.target = HOME_Q.copy()
         self.pending = []
-        zero = torch.zeros((3, SIZE, SIZE), dtype=torch.uint8)
+        input_shape = config.input_features[LIVE_KEYS[0]].shape
+        self.pad_input = tuple(input_shape[-2:]) == (SIZE, SIZE)
+        zero = torch.zeros(input_shape, dtype=torch.uint8)
         self.predict({"observation.state": torch.zeros(7), "task": "Pick up the bolt.",
                       **dict.fromkeys(LIVE_KEYS, zero)}, "warmup", 0)
         self.policy.reset()
@@ -105,7 +111,7 @@ class UR12eSmolVLA(Policy):
         frame = {
             "observation.state": torch.tensor([*proprio["joint_pos"], proprio["gripper"]], dtype=torch.float32),
             "task": obs["instruction"],
-            **{key: image_tensor(obs["images"][view]) for key, view in zip(LIVE_KEYS, CAMERAS)},
+            **{key: image_tensor(obs["images"][view], self.pad_input) for key, view in zip(LIVE_KEYS, CAMERAS)},
         }
         action = self.predict(frame, episode, step)
         reference = self.target.copy()

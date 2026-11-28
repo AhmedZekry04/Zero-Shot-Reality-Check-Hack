@@ -6,9 +6,22 @@ from pathlib import Path
 import numpy as np
 
 from smolvla.data import FPS, GOAL_KEYS, LIVE_KEYS, PACK_REVISION, REPO_ID, SIZE, convert, shard_episodes
+from smolvla.real_data import achieved_commands
 
 
 class ShardTest(unittest.TestCase):
+    def test_real_actions_use_clipped_same_episode_motion_and_recorded_gripper(self):
+        states = np.zeros((4, 7), dtype=np.float32)
+        states[:, 0] = [0, 0.08, 1.5, 1.48]
+        source = states.copy()
+        source[[0, 2], :6] = states[[1, 3], :6]
+        source[:, 6] = [0.2, 0.4, 0.6, 0.8]
+        labels, audit = achieved_commands(states, source, np.array([0, 0, 1, 1]))
+        np.testing.assert_allclose(labels[:, 0], [0.05, 0, -0.02, 0], atol=1e-7)
+        np.testing.assert_array_equal(labels[:, 6], source[:, 6])
+        self.assertEqual((audit["clipped_frames"], audit["clipped_joints"], audit["terminal_joint_holds"]),
+                         (1, 1, 2))
+
     def test_rejects_pre_attachment_receipt(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
