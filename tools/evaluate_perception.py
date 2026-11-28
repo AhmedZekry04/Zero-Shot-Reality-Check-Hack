@@ -175,12 +175,14 @@ def evaluate(root, weights):
 
 
 def evaluate_recorder(root, weights):
+    paths = [path for path in sorted(root.rglob("*.npz"))
+             if path.stem.isdigit() and 60651 <= int(path.stem) < 60684]
+    if not paths:
+        raise ValueError(f"No recorder shards from the excluded seed slice [60651, 60684) under {root}")
     model = ScenePerception(weights, device="cpu")
     timings, rows = defaultdict(list), []
-    for path in sorted(root.glob("*.npz")):
+    for path in paths:
         seed = int(path.stem)
-        if not 60651 <= seed < 60684:
-            raise ValueError(f"Outside the excluded recorder seed slice: {seed}")
         with np.load(path) as data:
             frames = np.stack(np.split(data["imgs"], 3, axis=-1), axis=1)[:, [1, 0, 2]]
             joints = data["props"][:, :6]
