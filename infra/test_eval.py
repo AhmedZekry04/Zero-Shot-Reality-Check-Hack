@@ -838,7 +838,7 @@ class EvaluationTest(unittest.TestCase):
         expert.align_bolt = expert.orient_for_descent = Mock()
         expert.approach_washer_bore = Mock(return_value=True)
         expert.release = Mock()
-        goal = SimpleNamespace(on=None, pose="standing")
+        goal = SimpleNamespace(on=None, pose="standing", seat="")
 
         expert.place_washer("washer", goal)
         self.assertEqual(expert.go.call_args_list[1].kwargs["label"].split()[0], "lower")
@@ -1259,6 +1259,28 @@ class EvaluationTest(unittest.TestCase):
                         max_steps=1200, headless=True)
         try:
             self.assertEqual(expert.run(9002), "success")
+            self.assertIsNone(expert.protective_stop)
+        finally:
+            expert.env.close()
+
+    def test_expert_shortens_the_standing_tray_final_lower_and_finishes_before_retreat(self):
+        from rc_engine.packs import load_packs
+        from rc_engine.tasks import builtin_catalog
+
+        from tools.expert import Expert
+
+        catalog = builtin_catalog()
+        load_packs(PACK, catalog)
+        expert = Expert("mock_bolt_standing_tray", 0, False, False, catalog=catalog,
+                        max_steps=1200, headless=True)
+        phases = []
+        expert.record_command = lambda current, _delta, _grip: phases.append(current.phase)
+        try:
+            self.assertEqual(expert.run(9010), "success")
+            self.assertEqual(phases.count("lower bolt"), 55)
+            self.assertIn("release", phases)
+            self.assertNotIn("back off", phases)
+            self.assertNotIn("retreat", phases)
             self.assertIsNone(expert.protective_stop)
         finally:
             expert.env.close()

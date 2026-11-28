@@ -1115,9 +1115,13 @@ class Expert:
         p = palm + pos - self.env.part_pose(name)[0]
         self.go(p[:2], p[2], r, 0.0, vmax=speed, tol=0.0015, hold=hold, label=label, transit=transit)
 
-    def release(self):
+    def release(self, *, final=False):
+        from rc_engine.tasks.tabletop import HOLD_STEPS
+
         palm, r = self.palm()
         self.go(palm[:2], palm[2], r, 1.0, hold=15, label="release")
+        if final and self.env.hold:
+            self.go(palm[:2], palm[2], r, 1.0, hold=HOLD_STEPS - self.env.hold, label="release")
         back = palm - 0.045 * r[:, 2]
         self.go(back[:2], back[2], r, 1.0, vmax=0.12, label="back off")
         self.go(back[:2], back[2] + 0.12, r, 1.0, label="retreat")
@@ -1193,6 +1197,7 @@ class Expert:
     def place_vertical_bolt(self, name, goal):
         env = self.env
         standing = goal.pose == "standing"
+        standing_tray = standing and goal.seat == "tray"
         self.align_bolt(name, UP if standing else DOWN)
         self.align_bolt(name, UP if standing else DOWN)
         slot, slots = env._tray_slots().get(name, (0, 1))
@@ -1225,8 +1230,12 @@ class Expert:
                             rot_tol=0.035, max_steps=28, label="align bore")
             self.move_part(name, target + (env.task.part(name).part.length - 0.014) * UP, speed=0.045,
                            label="insert bolt")
-        self.move_part(name, target + 0.001 * UP, speed=0.04, hold=65, label="lower bolt" if standing else "insert bolt")
-        self.release()
+        self.move_part(name, target + 0.001 * UP, speed=0.04, hold=55 if standing_tray else 65,
+                       label="lower bolt" if standing else "insert bolt")
+        if standing_tray and self.active_goal == len(env.task.goals) - 1:
+            self.release(final=True)
+        else:
+            self.release()
 
     def place(self, name, goal, kind):
         part = self.env.task.part(name).part
