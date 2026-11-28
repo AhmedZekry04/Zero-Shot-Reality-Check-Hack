@@ -1350,6 +1350,26 @@ class EvaluationTest(unittest.TestCase):
         finally:
             expert.env.close()
 
+    def test_expert_levels_a_held_bolt_before_setting_it_down_in_the_tray(self):
+        from rc_engine.packs import load_packs
+        from rc_engine.tasks import builtin_catalog
+
+        from policy.skills import Expert
+
+        catalog = builtin_catalog()
+        load_packs(PACK, catalog)
+        expert = Expert("mock_bolt_standing_tray", 0, False, False, catalog=catalog,
+                        max_steps=1200, headless=True)
+        phases = []
+        expert.record_command = lambda current, _delta, _grip: phases.append(current.phase)
+        try:
+            self.assertEqual(expert.run(9019), "success")
+            self.assertLess(phases.index("level standing bolt"), phases.index("lower bolt"))
+            self.assertGreater(expert.env.hold_quality, 0.5)
+            self.assertIsNone(expert.protective_stop)
+        finally:
+            expert.env.close()
+
     def test_expert_shortens_the_standing_tray_final_lower_and_finishes_before_retreat(self):
         from rc_engine.packs import load_packs
         from rc_engine.tasks import builtin_catalog

@@ -1279,6 +1279,18 @@ class Expert:
             self.move_part(name, np.array([above[0], above[1], transit]), speed=0.20, transit=True)
         self.move_part(name, above, speed=0.15 if standing else 0.22, transit=not (standing or goal.on))
         self.move_part(name, above, speed=0.11, hold=8)
+        if standing_tray and name in env._contact_parts():
+            points = env.bolt_points(name)
+            axis = np.cross(-points["axis"], UP)
+            sine = np.linalg.norm(axis)
+            angle = math.atan2(sine, -points["axis"] @ UP)
+            if math.radians(2.5) < angle < math.radians(30):
+                palm, orient = self.palm()
+                turn = rotate(axis / sine, min(angle, math.radians(12)))
+                head = points["head"]
+                desired = head + turn @ (palm - head)
+                self.go(desired[:2], desired[2], turn @ orient, 0.0, vmax=0.08,
+                        tol=0.0015, rot_tol=0.015, max_steps=18, label="level standing bolt")
         if not standing:
             if goal.on:
                 points = env.bolt_points(name)
