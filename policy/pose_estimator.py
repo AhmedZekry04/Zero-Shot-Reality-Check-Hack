@@ -56,6 +56,7 @@ class PoseEstimator:
         self.native_wrist = self.keypoints and metadata.get("wrist_resolution") == [512, 288]
         self.metric_offsets = self.keypoints and metadata.get("collection") == "perception-scenes-v2"
         self.learned_calibration = metadata.get("learned_calibration", {}) if self.metric_offsets else {}
+        self.recall_decoder = self.metric_offsets and metadata.get("recall_decoder") == "multiview"
         self.supports_goal = (metadata.get("train_samples", {}).get("goal", 0) > 0
                               if self.keypoints else metadata.get("supports_goal", True))
         self.model = (KeypointNet if self.keypoints else PoseNet)(len(self.part_ids))

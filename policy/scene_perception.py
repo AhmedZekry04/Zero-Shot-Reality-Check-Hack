@@ -85,13 +85,14 @@ def _error(point, pixels, cameras):
                      for cam, pixel in zip(cameras, pixels, strict=True)])
 
 
-def _center(pixels, confidence, cameras, *, wrist_required=False, prior=None, z_window=_ON_BENCH_Z):
+def _center(pixels, confidence, cameras, *, wrist_required=False, prior=None, z_window=_ON_BENCH_Z,
+            min_ray_score=0.08, min_peak_score=0.25, residual_limit=3.25, min_views=2):
     """Select a geometrically consistent pair, then use any agreeing third view."""
     best = None
     weight = confidence * ([1., 4., 1.] if wrist_required else [1., 1.5, 1.])
-    for i, j in combinations(np.flatnonzero(confidence >= 0.08), 2):
+    for i, j in combinations(np.flatnonzero(confidence >= min_ray_score), 2):
         pair = [i, j]
-        if max(confidence[pair]) < 0.25 or (wrist_required and (1 not in pair or confidence[1] < 0.25)):
+        if max(confidence[pair]) < min_peak_score or (wrist_required and (1 not in pair or confidence[1] < 0.25)):
             continue
         point = triangulate(pixels[pair], cameras[pair], weight[pair])
         if point is None or not np.isfinite(point).all():
@@ -100,9 +101,11 @@ def _center(pixels, confidence, cameras, *, wrist_required=False, prior=None, z_
                 z_window[0] < point[2] < z_window[1]):
             continue
         errors = _error(point, pixels, cameras)
-        if max(errors[pair]) > 3.25:
+        if max(errors[pair]) > residual_limit:
             continue
-        agree = (errors <= 3.25) & (confidence >= 0.08)
+        agree = (errors <= residual_limit) & (confidence >= min_ray_score)
+        if agree.sum() < min_views:
+            continue
         score = float(weight[agree] @ (1 - errors[agree] / 7))
         if best is None or score > best[0]:
             best = score, point, agree
@@ -112,11 +115,20 @@ def _center(pixels, confidence, cameras, *, wrist_required=False, prior=None, z_
     if agree.sum() == 3:
         updated = triangulate(pixels[agree], cameras[agree], weight[agree])
         if (updated is not None and z_window[0] < updated[2] < z_window[1]
-                and np.linalg.norm(updated - point) <= 0.009):
+                and np.linalg.norm(updated - point) <= 0.009
+                and (residual_limit == 3.25 or max(_error(updated, pixels[agree], cameras[agree])) <= residual_limit)):
             point = updated
     if prior is not None and np.linalg.norm(point - prior) > _REFINE_RADIUS:
         return None
     return point, agree
+
+
+def _recall_center(pixels, confidence, cameras):
+    fit = _center(pixels, confidence, cameras, min_ray_score=.025, min_peak_score=.12,
+                  residual_limit=2., min_views=3)
+    if fit is None:
+        fit = _center(pixels, confidence, cameras, min_ray_score=.025, min_peak_score=.50, residual_limit=1.75)
+    return fit
 
 
 def _axis(pixels, confidence, cameras, support, center, sku):
@@ -167,17 +179,24 @@ class ScenePerception:
     def coarse(self, frames, joints):
         cameras = self.rig(joints)
         xy, confidence, _ = self.detector.landmarks(frames)
-        candidates = []
+        primary, recovery = [], []
+        recover = getattr(self.detector, "recall_decoder", False) is True
         for k, sku in enumerate(self.detector.part_ids):
-            fit = _center(xy[:, k, 0], confidence[:, k, 0], cameras)
+            center, score = xy[:, k, 0], confidence[:, k, 0]
+            fit = _center(center, score, cameras)
+            candidates = primary
+            if fit is None and recover:
+                fit = _recall_center(center, score, cameras)
+                candidates = recovery
             if fit is None:
                 continue
             p, support = fit
-            weight = confidence[support, k, 0]
-            rank = float(weight.sum() - 0.08 * _error(p, xy[support, k, 0], cameras[support]).sum())
+            weight = score[support]
+            rank = float(weight.sum() - 0.08 * _error(p, center[support], cameras[support]).sum())
             candidates.append((rank, sku, k, p, support))
         result = {}
-        for _, sku, k, p, support in sorted(candidates, key=lambda row: row[0], reverse=True):
+        selected = sorted(primary, key=lambda row: -row[0]) + sorted(recovery, key=lambda row: -row[0])
+        for _, sku, k, p, support in selected:
             if any(other.part.kind == sku.split("_", 1)[0] and np.linalg.norm(p - other.part.position) < 0.025
                    for other in result.values()):
                 continue

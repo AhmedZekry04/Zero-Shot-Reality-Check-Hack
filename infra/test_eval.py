@@ -11,6 +11,83 @@ from .suite import DEFAULT_SEEDS, MOCK, PACK, PUBLIC, suite_mean, summarize
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_recall_requires_three_weak_rays_or_a_strong_geometric_anchor(self):
+        import numpy as np
+
+        from policy.camera_geometry import calibration, project
+        from policy.scene_perception import _center, _recall_center
+
+        cameras = np.stack([calibration(position, np.eye(3), 60.) for position in
+                            ([.4, -.1, .5], [.7, -.3, .55], [1., -.1, .55])])
+        truth = np.array([.7, -.1, -.16])
+        pixels = np.stack([project(truth, camera)[0] for camera in cameras])
+        weak = np.array([.14, .04, .035])
+        self.assertIsNone(_center(pixels, weak, cameras))
+        point, support = _recall_center(pixels, weak, cameras)
+        self.assertTrue(support.all())
+        np.testing.assert_allclose(point, truth, atol=1e-8)
+        self.assertIsNone(_recall_center(pixels, np.array([.14, .04, 0]), cameras))
+        point, support = _recall_center(pixels, np.array([.60, .04, 0]), cameras)
+        self.assertEqual(support.tolist(), [True, True, False])
+        np.testing.assert_allclose(point, truth, atol=1e-8)
+        pixels[1, 1] += .20
+        self.assertIsNone(_recall_center(pixels, np.array([.60, .04, 0]), cameras))
+
+    def test_recall_candidate_does_not_replace_same_kind_standard_detection(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.camera_geometry import calibration, project
+        from policy.scene_perception import ScenePerception
+
+        cameras = np.stack([calibration(position, np.eye(3), 60.) for position in
+                            ([.4, -.1, .5], [.7, -.3, .55], [1., -.1, .55])])
+        points = np.array([[.7, -.1, -.16], [.707, -.1, -.16]])
+        xy = np.tile(np.stack([project(points, camera)[0] for camera in cameras])[:, :, None], (1, 1, 3, 1))
+        prob = np.zeros((3, 2, 3))
+        prob[:, :, 0] = [[.75, .14], [.4, .035], [.45, .04]]
+        scene = ScenePerception.__new__(ScenePerception)
+        scene.rig = Mock(return_value=cameras)
+        scene.detector = Mock(part_ids=["bolt_m16x50", "bolt_m24x70"], recall_decoder=True)
+        scene.detector.landmarks.return_value = (xy, prob, None)
+        self.assertEqual(list(scene.coarse(None, None)), ["bolt_m16x50"])
+        prob[:, 0, 0] = 0.
+        self.assertEqual(list(scene.coarse(None, None)), ["bolt_m24x70"])
+        scene.detector.recall_decoder = False
+        self.assertEqual(scene.coarse(None, None), {})
+
+    def test_perception_benchmark_requires_complete_seed_inventory_and_native_wrist(self):
+        import numpy as np
+
+        from tools.evaluate_perception import episode_paths, require_native_wrist
+
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            (directory / "50201.npz").touch()
+            with self.assertRaisesRegex(ValueError, "missing episodes.*50200"):
+                episode_paths(directory, range(50200, 50202))
+            (directory / "50200.npz").touch()
+            self.assertEqual([path.stem for path in episode_paths(directory, range(50200, 50202))],
+                             ["50200", "50201"])
+            data = {"names": ["bolt"], "wrist": np.zeros((288, 512, 3), dtype=np.uint8)}
+            with self.assertRaisesRegex(ValueError, "native 512x288.*wrist frames"):
+                require_native_wrist(directory / "50200.npz", data)
+            data["hover_wrist"] = data["wrist"][None]
+            require_native_wrist(directory / "50200.npz", data)
+
+    def test_perception_benchmark_report_changes_when_checkpoint_changes(self):
+        from tools.evaluate_perception import checkpoint_report_name
+
+        with tempfile.TemporaryDirectory() as directory:
+            weights = Path(directory)
+            (weights / "pose.json").write_text("{}")
+            (weights / "pose.safetensors").write_bytes(b"initial")
+            first = checkpoint_report_name("benchmark.json", weights)
+            self.assertEqual(checkpoint_report_name("benchmark.json", weights), first)
+            (weights / "pose.safetensors").write_bytes(b"candidate")
+            self.assertNotEqual(checkpoint_report_name("benchmark.json", weights), first)
+
     def test_scene_checkpoint_decodes_native_wrist_and_keeps_standard_fallback(self):
         import base64
         from io import BytesIO

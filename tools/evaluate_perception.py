@@ -1,6 +1,7 @@
 """Cache a4979fc HOME and pre-contact views and benchmark camera-only estimates."""
 import argparse
 from collections import Counter, defaultdict
+import hashlib
 import json
 from pathlib import Path
 import time
@@ -125,6 +126,7 @@ def part_orientation(kind, rotation):
 def part_row(estimate, truth, truth_yaw, stage, sku, task, seed, refined):
     kind = sku.split("_", 1)[0]
     return dict(task=task, seed=seed, stage=stage, kind=kind, object=sku, refined=refined,
+                probability=float(estimate.probability) if estimate is not None else None,
                 mm=float(1000 * np.linalg.norm(np.subtract(estimate.part.position, truth)))
                 if estimate is not None else None,
                 yaw=angle_delta(estimate.yaw_rad, truth_yaw, np.pi / 3 if kind == "nut" else 2 * np.pi)
@@ -157,12 +159,38 @@ def calibration_rows(model, frames, truth, joints, task, seed, counts):
                        bounded=bool(np.isfinite(delta[index]).all() and np.max(np.abs(delta[index])) <= 2))
 
 
-def evaluate(root, weights, *, tasks=PUBLIC + MOCK):
+def episode_paths(directory, expected_seeds=None):
+    paths = sorted(directory.glob("*.npz"))
+    if expected_seeds is not None:
+        expected = {f"{seed}.npz" for seed in expected_seeds}
+        actual = {path.name for path in paths}
+        if actual != expected:
+            raise ValueError(f"{directory}: missing episodes {sorted(expected - actual)}, "
+                             f"unexpected episodes {sorted(actual - expected)}")
+    return paths
+
+
+def require_native_wrist(path, data):
+    if (np.shape(data.get("wrist")) != (288, 512, 3)
+            or np.shape(data.get("hover_wrist")) != (len(data["names"]), 288, 512, 3)):
+        raise ValueError(f"{path}: native 512x288 HOME and part-hover wrist frames are required")
+
+
+def checkpoint_report_name(report, weights):
+    report = Path(report)
+    digest = hashlib.sha256()
+    for file in ("pose.json", "pose.safetensors"):
+        with (weights / file).open("rb") as stream:
+            digest.update(hashlib.sha256(stream.read()).digest())
+    return f"{report.stem}-{digest.hexdigest()[:16]}{report.suffix}"
+
+
+def evaluate(root, weights, *, tasks=PUBLIC + MOCK, expected_seeds=None):
     model = ScenePerception(weights, device="cpu")
     timings, rows, calibration = defaultdict(list), [], []
-    unmatched = Counter()
+    unmatched, unmatched_usable = Counter(), Counter()
     for task in tasks:
-        paths = sorted((root / task).glob("*.npz"))
+        paths = episode_paths(root / task, expected_seeds)
         catalog = builtin_catalog()
         load_packs(PACK, catalog)
         env = catalog.make(task)
@@ -171,6 +199,8 @@ def evaluate(root, weights, *, tasks=PUBLIC + MOCK):
             seed = int(path.stem)
             with np.load(path) as archive:
                 d = {key: archive[key] for key in archive.files}
+            if expected_seeds is not None and model.detector.native_wrist:
+                require_native_wrist(path, d)
             frames, joints = d["frames"], d["joints"]
             if "yaws" not in d:
                 if any(s.startswith("nut_") for s in d["names"]):
@@ -186,7 +216,9 @@ def evaluate(root, weights, *, tasks=PUBLIC + MOCK):
             if "wrist" in d and model.detector.native_wrist:
                 frames = RGBViews(frames, d["wrist"])
             coarse = timing(model.coarse, timings, "coarse", frames, joints)
-            unmatched.update(sku.split("_", 1)[0] for sku in set(coarse) - set(d["names"]))
+            extra = set(coarse) - set(d["names"])
+            unmatched.update(sku.split("_", 1)[0] for sku in extra)
+            unmatched_usable.update(sku.split("_", 1)[0] for sku in extra if coarse[sku].probability >= .50)
             fixture_refined = (timing(model.refine_fixture, timings, "refine_fixture", d["seat_frame"], d["seat_q"])
                                if d["seat_valid"] else model.fixture)
             rows.extend(fixture_rows(model.fixture, d["fixture"], "coarse", task, seed))
@@ -204,7 +236,8 @@ def evaluate(root, weights, *, tasks=PUBLIC + MOCK):
                                          stage == "wrist" and refined is not fit))
         env.close()
         print(f"Scored {task}: {len(paths)} episodes", flush=True)
-    return dict(rows=rows, timings=timings, unmatched_task_sku=unmatched, calibration=calibration)
+    return dict(rows=rows, timings=timings, unmatched_task_sku=unmatched,
+                unmatched_usable=unmatched_usable, calibration=calibration)
 
 
 def evaluate_recorder(root, weights):
