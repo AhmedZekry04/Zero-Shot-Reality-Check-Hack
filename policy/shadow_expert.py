@@ -407,7 +407,7 @@ class ObservedExpert(Expert):
             if abs(local[1]) < .036 and .058 < local[2] < .20 and abs(local[0]) < .075:
                 self.grasp = (local, orient.T @ r)
         elif self.grasp is not None and label in {"lift", "carry", "over hole", "align bolt", "above pocket",
-                                                   "above washer seat", "above bolt seat"}:
+                                                   "above washer seat", "above bolt seat", "approach bore"}:
             self._refine(held=True)
         elif label in {"retreat", "retreat for regrasp", "release for regrasp"}:
             expected_position = None

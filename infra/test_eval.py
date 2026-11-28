@@ -1144,6 +1144,54 @@ class EvaluationTest(unittest.TestCase):
         self.assertIsNone(expert.grasp)
         np.testing.assert_allclose(expert.env.part_pose(name)[0], moved)
 
+    def test_observed_bore_approach_aborts_when_vision_finds_a_slipped_bolt(self):
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.scene_model import WORLD_FROM_BASE, load_scene_model
+        from policy.shadow_expert import HeldPartDropped, ObservedExpert, Part, ShadowScene
+
+        expert = ObservedExpert(ShadowScene(load_scene_model()), Mock(native_wrist=True), Mock())
+        name = expert.active = "bolt_m16x50"
+        start, rotation = np.array([.60, -.20, .30]), np.eye(3)
+        expert.env._parts[name] = SimpleNamespace(part=Part.from_sku(name))
+        expert.obs = {"images": {}, "proprio": {"joint_pos": [0.] * 6}}
+        expert.raw = SimpleNamespace(gripper=.4)
+        expert.palm = Mock(return_value=(start, rotation))
+        expert.q_tgt = np.zeros(6)
+        expert.forearm_wrist_geoms = Mock(return_value=(-1, -1))
+        expert.ik = lambda q, p, r, *, iters: np.r_[p, 0., 0., 0.]
+        expert.fk = lambda q: (q[:3], rotation)
+        above = start + [0.15, 0., 0.]
+
+        for drop in (True, False, None):
+            with self.subTest(drop=drop):
+                expert.env.set_pose(name, start, rotation)
+                expert.grasp = (np.zeros(3), rotation)
+                seen = start - [0., 0., .045] if drop else start.copy()
+
+                def observe(_, __, guess, **options):
+                    self.assertEqual(options["search_radius"], .10)
+                    return (guess if drop is None else
+                            replace(guess, part=replace(guess.part, position=tuple(seen - WORLD_FROM_BASE))))
+
+                expert.perception.refine_part.side_effect = observe
+                with patch("policy.shadow_expert.frame_triplet", return_value="wrist"), patch("policy.skills.Expert.go") as go:
+                    if drop:
+                        with self.assertRaises(HeldPartDropped):
+                            expert.approach_washer_bore(name, above, above)
+                        self.assertEqual(go.call_count, 1)
+                        self.assertIsNone(expert.grasp)
+                        np.testing.assert_allclose(expert.env.part_pose(name)[0], seen)
+                    else:
+                        self.assertTrue(expert.approach_washer_bore(name, above, above))
+                        self.assertGreater(go.call_count, 1)
+                        self.assertIsNotNone(expert.grasp)
+                    self.assertEqual(go.call_args_list[0].kwargs["label"], "approach bore")
+
     def test_wrist_position_refinement_preserves_available_coarse_yaw(self):
         from unittest.mock import Mock, patch
 
