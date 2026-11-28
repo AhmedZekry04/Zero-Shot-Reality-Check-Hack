@@ -111,21 +111,17 @@ def screen(expert, seed, *, revised=False):
         grasp, insert, recorder = expert._grasp_part, expert.insert_hole, expert.record_command
         go = expert.go
         scenario = env.task.task_id
-        insert_name = insert_seat = intended_grip = None
+        insert_name = insert_seat = None
         injected_grasp = injected_alignment = corrected_alignment = False
         awaiting_correction = False
         error_above = error_aligned = None
         suppress_grasp = False
 
         def audit_move(xy, z, rotation, grip, *args, **kwargs):
-            nonlocal intended_grip, injected_alignment, awaiting_correction, corrected_alignment, error_above, error_aligned
+            nonlocal injected_alignment, awaiting_correction, corrected_alignment, error_above, error_aligned
             phase = kwargs.get("label")
             if suppress_grasp and phase in {"close", "lift"}:
-                intended_grip = grip
-                try:
-                    return go(xy, z, rotation, 1.0, *args, **kwargs)
-                finally:
-                    intended_grip = None
+                return go(xy, z, rotation, 1.0, *args, **kwargs)
             if scenario == "pilot_v2_alignment_recovery" and phase == "over hole" and not injected_alignment:
                 injected_alignment = True
                 go(np.asarray(xy) + [0.012, 0.0], z, rotation, grip, *args, **kwargs)
@@ -172,7 +168,7 @@ def screen(expert, seed, *, revised=False):
 
         expert._grasp_part, expert.insert_hole, expert.go = audit_grasp, audit_insertion, audit_move
         expert.record_command = lambda _, dq, grip: clean.append(
-            np.array([*dq, grip if intended_grip is None else intended_grip], dtype=np.float32))
+            np.array([*dq, grip], dtype=np.float32))
     try:
         outcome = expert.run(seed)
     finally:
@@ -302,6 +298,11 @@ def export(episodes, output, uri, mock_suite, *, revised=False):
                 if not 1 <= len(action) <= MAX_EPISODE_STEPS:
                     raise ValueError(f"invalid episode length: {path}")
                 clean = archive["clean_intended_action"] if revised else None
+                repaired_grasp_rows = 0
+                if task == "pilot_v2_grasp_recovery":
+                    mismatch = clean[:, 6] != action[:, 6]
+                    repaired_grasp_rows = int(mismatch.sum())
+                    clean[mismatch, 6] = action[mismatch, 6]
                 targets = [archive[key].astype(np.float32) for key in ("target_before", "target_after", "measured_after")]
                 images, goal = archive["images"], archive["goals"]
                 views = {key: np.ascontiguousarray(goal[:, :, i*3:i*3+3]) for i, key in enumerate(GOAL_KEYS)}
@@ -326,6 +327,8 @@ def export(episodes, output, uri, mock_suite, *, revised=False):
                                 "room": archive["room"].item(), "points": archive["score"].item()})
                 if revised:
                     records[-1].update({key: archive[key].item() for key in ("grasp_recovered", "alignment_recovered")})
+                    if repaired_grasp_rows:
+                        records[-1]["legacy_grasp_gripper_repairs"] = repaired_grasp_rows
                     if "alignment_errors_m" in archive:
                         records[-1]["alignment_errors_m"] = archive["alignment_errors_m"].tolist()
     finally:

@@ -14,6 +14,40 @@ from smolvla.independent_data import FIRST_SEED, MAX_EPISODE_STEPS, command, exp
 
 
 class IndependentDataTest(unittest.TestCase):
+    def test_injected_grasp_records_the_gripper_used_by_preview(self):
+        from smolvla.rl_ground_zero_expert import Expert
+
+        raw = SimpleNamespace(joint_pos=np.zeros(6), gripper=1.)
+        held = False
+        previews = []
+        env = SimpleNamespace(render=False, enforce_safety_stop=True, protective_stop=None,
+                              target=np.zeros(6), reset=lambda: raw, step=lambda _: SimpleNamespace(obs=raw),
+                              task=SimpleNamespace(task_id="pilot_v2_grasp_recovery"),
+                              episode=SimpleNamespace(room="office"),
+                              part_pose=lambda _: (np.array([0., 0., .1 if held else 0.]), None))
+        expert = SimpleNamespace(env=env, raw=raw, insert_hole=lambda: None, record_command=None,
+                                 score=100., instruction="Pick.", box_preview=True, record=False, motion=None)
+        def preview(dq, grip):
+            previews.append((dq.copy(), grip))
+            return dq * grip, None
+        expert.safe_step = preview
+        expert.advance = lambda dq, grip: env.step(command([*dq, grip]))
+        expert.go = lambda xy, z, rot, grip, **kw: Expert.step(expert, np.full(6, .01), grip, False)
+        def grasp(_):
+            nonlocal held
+            expert.go([0., 0.], 0., None, 0., label="close")
+            held = len(previews) == 2
+            return held
+        def run(_):
+            for _ in range(2):
+                expert._grasp_part("bolt")
+            return "success"
+        expert._grasp_part, expert.run = grasp, run
+        outcome, trace = screen(expert, 1, revised=True)
+        self.assertEqual(outcome, "success")
+        self.assertEqual([grip for _, grip in previews], [1., 0.])
+        np.testing.assert_array_equal(trace["clean_intended_action"], trace["submitted"])
+
     def test_alignment_recovery_uses_only_the_injected_attempt(self):
         for first_error, expected in ((0.007, "completed_without_verified_recovery"), (0.003, "success")):
             with self.subTest(first_error=first_error):
@@ -81,7 +115,7 @@ class IndependentDataTest(unittest.TestCase):
 
     def test_merge_validated_shards_without_reencoding(self):
         tasks_by_id = revised_pilot.tasks()
-        selected = list(tasks_by_id)[:2]
+        selected = ["pilot_v2_bolt_tray", "pilot_v2_grasp_recovery"]
         with tempfile.TemporaryDirectory() as work:
             root = Path(work)
             shards = []
@@ -93,11 +127,12 @@ class IndependentDataTest(unittest.TestCase):
                 action[:, 6] = i
                 joints = np.zeros((frames, 6), dtype=np.float32)
                 np.savez_compressed(raw, source_task=task, seed=revised_pilot.FIRST_SEED + i,
-                                    submitted=action, clean_intended_action=action, state=np.zeros_like(action),
+                                    submitted=action, clean_intended_action=np.zeros_like(action),
+                                    state=np.zeros_like(action),
                                     target_before=joints, target_after=joints, measured_after=joints,
                                     images=np.repeat(goal[None], frames, axis=0), goals=goal,
                                     instruction=tasks_by_id[task]["instructions"][0], room="office", score=100.0,
-                                    grasp_recovered=False, alignment_recovered=False)
+                                    grasp_recovered=bool(i), alignment_recovered=False)
                 output = root / f"shard-{i}"
                 shards.append((output, export([raw], output, f"pilot-volume:/shard-{i}", (), revised=True)))
             merged = root / "merged"
@@ -106,6 +141,9 @@ class IndependentDataTest(unittest.TestCase):
                 report = merge_exports(shards, merged, "pilot-volume:/merged", ())
             self.assertEqual((report["episodes"], report["frames"], report["task_counts"]), (2, 5, quotas))
             self.assertEqual(read_json(merged / MANIFEST)["generation"]["replay_verified"], 2)
+            self.assertEqual(read_json(merged / MANIFEST)["generation"]["records"][1]["legacy_grasp_gripper_repairs"], 3)
+            rows = pq.read_table(merged / "data").to_pydict()
+            np.testing.assert_array_equal(rows["clean_intended_action"], rows["submitted_action"])
             for camera in LIVE_KEYS + GOAL_KEYS:
                 source = [sha256(path) for shard, _ in shards for path in (shard / "videos" / camera).rglob("*.mp4")]
                 result = [sha256(path) for path in (merged / "videos" / camera).rglob("*.mp4")]
