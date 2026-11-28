@@ -754,6 +754,42 @@ class EvaluationTest(unittest.TestCase):
         expert.go([0, 0], 0, np.eye(3), 1.0, hold=1, transit=True)
         self.assertEqual([call.kwargs["noisy"] for call in expert.step.call_args_list], [True, False, False])
 
+    def test_expert_synchronizes_fast_transit_at_the_joint_step_limit(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.skills import Expert
+
+        expert = Expert.__new__(Expert)
+        expert.debug = False
+        expert.palm = Mock(return_value=(np.zeros(3), np.eye(3)))
+        expert.q_tgt, expert.setp = np.zeros(6), np.zeros(3)
+        expert.ik = Mock(return_value=np.array([0.10, 0.05, 0, 0, 0, 0]))
+        expert.step = Mock()
+
+        expert.go([0, 0], 0, np.eye(3), 0.0, max_steps=1, transit=True, fast_transit=True)
+        np.testing.assert_allclose(expert.step.call_args.args[0], [0.05, 0.025, 0, 0, 0, 0])
+        self.assertTrue(expert.fast_transit)
+
+        expert.go([0, 0], 0, np.eye(3), 0.0, max_steps=1)
+        np.testing.assert_allclose(expert.step.call_args.args[0], [0.045, 0.0225, 0, 0, 0, 0])
+        self.assertFalse(expert.fast_transit)
+
+    def test_expert_places_a_tray_bolt_without_a_final_retreat(self):
+        from tools.expert import Expert
+
+        expert = Expert("bolt_to_tray", 0, False, False, max_steps=1200, headless=True)
+        phases = set()
+        expert.record_command = lambda current, _delta, _grip: phases.add(current.phase)
+        try:
+            self.assertEqual(expert.run(1), "success")
+            self.assertLess(expert.steps, 150)
+            self.assertNotIn("retreat", phases)
+            self.assertIsNone(expert.protective_stop)
+        finally:
+            expert.env.close()
+
     def test_expert_records_clean_command_before_advancing_with_noise(self):
         from unittest.mock import Mock
 

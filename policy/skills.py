@@ -381,6 +381,7 @@ class Expert:
     record_command = None
     recorder = None
     holding = False
+    fast_transit = False
 
     def __init__(self, task: str, noise: float, record=False, debug=False, *,
                  catalog=None, max_steps: int = 900, headless: bool = False,
@@ -564,7 +565,8 @@ class Expert:
         brake = np.clip(env.data.qpos[:6] - env.target, -MAXD, MAXD)
         reverse = np.clip(brake - 0.02 * env.data.qvel[:6], -MAXD, MAXD)
         candidates = (dq, 0.7 * dq, 0.4 * dq, np.zeros(6), brake, reverse, -0.4 * dq)
-        for speed_limit, margin in ((0.85 * STOP_SPEED, 0.006), (STOP_SPEED, 0.0)):
+        transit_limit = 0.55 if self.fast_transit else 0.85 * STOP_SPEED
+        for speed_limit, margin in ((transit_limit, 0.006), (STOP_SPEED, 0.0)):
             for candidate in candidates:
                 if (joints := self.preview_step(candidate, grip, speed_limit, margin)) is not None:
                     return candidate, joints
@@ -638,16 +640,18 @@ class Expert:
             raise EpisodeDone
 
     def go(self, xy, z, r_des, grip, hold=0, vmax=0.30, tol=0.010, max_steps=180, label="", rot_tol=None, *,
-           transit=False, settle_steps=3):
+           transit=False, settle_steps=3, fast_transit=False):
         """Move the palm site to (xy, z) with orientation r_des; or hold still for `hold` steps."""
         self.phase = label or "carry"
         self.holding = bool(hold)
+        self.fast_transit = fast_transit
+        joint_limit = MAXD if fast_transit else 0.9 * MAXD
         wp = np.array([xy[0], xy[1], z])
         still, done, n = 0, 0, 0
         last = self.palm()[0]
         while True:
             dq, self.setp, at_setp = waypoint_action(
-                self.ik, self.q_tgt, self.setp, wp, r_des, vmax, 0.9 * MAXD)
+                self.ik, self.q_tgt, self.setp, wp, r_des, vmax, joint_limit)
             self.step(dq, grip, noisy=hold == 0 and (transit or self.noise_all_moves))
             n += 1
             pos, rot = self.palm()
@@ -888,12 +892,15 @@ class Expert:
             r_c = self.r_closing(np.cross(UP, r_seat[:, 0]), r_now)   # lying bolt: align with the tray's long side
         else:
             r_c = r_now
-        high = EXPERT_TABLE_Z + 0.32
+        high = EXPERT_TABLE_Z + 0.28
         offset = palm_now[2] - pos_now[2]
-        self.go(seat_pos[:2], high, r_c, 0.0, label="carry", transit=True)
-        self.go(seat_pos[:2], seat_pos[2] + offset + 0.03, r_c, 0.0, vmax=0.12, label="lower")
-        self.go(seat_pos[:2], self.palm()[0][2], r_c, 1.0, hold=12, label="release")
-        self.go(seat_pos[:2], high, r_c, 1.0, label="retreat")
+        self.go(seat_pos[:2], high, r_c, 0.0, vmax=0.55, label="carry", transit=True,
+                settle_steps=1, fast_transit=True)
+        self.go(seat_pos[:2], seat_pos[2] + offset + 0.03, r_c, 0.0, vmax=0.20, label="lower")
+        final = self.active_goal == len(env.task.goals) - 1
+        self.go(seat_pos[:2], self.palm()[0][2], r_c, 1.0, hold=18 if final else 12, label="release")
+        if not final:
+            self.go(seat_pos[:2], high, r_c, 1.0, label="retreat")
 
     def place_hex(self, name, goal):
         import mujoco
@@ -924,7 +931,9 @@ class Expert:
             palm_now, r_now = self.palm()
             self.go(palm_now[:2], high, r_now, 0.0, label="lift")
         target_palm, r_c = target()
-        self.go(target_palm[:2], high, r_c, 0.0, label="carry", transit=True)
+        fast = not env.task.ordered
+        self.go(target_palm[:2], high, r_c, 0.0, vmax=0.55 if fast else 0.30, label="carry",
+                transit=True, settle_steps=1 if fast else 3, fast_transit=fast)
         target_palm, r_c = target()
         self.go(target_palm[:2], target_palm[2] + 0.04, r_c, 0.0, vmax=0.2, max_steps=55, label="above pocket")
         for clearance in (0.020, 0.006, 0.0):
@@ -1060,7 +1069,7 @@ class Expert:
         palm, r = self.palm()
         pos, _ = env.part_pose(name)
         target = seat_pos + palm - pos
-        clearance = 0.04
+        clearance = 0.025 if goal.on else 0.04
         if goal.on:
             clearance += max(0.0, env.bolt_points(goal.on)["tip"][2] - seat_pos[2])
         high = target[2] + clearance
