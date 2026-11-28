@@ -65,6 +65,64 @@ def demos(tag: str, train_seeds: str) -> dict:
     return {"tag": tag, "train_seeds": train_seeds, "files": sorted(p.name for p in data.glob("*.npz"))}
 
 
+@app.function(cpu=2, memory=4096, timeout=1800, max_containers=24, volumes={"/eval-data": artifacts})
+def collect_shard(tag: str, task: str, first: int, last: int) -> dict:
+    import numpy as np
+    from infra.training_pack import FIRST_SEED, LAST_SEED, write_pack
+
+    if not FIRST_SEED <= first <= last <= LAST_SEED:
+        raise ValueError("synthetic demo seeds must stay in the training-only range")
+    setup()
+    data = Path("/eval-data") / tag / "demos"
+    data.mkdir(parents=True, exist_ok=True)
+    prefix = f"{task}_{first}-{last}"
+    receipt = data / f"{prefix}.json"
+    if receipt.exists():
+        return json.loads(receipt.read_text())
+    task_packs = write_pack(Path("/scratch/training-pack"))
+    env = {**os.environ, "MUJOCO_GL": "osmesa", "LP_NUM_THREADS": "2"}
+    py("-m", "tools.expert", "--task", task, "--seeds", f"{first}-{last}",
+       "--task-packs", str(task_packs), "--out", str(data / prefix), "--noise", "0.03",
+       "--keep", "success", "--goal-views", "--render-width", "192", "--max-steps", "1200", env=env)
+    episodes, frames = 0, 0
+    for path in sorted(data.glob(f"{prefix}_part*.npz")):
+        with np.load(path) as demo:
+            episodes += len(np.unique(demo["eps"]))
+            frames += len(demo["eps"])
+    result = {"task": task, "first": first, "last": last, "attempted": last - first + 1,
+              "episodes": episodes, "frames": frames}
+    receipt.write_text(json.dumps(result))
+    artifacts.commit()
+    return result
+
+
+def collect(tag: str, train_seeds: str, shard_size: int) -> dict:
+    from infra.suite import PUBLIC
+    from infra.training_pack import FIRST_SEED, LAST_SEED, pack
+
+    first, last = map(int, train_seeds.split("-"))
+    if not FIRST_SEED <= first <= last <= LAST_SEED or not 1 <= shard_size <= 25:
+        raise ValueError("train-seeds must be in 20000–29999 and shard-size must be 1–25")
+    tasks = [task["task_id"] for task in pack()["tasks"]] + list(PUBLIC)
+    args = [(tag, task, start, min(start + shard_size - 1, last)) for task in tasks
+            for start in range(first, last + 1, shard_size)]
+    shards = list(collect_shard.starmap(args))
+    result = {"tag": tag, **{k: sum(row[k] for row in shards) for k in ("attempted", "episodes", "frames")},
+              "shards": shards}
+    save_collection.remote(tag, result)
+    return result
+
+
+@app.function(cpu=1, memory=1024, timeout=120, volumes={"/eval-data": artifacts})
+def save_collection(tag: str, result: dict) -> None:
+    from infra.training_pack import write_pack
+
+    root = Path("/eval-data") / tag
+    write_pack(root / "training-pack")
+    (root / "collection.json").write_text(json.dumps(result, indent=2))
+    artifacts.commit()
+
+
 def run_harness(repo: Path, weights: Path, task_arg: str, seed_arg: str, max_steps: int | None,
                 log_dir: Path) -> dict:
     import subprocess
@@ -156,6 +214,55 @@ def experiment(tag: str, arch: str, steps: int, batch: int, tasks: str, seeds: s
     return result
 
 
+@app.function(gpu="H100", cpu=8, memory=65536, timeout=7200, volumes={"/eval-data": artifacts})
+def train_h100(tag: str, arch: str, steps: int, batch: int) -> dict:
+    import subprocess
+    import time
+    from threading import Event, Thread
+
+    setup()
+    root = Path("/eval-data") / tag
+    target = root / arch
+    target.mkdir(exist_ok=True)
+    training = target / "training.json"
+    weights = target / "weights"
+    if training.exists():
+        return json.loads(training.read_text())
+    done = Event()
+    samples = []
+
+    def monitor():
+        while not done.is_set():
+            try:
+                report = subprocess.check_output(
+                    ["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,power.draw",
+                     "--format=csv,noheader,nounits"], text=True, timeout=3)
+                samples.append([float(v) for v in report.splitlines()[0].split(",")])
+            except (IndexError, OSError, ValueError, subprocess.SubprocessError):
+                return
+            done.wait(2)
+
+    watch = Thread(target=monitor, daemon=True)
+    watch.start()
+    start = time.monotonic()
+    try:
+        py("-m", "tools.train_bc", "--data", str(root / "demos"), "--out", str(weights),
+           "--steps", str(steps), "--batch", str(batch), "--arch", arch, "--device-data", "--tf32")
+    finally:
+        done.set()
+        watch.join()
+    train_s = time.monotonic() - start
+    py("scripts/selftest.py", "--weights", str(weights))
+    result = {"train_s": train_s, **json.loads((weights / "config.json").read_text())}
+    if samples:
+        util, memory, power = list(zip(*samples))
+        result.update(gpu_util_pct_mean=sum(util) / len(util), gpu_peak_mib=max(memory),
+                      gpu_power_w_mean=sum(power) / len(power))
+    training.write_text(json.dumps(result, indent=2))
+    artifacts.commit()
+    return result
+
+
 @app.function(cpu=2, memory=4096, timeout=1800, volumes={"/eval-data": artifacts})
 def stage_pi05() -> None:
     from urllib.request import urlretrieve
@@ -201,7 +308,7 @@ def probe_pi05() -> dict:
 @app.local_entrypoint()
 def main(mode: str = "smoke", tag: str = "v13-first", arch: str = "bc", train_seeds: str = "100-131",
          seeds: str = "9000-9003", tasks: str = "", max_steps: int = 0, steps: int = 1000,
-         batch: int = 64, output: str = "") -> None:
+         batch: int = 64, output: str = "", shard_size: int = 12) -> None:
     if Path(tag).name != tag or tag in {"", ".", ".."}:
         raise ValueError("tag must be a directory name")
     if not 0 <= max_steps <= 1200:
@@ -214,10 +321,14 @@ def main(mode: str = "smoke", tag: str = "v13-first", arch: str = "bc", train_se
         result = probe_pi05.remote()
     elif mode == "demos":
         result = demos.remote(tag, train_seeds)
+    elif mode == "collect":
+        result = collect(tag, train_seeds, shard_size)
+    elif mode == "train-h100" and arch in {"goal-cnn", "goal-attention"}:
+        result = train_h100.remote(tag, arch, steps, batch)
     elif mode in {"experiment", "eval"} and arch in {"bc", "goal-cnn", "goal-attention"}:
         result = experiment.remote(tag, arch, steps, batch, tasks, seeds, max_steps, mode == "experiment")
     else:
-        raise ValueError("use --mode smoke, demos, pi05, pi05-probe, experiment, or eval "
+        raise ValueError("use --mode smoke, demos, collect, train-h100, pi05, pi05-probe, experiment, or eval "
                          "with --arch bc, goal-cnn, or goal-attention for experiments")
     if output:
         Path(output).write_text(json.dumps(result, indent=2))

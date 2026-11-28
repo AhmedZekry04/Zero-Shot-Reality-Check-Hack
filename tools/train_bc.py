@@ -45,6 +45,16 @@ def load(paths, uses_goal=False):
     return result
 
 
+def chunk_targets(acts, eps):
+    frame = np.arange(len(acts))
+    boundaries = np.r_[np.flatnonzero(eps[1:] != eps[:-1]), len(acts) - 1]
+    last = boundaries[np.searchsorted(boundaries, frame)]
+    steps = frame[:, None] + np.arange(CHUNK)
+    targets = acts[np.minimum(steps, last[:, None])].astype(np.float32)
+    targets[..., :6] *= (steps <= last[:, None])[..., None] / MAX_STEP
+    return targets
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", required=True, help="directory of expert .npz files")
@@ -53,6 +63,8 @@ def main():
     ap.add_argument("--batch", type=int, default=256)
     ap.add_argument("--exec-steps", type=int, default=4)
     ap.add_argument("--arch", default="bc", choices=("bc", *GOAL_ARCHES))
+    ap.add_argument("--device-data", action="store_true", help="keep decoded uint8 data on CUDA")
+    ap.add_argument("--tf32", action="store_true")
     a = ap.parse_args()
     np.random.seed(0)
     torch.manual_seed(0)
@@ -63,15 +75,7 @@ def main():
     d = load(files, uses_goal=uses_goal)
     imgs, props, acts, eps, instr = d["imgs"], d["props"], d["acts"], d["eps"], d["instr"]
     n = len(acts)
-    targets = np.zeros((n, CHUNK, 7), np.float32)
-    for t in range(n):
-        for k in range(CHUNK):
-            j = t + k
-            if j < n and eps[j] == eps[t]:
-                targets[t, k] = acts[j]
-            else:
-                targets[t, k, 6] = targets[t, k - 1, 6] if k else acts[t, 6]
-    targets[:, :, :6] /= MAX_STEP
+    targets = chunk_targets(acts, eps)
     feats = {s: instruction_features(s) for s in set(instr.tolist())}
     prop = np.concatenate([props[:, :6] - np.asarray(HOME_Q, np.float32), props[:, 6:7],
                            np.asarray([feats[s] for s in instr], np.float32)], 1).astype(np.float32)
@@ -82,18 +86,27 @@ def main():
     val = np.array([e in val_eps for e in eps])
     tr_idx, va_idx = np.where(~val)[0], np.where(val)[0]
     dev = "cuda" if torch.cuda.is_available() else "cpu"
+    if a.device_data and dev != "cuda":
+        ap.error("--device-data requires CUDA")
+    if a.tf32 and dev == "cuda":
+        torch.backends.cuda.matmul.fp32_precision = "tf32"
+        torch.backends.cudnn.conv.fp32_precision = "tf32"
     print(f"files {len(files)} samples {n} (train {len(tr_idx)}, val {len(va_idx)}) episodes {len(uniq)} "
           f"device {dev}", flush=True)
-    x_img = torch.from_numpy(imgs)                       # N x 54 x 96 x 9 uint8 (CPU)
-    x_prop, y = torch.from_numpy(prop), torch.from_numpy(targets)
-    x_goal = torch.from_numpy(d["goals"]) if uses_goal else None
+    index_device = dev if a.device_data else "cpu"
+    x_img = torch.from_numpy(imgs).to(index_device)
+    x_prop, y = (torch.from_numpy(item).to(index_device) for item in (prop, targets))
+    x_goal = torch.from_numpy(d["goals"]).to(index_device) if uses_goal else None
+    x_episode = torch.from_numpy(eps).to(index_device)
+    del d, imgs, props, acts, eps, instr, targets, prop
 
     def frames_to_device(frames):
         return frames.to(dev, non_blocking=True).permute(0, 3, 1, 2).float() / 255.0
 
     def batch(idx, augment):
+        idx = idx.to(index_device)
         im = frames_to_device(x_img[idx])
-        goals = (frames_to_device(x_goal[eps[idx.numpy()]]),) if x_goal is not None else ()
+        goals = (frames_to_device(x_goal[x_episode[idx]]),) if x_goal is not None else ()
         if augment:
             b = im.shape[0]
             gain = 0.8 + 0.4 * torch.rand(b, 1, 1, 1, device=dev)
@@ -104,13 +117,14 @@ def main():
         return im, x_prop[idx].to(dev), y[idx].to(dev), goals
 
     net = make_network(a.arch).to(dev)
-    opt = torch.optim.AdamW(net.parameters(), lr=1e-3, weight_decay=1e-4)
+    opt = torch.optim.AdamW(net.parameters(), lr=1e-3, weight_decay=1e-4, fused=a.device_data)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, 1e-3, total_steps=a.steps, pct_start=0.05)
-    t0 = time.time()
+    use_bf16 = dev == "cuda" and torch.cuda.is_bf16_supported()
+    t0 = time.monotonic()
     for it in range(1, a.steps + 1):
         idx = torch.from_numpy(np.random.choice(tr_idx, a.batch))
         im, pr, tg, goals = batch(idx, True)
-        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=dev == "cuda" and torch.cuda.is_bf16_supported()):
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
             out = net(im, pr, *goals)
             loss = F.smooth_l1_loss(out[..., :6], tg[..., :6], beta=0.1) + 0.5 * F.binary_cross_entropy_with_logits(
                 out[..., 6] * 4.0 - 2.0, tg[..., 6])
@@ -133,13 +147,18 @@ def main():
                 vgrip = ((vo[..., 6] >= 0.5).float() == (vtg[..., 6] >= 0.5).float()).float().mean().item()
             net.train()
             print(f"step {it:6d} loss {loss.item():.4f} | val joint MAE {vmae * 1000:.2f} mrad/step, "
-                  f"gripper acc {vgrip:.3f} | {time.time() - t0:.0f}s", flush=True)
+                  f"gripper acc {vgrip:.3f} | {time.monotonic() - t0:.0f}s", flush=True)
+    loop_s = time.monotonic() - t0
     out_dir = Path(a.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     save_file({k: v.detach().cpu().contiguous() for k, v in net.state_dict().items()}, str(out_dir / "model.safetensors"))
     (out_dir / "config.json").write_text(json.dumps({"arch": a.arch, "chunk": CHUNK, "exec_steps": a.exec_steps,
                                                      "train_steps": a.steps, "samples": int(n),
-                                                     "episodes": int(len(uniq))}, indent=1))
+                                                     "episodes": int(len(uniq)), "batch": a.batch,
+                                                     "loop_s": loop_s, "samples_per_s": a.steps * a.batch / loop_s,
+                                                     "gpu": torch.cuda.get_device_name() if dev == "cuda" else None,
+                                                     "train_peak_mib": torch.cuda.max_memory_reserved() / 2**20
+                                                     if dev == "cuda" else None}, indent=1))
     print("saved", sorted(p.name for p in out_dir.iterdir()), flush=True)
 
 

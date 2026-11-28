@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import os
+import json
 from pathlib import Path
 import tempfile
 import unittest
 
-from .suite import MOCK, PUBLIC, suite_mean, summarize
+from .suite import DEFAULT_SEEDS, MOCK, PACK, PUBLIC, suite_mean, summarize
 
 
 class EvaluationTest(unittest.TestCase):
@@ -51,6 +52,41 @@ class EvaluationTest(unittest.TestCase):
             self.assertEqual(data["eps"].tolist(), [0, 0, 1, 2, 2, 3])
             self.assertEqual(data["goals"][data["eps"]].ravel().tolist(), [0, 0, 1, 10, 10, 11])
             self.assertNotIn("goals", load(paths))
+
+    def test_training_pack_is_disjoint_and_engine_loadable(self):
+        from rc_engine.packs import load_packs
+        from rc_engine.tasks import builtin_catalog
+
+        from .training_pack import FIRST_SEED, LAST_SEED, pack, write_pack
+
+        def composition(task):
+            parts = {p["id"]: p["part"] for p in task["parts"]}
+            return (tuple(sorted(parts.values())),
+                    tuple(sorted((parts[g["part"]], g.get("seat", ""),
+                                  parts.get(g.get("on"), ""), g.get("pose", "")) for g in task["goals"])))
+
+        mock = json.loads((PACK / "suite.json").read_text())["tasks"]
+        synthetic = pack()["tasks"]
+        self.assertFalse({composition(t) for t in mock} & {composition(t) for t in synthetic})
+        self.assertFalse(set(MOCK + PUBLIC) & {t["task_id"] for t in synthetic})
+        start, end = map(int, DEFAULT_SEEDS.split("-"))
+        self.assertFalse(set(range(start, end + 1)) & set(range(FIRST_SEED, LAST_SEED + 1)))
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(load_packs(write_pack(Path(directory)), builtin_catalog()),
+                             sorted(t["task_id"] for t in synthetic))
+
+    def test_chunk_targets_do_not_cross_episode_boundaries(self):
+        import numpy as np
+
+        from policy.net import MAX_STEP
+        from tools.train_bc import chunk_targets
+
+        actions = np.array([[MAX_STEP] * 6 + [g] for g in (0, 1, 0)])
+        targets = chunk_targets(actions, np.array([3, 3, 4]))
+        np.testing.assert_array_equal(targets[0, :2, :6], 1)
+        np.testing.assert_array_equal(targets[0, 2:, :6], 0)
+        np.testing.assert_array_equal(targets[0, 1:, 6], 1)
+        np.testing.assert_array_equal(targets[2, 1:, 6], 0)
 
     @unittest.skipUnless(os.getenv("RC_TEST_ENGINE"), "live engine not configured")
     def test_schema_v3_http_path_all_tasks(self):

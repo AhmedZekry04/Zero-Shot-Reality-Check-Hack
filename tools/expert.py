@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import io
 import math
+from pathlib import Path
 import time
 
 import mujoco
@@ -47,12 +48,20 @@ def wrap(a: float, period: float) -> float:
     return (a + period / 2) % period - period / 2
 
 
+def rotate(axis, angle):
+    x, y, z = axis
+    cross = np.array([[0, -z, y], [z, 0, -x], [-y, x, 0]])
+    return np.eye(3) + math.sin(angle) * cross + (1 - math.cos(angle)) * (cross @ cross)
+
+
 class Expert:
     def __init__(self, task: str, noise: float, record: bool, debug: bool, *,
-                 catalog=None, max_steps: int = MAX_STEPS, headless: bool = False):
+                 catalog=None, max_steps: int = MAX_STEPS, headless: bool = False,
+                 render_width: int | None = None):
         self.env = (builtin_catalog() if catalog is None else catalog).make(task)
         self.env.configure_episode("three_view", 1200, None)
-        self.env.render = not headless
+        self.env.render = not headless and render_width is None
+        self.render_width = render_width
         self.max_steps = max_steps
         self.noise, self.record, self.debug = noise, record, debug
         self.rng = np.random.default_rng(0)
@@ -135,7 +144,12 @@ class Expert:
     def step(self, dq, grip, noisy):
         raw = self.raw
         if self.record:
-            self.buf_img.append(self.frames(raw.images))
+            images = raw.images
+            if self.render_width:
+                width = self.render_width
+                images = {cam.name: self.env._grab(self.env.data, cam.name,
+                          (width, round(width * cam.height / cam.width))) for cam in self.env.spec.cameras}
+            self.buf_img.append(self.frames(images))
             self.buf_prop.append(np.concatenate([raw.joint_pos, [raw.gripper]]).astype(np.float32))
             self.buf_act.append(np.concatenate([dq, [grip]]).astype(np.float32))
         exe = dq
@@ -198,13 +212,13 @@ class Expert:
                 r_g = self.r_closing(np.cross(UP, u), r_now)
                 z = TABLE_Z + pad + 0.004
                 kind = "lying"
-            elif u[2] > 0:                            # standing on its head / leaning: grasp near the tip
-                g = bp["tip"] - u * 0.03
+            elif u[2] > 0:
+                g = bp["under_head"] + 0.45 * (bp["tip"] - bp["under_head"])
                 horiz = u.copy()
                 horiz[2] = 0.0
                 closing = np.cross(UP, horiz) if np.linalg.norm(horiz) > 0.05 else self.closing_world()
                 r_g = self.r_closing(closing, r_now)
-                z = g[2] + 0.08
+                z = max(TABLE_Z + pad + 0.003, g[2] + pad - 0.007)
                 kind = "upright"
             else:
                 return False
@@ -229,8 +243,8 @@ class Expert:
         self.go(g[:2], z + 0.10, r_g, 1.0, label=f"hover {kind}")
         self.go(g[:2], z, r_g, 1.0, vmax=0.15, label="descend")
         self.go(g[:2], z, r_g, 0.0, hold=15, label="close")
-        self.go(g[:2], max(z, TABLE_Z) + 0.18, r_g, 0.0, label="lift")
-        return True
+        self.go(g[:2], max(z, TABLE_Z) + 0.17, r_g, 0.0, label="lift")
+        return env.part_pose(name)[0][2] > pos[2] + 0.035
 
     def nut_flat_normal_body(self, name) -> np.ndarray:
         """A flat's outward normal in the nut's body frame, from its collision hull's corner vertices."""
@@ -288,50 +302,95 @@ class Expert:
         self.go(seat_pos[:2], self.palm()[0][2], r_c, 1.0, hold=12, label="release")
         self.go(seat_pos[:2], high, r_c, 1.0, label="retreat")
 
-    def lying(self, name) -> bool:
-        return bool(self.env._lying(name))
+    def align_bolt(self, name, direction):
+        palm, r = self.palm()
+        bolt = self.env.bolt_points(name)
+        anchor = 0.5 * (bolt["under_head"] + bolt["tip"])
+        u = -bolt["axis"]
+        axis = np.cross(u, direction)
+        length = np.linalg.norm(axis)
+        if length < 1e-5 and u @ direction > 0:
+            return
+        axis = axis / length if length >= 1e-5 else r @ self.c_loc
+        angle = math.atan2(length, u @ direction)
+        count = max(1, math.ceil(angle / 0.20))
+        for i in range(1, count + 1):
+            delta = rotate(axis, angle * i / count)
+            p = anchor + delta @ (palm - anchor)
+            self.go(p[:2], p[2], delta @ r, 0.0, tol=0.005, max_steps=32, label="tilt bolt")
 
-    def insert_hole(self, name, goal):
-        """A bolt grasped across its shank (lying) is turned tip-down by rotating the gripper 90 degrees about
-        the finger axis, moved over its hole, lowered into the chamfer and released so the head seats on top."""
+    def move_part(self, name, pos, *, speed=0.1, hold=0):
+        palm, r = self.palm()
+        p = palm + pos - self.env.part_pose(name)[0]
+        self.go(p[:2], p[2], r, 0.0, vmax=speed, tol=0.0015, hold=hold, label="position part")
+
+    def release(self):
+        palm, r = self.palm()
+        self.go(palm[:2], palm[2], r, 1.0, hold=15, label="release")
+        back = palm - 0.045 * r[:, 2]
+        self.go(back[:2], back[2], r, 1.0, vmax=0.12, label="back off")
+        self.go(back[:2], back[2] + 0.12, r, 1.0, label="retreat")
+
+    def orient_for_descent(self, name, target, above):
+        anchor = self.env.part_pose(name)[0]
+        palm, r = self.palm()
+        lo = self.m.jnt_range[:6, 0]
+        hi = self.m.jnt_range[:6, 1]
+        ranked = []
+        for angle in np.linspace(-math.pi, math.pi, 16, endpoint=False):
+            turn = rz(angle)
+            orient = turn @ r
+            offset = turn @ (palm - anchor)
+            q = self.ik(self.q_tgt, above + offset, orient, iters=35)
+            score = 0.10 * abs(angle)
+            for p in (above, target):
+                q = self.ik(q, p + offset, orient, iters=30)
+                actual, frame = self.fk(q)
+                score += (20 * np.linalg.norm(actual - p - offset) + np.linalg.norm(frame - orient)
+                          + 3 * np.linalg.norm(q - np.clip(q, lo, hi)))
+            ranked.append((score, float(angle)))
+        _, angle = min(ranked)
+        count = max(1, math.ceil(abs(angle) / 0.20))
+        for i in range(1, count + 1):
+            turn = rz(angle * i / count)
+            p = anchor + turn @ (palm - anchor)
+            self.go(p[:2], p[2], turn @ r, 0.0, vmax=0.20, tol=0.006, max_steps=25, label="turn grasp")
+
+    def place_washer(self, name, goal):
         env = self.env
-        seat = env.seats[goal.seat]
-        palm0, r0 = self.palm()
-        bp = env.bolt_points(name)
-        u = bp["tip"] - bp["head"]
-        u /= np.linalg.norm(u)
-        c = r0 @ self.c_loc                                   # finger closing axis (world)
-        gp0 = 0.5 * (bp["under_head"] + bp["tip"])            # grasp point ~ shank middle
-        g_local = r0.T @ (gp0 - palm0)                        # grasp point in the palm frame
-        theta = math.pi / 2 if float(np.cross(c, u) @ UP) < 0 else -math.pi / 2
+        target, _ = env.seated_pose(goal)
+        above = target.copy()
+        above[2] = env.bolt_points(goal.on)["tip"][2] + 0.025 if goal.on else target[2] + 0.06
+        self.move_part(name, above, speed=0.22)
+        self.move_part(name, above, speed=0.12, hold=8)
+        if goal.on:
+            engage = target.copy()
+            engage[2] = above[2] - 0.042
+            self.move_part(name, engage, speed=0.035)
+        self.move_part(name, target + 0.0005 * UP, speed=0.035, hold=60)
+        self.release()
 
-        def rot(axis, ang):
-            axis = axis / np.linalg.norm(axis)
-            k = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
-            return np.eye(3) + math.sin(ang) * k + (1 - math.cos(ang)) * (k @ k)
-
-        # 1. rotate about the grasp point (held fixed in space) in small increments
-        for i in range(1, 9):
-            r_i = rot(c, theta * i / 8) @ r0
-            p_i = gp0 - r_i @ g_local
-            self.go(p_i[:2], p_i[2], r_i, 0.0, vmax=0.25, tol=0.012, max_steps=40, label=f"tilt {i}/8")
-        r_v = rot(c, theta) @ r0
-        # where the tip hangs below the grasp point now
-        tip_below = float(np.linalg.norm(bp["tip"] - gp0))   # tip hangs this far below the grasp point
-        hole = np.array([seat.xy[0], seat.xy[1]])
-        # 2. over the hole, tip 3 cm above the mouth
-        gp_hi = np.array([hole[0], hole[1], seat.top_z + tip_below + 0.03])
-        p = gp_hi - r_v @ g_local
-        self.go(p[:2], p[2], r_v, 0.0, vmax=0.2, tol=0.004, label="over hole")
-        # 3. lower until the tip is 2 cm inside the mouth (stall detection accepts contact with the chamfer)
-        gp_lo = np.array([hole[0], hole[1], seat.top_z + tip_below - 0.02])
-        p = gp_lo - r_v @ g_local
-        self.go(p[:2], p[2], r_v, 0.0, vmax=0.05, tol=0.003, label="insert")
-        p_now = self.palm()[0]
-        self.go(p_now[:2], p_now[2], r_v, 1.0, hold=15, label="release")
-        back = p_now - 0.06 * (r_v[:, 2])                    # back off along the approach axis, then up
-        self.go(back[:2], back[2], r_v, 1.0, vmax=0.15, label="back off")
-        self.go(back[:2], back[2] + 0.10, r_v, 1.0, label="retreat")
+    def place_vertical_bolt(self, name, goal):
+        env = self.env
+        standing = goal.pose == "standing"
+        self.align_bolt(name, UP if standing else DOWN)
+        self.align_bolt(name, UP if standing else DOWN)
+        slot, slots = env._tray_slots().get(name, (0, 1))
+        target, _ = env.seated_pose(goal, slot, slots)
+        above = target + (0.08 if standing else env.task.part(name).part.length + 0.025) * UP
+        if standing or goal.on:
+            self.orient_for_descent(name, target, above)
+        if standing:
+            current = env.part_pose(name)[0]
+            transit = max(current[2], above[2], 0.24)
+            self.move_part(name, np.array([current[0], current[1], transit]), speed=0.22)
+            self.move_part(name, np.array([above[0], above[1], transit]), speed=0.20)
+        self.move_part(name, above, speed=0.15 if standing else 0.22)
+        self.move_part(name, above, speed=0.11, hold=8)
+        if not standing:
+            self.move_part(name, target + (env.task.part(name).part.length - 0.014) * UP, speed=0.045)
+        self.move_part(name, target + 0.001 * UP, speed=0.04, hold=65)
+        self.release()
 
     # ------------------------------------------------------------------ episode
     def run(self, seed):
@@ -345,26 +404,32 @@ class Expert:
         self.pad_tip = self.pad_tip_offset()
         self.c_loc = self.closing_axis_local()
         self.instruction = env.spec.instruction or ""
-        unhandled = False
-        # Reliable placements first (tray, hex pockets), hole insertions last.
-        goals = sorted(env.task.goals, key=lambda g: env.seats[g.seat].kind == "hole_vertical" if g.seat in env.seats else False)
+        goals = env.task.goals
+        if not env.task.ordered and not any(goal.on for goal in goals):
+            goals = sorted(goals, key=lambda g: g.seat in env.seats and env.seats[g.seat].kind == "hole_vertical")
         try:
             for goal in goals:
-                kind = env.seats[goal.seat].kind if goal.seat in env.seats else ""
-                if goal.seat == "tray" and not goal.pose and self.pick(goal.part):
-                    self.place_tray(goal.part, goal)
-                elif kind == "hex_pocket" and self.pick(goal.part):
-                    self.place_hex(goal.part, goal)
-                elif (kind == "hole_vertical" and not goal.on and env.task.part(goal.part).part.shape == "bolt"
-                      and self.lying(goal.part) and self.pick(goal.part)):
-                    self.insert_hole(goal.part, goal)
-                else:
-                    unhandled = True  # unsupported start pose or goal: skip it, keep partial credit
-                    continue
+                name = goal.part
+                kind = env.seats[goal.seat].kind if goal.seat else ""
+                for _ in range(2):
+                    if env._goal_ok(goal):
+                        break
+                    if not self.pick(name):
+                        continue
+                    if goal.pose == "standing":
+                        self.place_vertical_bolt(name, goal)
+                    elif goal.seat == "tray":
+                        self.place_tray(name, goal)
+                    elif kind == "hex_pocket":
+                        self.place_hex(name, goal)
+                    elif env.task.part(name).part.shape == "washer":
+                        self.place_washer(name, goal)
+                    else:
+                        self.place_vertical_bolt(name, goal)
+                if env.task.ordered and not env._goal_ok(goal):
+                    break
             p, r = self.palm()
-            hold = 30 if unhandled and self.max_steps == MAX_STEPS else self.max_steps
-            self.go(p[:2], p[2], r, 1.0, hold=hold,
-                    max_steps=180 if self.max_steps == MAX_STEPS else hold)
+            self.go(p[:2], p[2], r, 1.0, hold=40, max_steps=40)
         except EpisodeDone:
             pass
         return "success" if self.success else "fail"
@@ -384,8 +449,17 @@ def main():
     ap.add_argument("--keep", default="success", choices=["success", "all"], help="which episodes to save")
     ap.add_argument("--debug", action="store_true")
     ap.add_argument("--goal-views", action="store_true", help="record one goal-image triplet per retained episode")
+    ap.add_argument("--task-packs", type=Path)
+    ap.add_argument("--max-steps", type=int, default=MAX_STEPS)
+    ap.add_argument("--render-width", type=int, choices=(192, 320, 640))
     a = ap.parse_args()
-    ex = Expert(a.task, a.noise, record=bool(a.out), debug=a.debug)
+    catalog = builtin_catalog()
+    if a.task_packs:
+        from rc_engine.packs import load_packs
+
+        load_packs(a.task_packs, catalog)
+    ex = Expert(a.task, a.noise, record=bool(a.out), debug=a.debug, catalog=catalog,
+                max_steps=a.max_steps, headless=not a.out, render_width=a.render_width)
     imgs, props, acts, eps, instr, goals, goal_eps = [], [], [], [], [], [], []
     stats: dict[str, int] = {}
     t0 = time.time()
