@@ -49,10 +49,13 @@ def project(points, camera):
     return SIZE / 2 - .5 + local[..., :2] / np.maximum(depth[..., None], 1e-7) * [focal, -focal], depth
 
 
-def boundary(encoded):
+def rgb_view(encoded):
     with Image.open(BytesIO(base64.b64decode(encoded, validate=True))) as image:
-        rgb = np.asarray(image.convert("RGB").resize(tuple(SIZE), Image.Resampling.BILINEAR))
-    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+        return np.asarray(image.convert("RGB").resize(tuple(SIZE), Image.Resampling.BILINEAR))
+
+
+def boundary(encoded):
+    hsv = cv2.cvtColor(rgb_view(encoded), cv2.COLOR_RGB2HSV)
     mask = cv2.inRange(hsv, (76, 48, 28), (112, 255, 255))
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)

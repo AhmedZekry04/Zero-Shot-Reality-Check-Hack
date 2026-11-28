@@ -47,6 +47,9 @@ class TrayTransport:
         self.stable = self.stable + 1 if blocked and settled else 0
         if self.stable < 2 or palm[2] < self.close_z + .025 or rotation[2, 2] > -.80:
             return
+        self.start_carry(palm, rotation)
+
+    def start_carry(self, palm, rotation):
         self.phase = "raise"
         self.rotation = rotation
         self.raised = np.array([*palm[:2], max(palm[2] + .04, TABLE_Z + .32)])
@@ -66,21 +69,36 @@ class TrayTransport:
             self.phase = "retreat"
         waypoint = {"raise": self.raised, "carry": self.hover, "lower": self.release,
                     "release": self.release, "retreat": self.hover}[self.phase]
-        position, rotation, jacobian = palm_kinematics(commanded)
-        linear = waypoint - position
-        angular = Rotation.from_matrix(self.rotation @ rotation.T).as_rotvec()
-        linear *= min(1 / prefix, (.002 if self.phase == "lower" else .004)
-                      / max(np.linalg.norm(linear), 1e-9))
-        angular *= min(1 / prefix, .025 / max(np.linalg.norm(angular), 1e-9))
-        delta = jacobian.T @ np.linalg.solve(jacobian @ jacobian.T + 1e-4 * np.eye(6), np.r_[linear, angular])
         grip = float(self.phase in {"release", "retreat"})
-        return {"type": "action_chunk", "actions": [
-            {"type": "joint_delta", "values": np.clip(delta, -.020, .020).tolist(), "gripper": grip}
-            for _ in range(prefix)]}
+        return move_chunk(commanded, waypoint, self.rotation, prefix, grip, .002 if self.phase == "lower" else .004)
+
+
+def move_chunk(commanded, waypoint, orientation, prefix, grip, speed):
+    position, rotation, jacobian = palm_kinematics(commanded)
+    linear = waypoint - position
+    angular = Rotation.from_matrix(orientation @ rotation.T).as_rotvec()
+    linear *= min(1 / prefix, speed / max(np.linalg.norm(linear), 1e-9))
+    angular *= min(1 / prefix, .025 / max(np.linalg.norm(angular), 1e-9))
+    delta = jacobian.T @ np.linalg.solve(jacobian @ jacobian.T + 1e-4 * np.eye(6), np.r_[linear, angular])
+    return joint_chunk(np.clip(delta, -.020, .020).tolist(), grip, prefix)
+
+
+def joint_chunk(delta, grip, prefix):
+    return {"type": "action_chunk", "actions": [
+        {"type": "joint_delta", "values": list(delta), "gripper": grip}
+        for _ in range(prefix)]}
 
 
 class TrayTransportPolicy(UR12eSmolVLA):
     transport = None
+
+    def make_transport(self, tray, obs, joints):
+        return TrayTransport(tray)
+
+    def observe_transport(self, transport, obs, joints, last_grip):
+        if transport.phase == "approach" and last_grip is not None:
+            palm, rotation, _ = palm_kinematics(joints)
+            transport.observe_grasp(palm, rotation, float(obs["proprio"]["gripper"]), last_grip)
 
     def act(self, obs):
         episode, step = obs["episode_id"], obs["step"]
@@ -92,15 +110,15 @@ class TrayTransportPolicy(UR12eSmolVLA):
             if self.feedback_prefix and simple_tray_instruction(obs["instruction"]):
                 tray = locate_tray(obs["images"], joints)
                 if tray is not None:
-                    self.transport = TrayTransport(tray)
+                    self.transport = self.make_transport(tray, obs, joints)
         transport = self.transport
         if transport is None:
             return super().act(obs)
-        if transport.phase == "approach" and episode == self.episode and self.memo and step > self.memo[1]:
+        last_grip = None
+        if episode == self.episode and self.memo and step > self.memo[1]:
             last_index = min(step - self.memo[1], len(self.memo[2]["actions"])) - 1
             last_grip = self.memo[2]["actions"][last_index]["gripper"]
-            palm, rotation, _ = palm_kinematics(joints)
-            transport.observe_grasp(palm, rotation, float(obs["proprio"]["gripper"]), last_grip)
+        self.observe_transport(transport, obs, joints, last_grip)
         if transport.phase == "approach":
             return super().act(obs)
         self.sync_target(episode, step)

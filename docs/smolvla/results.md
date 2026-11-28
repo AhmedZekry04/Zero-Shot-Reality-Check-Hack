@@ -414,6 +414,22 @@ The entire score came from bolt-to-tray seed 9000 (0.045887 points; no sustained
 
 The exact scoring code and weights were preserved privately at `smolvla-ur12e-models-1795877809:/candidate-v1` in `oparaugunna`, with `weights/` mountable at `/weights`, the receipt, checksums, and offline self-test ending `ALL PASS`. Candidate-v0 was preserved. Nothing was published or submitted.
 
+### Tray pickup ablations
+
+The grasp monitor now counts an opening as blocked only when it remains at least 0.04 (normalized opening) above the last applied closing request. A stable 0.20 measurement on a 0.20 request is not evidence of obstruction. This post-benchmark fix is not in candidate-v1.
+
+The visual-verification ablation localizes a single moved part using PR #9's calibrated two-view ray intersection and current-vs-goal image differencing, without the PR's learned landmark checkpoint. It checks two side-camera patches against the part displacement predicted by a small proprioception-guided lift rather than using simulated contact. On rejection it reopens and returns control to SmolVLA. The guided ablation adds only an open-gripper move toward a localized pre-grasp hover, then returns the final grasp to SmolVLA. All commands went through the same production feedback adapter once. The gate used the same eight setups and checkpoint, prefix 8, and enforced stops.
+
+| Policy | Pickups | Placements | Stops | Budget exhaustions | Peak lift | Max direct policy time |
+|---|---:|---:|---:|---:|---:|---:|
+| Unchanged hybrid | 3/8 | 1/8 | 0/8 | 0/8 | 185.5 mm | 29.7 s |
+| Relative blockage + visual verification/retry | 4/8 | 0/8 | 2/8 | 0/8 | 187.2 mm | 37.6 s |
+| Add camera-guided pre-grasp | 2/8 | 0/8 | 1/8 | 0/8 | 145.0 mm | 57.0 s |
+
+The visual variant found one candidate on five setups. Six reached a verification/reopen phase; only seed 61430 subsequently entered transport, reaching lowering but not release. The guided variant entered its transit and hover stages on those same five setups and returned control to SmolVLA at the 224-step cap in all five; neither of its two pickups used guidance. No guided episode activated transport. These runs do not isolate the relative-blockage change from visual verification/retry, were not hardware-matched, and do not justify promoting either variant or scaling data. Before another control gate, measure source-localization and held-part tracking recall against evaluator labels without moving the arm.
+
+The completed workers used **361.5 s** for verification and **467.3 s** for guidance (roughly **$0.8 combined**, excluding startup and storage). Traces are at `smolvla-overfit-diagnostics:/pilot-feedback-tray8-{verified,guided}-r1-{0,1,2,3}`. Candidate-v1 remains the unchanged benchmarked package.
+
 ### Baseline reproduction
 
 Create a separate SmolVLA worktree (pin `5ded73f` to reproduce the original adapter results) and a detached reference worktree at `46885d9`. Set `RC_BUNDLE` to the extracted pack at `a4979fc`, and `RC_REFERENCE` to the reference worktree. Provision the team's Modal credentials through the environment. In the SmolVLA worktree:
