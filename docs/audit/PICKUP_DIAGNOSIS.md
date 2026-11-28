@@ -54,12 +54,23 @@ Initial closed-loop outcomes on all four held-out tray seeds: **BC 0/4**, score 
 |---|---:|---:|---:|---|---:|
 | BC tray, all four seeds, 180-step cap, enforce | 0/4 | 0/4 | 0.0021 mm | 4 force stops | 0 |
 | BC fixture, all four seeds, 180-step cap, enforce | 0/4 | 0/4 | 0.060 mm | 3 force stops, 1 cap | 0 |
+| BC six mock tasks, all four seeds, 1,200-step cap, enforce | 0/24 | 0/24 | 47.2 mm | 24 protective stops | 15 elbow-range hits in one episode |
 | DAgger-1 tray, seed 9000, 80-step cap, enforce | 0/1 | 0/1 | 0.0021 mm | Force stop at 49 | 0 |
 | BC and DAgger-1 tray, seed 9000, 80-step cap, default measure | 0/2 | 0/2 | 0.0021 mm | Both reached cap | 0 |
 
-Every step in these reports was classified as approach. Tray 9000 stopped at 53 (BC) / 49 (DAgger-1) on force in enforce mode; the default-measure reruns went past those steps, scored 0, and recorded peak averaged force of 840 N / 941 N without a grasp by step 80. This separates the mode-dependent termination from the early approach problem. It does not prove that either policy would never pick up in a full default-measure repetition. No clamp was needed to produce these failures.
+Every step in these reports was classified as approach. The 47.2 mm mock lift was not a pickup: there was no bilateral grasp. With the 1,200-step cap all 32 BC episodes (public and mock) scored 0 and ended in protective stops: 30 force, one left plane (fixture 9002, step 230), and one J3 (`mock_washer_over_hole` 9002, with 15 elbow-range hits). Tray 9000 stopped at 53 (BC) / 49 (DAgger-1) on force in enforce mode; the default-measure reruns went past those steps, scored 0, and recorded peak averaged force of 840 N / 941 N without a grasp by step 80. This separates the mode-dependent termination from the early approach problem. It does not prove that either policy would never pick up in a full default-measure repetition. No clamp was needed to produce the public-task failures.
 
-At the same 180-step cap, black current images had 0/4 grasp and pickup on each public task, the same maximum lifts as normal, and 8/8 force stops versus 7/8 normal. All steps remained in approach (161 tray / 168 fixture with black images versus 192 / 343 with normal). Matched query-step action divergence was **7.09 mrad** over 164 tray actions and **7.12 mrad** over 172 fixture actions, with no gripper disagreement. Since the normal policy also made no pickups, this comparison does not measure how much vision helps pickup.
+All five visual modes used the same 180-step cap, four held-out seeds per task, and enforce mode. Every mode scored 0 and had 0/8 grasps/pickups, no clamps, and the same maximum lifts as normal (0.0021 mm tray, 0.060 mm fixture). Every step was in approach.
+
+| Image control | Approach steps, tray / fixture | Force stops (of 8) | Joint difference, tray / fixture (mrad) | Matched actions, tray / fixture |
+|---|---:|---:|---:|---:|
+| Normal | 192 / 343 | 7 | — | — |
+| Black | 161 / 168 | 8 | 7.09 / 7.12 | 164 / 172 |
+| Temporal shuffle | 183 / 242 | 8 | 5.26 / 4.99 | 188 / 248 |
+| Episode shuffle | 222 / 285 | 8 | 2.75 / 2.55 | 196 / 224 |
+| Wrong goal | 192 / 343 | 7 | 0.00 / 0.00 | 200 / 344 |
+
+Matched gripper disagreement was zero except for fixture temporal shuffle (10.89%). Since normal also made no pickups, these differences do not measure how much vision helps pickup.
 
 ## Offline pilot (no training)
 
