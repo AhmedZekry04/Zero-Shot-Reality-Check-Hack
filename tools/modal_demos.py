@@ -48,7 +48,7 @@ image = (
     .add_local_dir(ROOT / "tools", "/work/tools", ignore=["**/__pycache__"])
     .add_local_file(ROOT / "infra/recording_schema.py", "/work/infra/recording_schema.py")
     .add_local_dir(ROOT / "policy", "/work/policy", ignore=["**/__pycache__"])
-    .add_local_dir(ROOT / "training", "/work/training")
+    .add_local_dir(ROOT / "training", "/work/training", ignore=["historical-lerobot-subset"])
 )
 app = modal.App("zeroshot-demo-generation")
 volume = modal.Volume.from_name("zeroshot-lerobot-demos", create_if_missing=True)

@@ -181,6 +181,21 @@ shard reports count 299 successes (13 per variant), 115 failures, six safety
 blocks, and no protective stops across 420 attempts. They report 98,972
 dense LeRobot frames and 92,207 retained recorder-v2 frames.
 
+The merge wrote `/merged` (6,832,822,119 bytes) and `/recorder-v2` under the
+pilot path, with `merge-report.json` alongside them. Retained seeds span
+30000–37717. Readback checked all 299 terminal markers, the LeRobot feature
+schema, the pack2 engine digest, and the recorder-v2 receipts and archive
+presence.
+
+| Family | Kept / attempted |
+| --- | ---: |
+| Bolt to bore | 52 / 68 |
+| Nut to pocket | 78 / 108 |
+| Tray | 91 / 95 |
+| Washer to bore | 39 / 42 |
+| Washer on bolt | 13 / 13 |
+| Ordered sequences | 26 / 94 |
+
 Four packed GPU workers completed in 0.7064 aggregate active GPU-hours:
 423.3 successes/GPU-hour. Modal provisioned one H100 and three H200s for
 the H100 request; this is a mixed-GPU rate. The H100 worker ran 48 processes,
