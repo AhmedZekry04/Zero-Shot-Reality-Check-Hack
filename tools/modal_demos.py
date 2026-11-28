@@ -11,6 +11,7 @@ ENGINE = Path(os.environ.get("RC_ENGINE_DIR", Path.home() / "data" / "reality-ch
 if modal.is_local() and not (ENGINE / "rc_engine").is_dir():
     raise FileNotFoundError(f"RC_ENGINE_DIR must contain rc_engine: {ENGINE}")
 
+GPUS = os.environ.get("RC_DEMO_GPU", "L4,A10,T4").split(",")
 POLICY_IMAGE = "ghcr.io/lucasucal/rc-policy@sha256:35798e9e7beb1bad67e375b3b8b6ad4173672dd4bd72c33e182bfba9ea3850f4"
 image = (
     modal.Image.from_registry(POLICY_IMAGE, setup_dockerfile_commands=["USER root", "ENTRYPOINT []"])
@@ -32,14 +33,24 @@ def run_path(name):
     return MOUNT / name
 
 
-@app.function(image=image, gpu="L4", cpu=4, memory=8192,
-              volumes={str(MOUNT): volume}, timeout=14400)
-def worker(run, variant, start, stop, limit, noise, extra_distractors):
+def run_shard(run, variant, start, stop, limit, noise, extra_distractors, backend):
+    os.environ["MUJOCO_GL"] = backend
     volume.reload()
     report = generate(variant, start, stop, limit, run_path(run) / "shards" / f"{variant}-{start}-{stop}",
-                      noise, require_nvidia=True, distractors=DISTRACTORS if extra_distractors else None)
+                      noise, render_backend=backend, distractors=DISTRACTORS if extra_distractors else None)
     volume.commit()
     return report
+
+
+@app.function(image=image, gpu=GPUS, cpu=4, memory=8192,
+              volumes={str(MOUNT): volume}, timeout=14400)
+def worker(run, variant, start, stop, limit, noise, extra_distractors):
+    return run_shard(run, variant, start, stop, limit, noise, extra_distractors, "egl")
+
+
+@app.function(image=image, cpu=4, memory=8192, volumes={str(MOUNT): volume}, timeout=14400)
+def cpu_worker(run, variant, start, stop, limit, noise, extra_distractors):
+    return run_shard(run, variant, start, stop, limit, noise, extra_distractors, "osmesa")
 
 
 @app.function(image=image, cpu=4, memory=8192, volumes={str(MOUNT): volume}, timeout=14400)
@@ -55,7 +66,10 @@ def merge(run):
 def main(run: str, seed_start: int = 0, seed_stop: int = 5, variants: str = "all",
          episodes_per_variant: int = 5, seeds_per_worker: int = 25, noise: float = 0.05,
          combine: bool = False, merge_only: bool = False, report_out: str = "",
-         extra_distractors: bool = False):
+         extra_distractors: bool = False, backend: str = "gpu"):
+    workers = {"gpu": worker, "cpu": cpu_worker}
+    if backend not in workers:
+        raise ValueError("backend must be gpu or cpu")
     if not merge_only:
         if not (0 <= seed_start < seed_stop and seeds_per_worker > 0 and episodes_per_variant >= 0):
             raise ValueError("invalid seed range, shards, or episode limit")
@@ -65,15 +79,16 @@ def main(run: str, seed_start: int = 0, seed_stop: int = 5, variants: str = "all
             for variant in pick_variants(variants)
             for start in range(seed_start, stop, seeds_per_worker)
         ]
-        reports = list(worker.starmap(arguments))
+        reports = list(workers[backend].starmap(arguments))
         attempted = sum(r["attempted"] for r in reports)
         successful = sum(r["successful"] for r in reports)
         hours = sum(r["worker_seconds"] for r in reports) / 3600
         for variant in sorted({r["variant"] for r in reports}):
             rows = [r for r in reports if r["variant"] == variant]
             print(f"{variant}: {sum(r['successful'] for r in rows)}/{sum(r['attempted'] for r in rows)}")
-        print(f"{successful}/{attempted} successes; {hours:.4f} active GPU-hours; "
-              f"{successful / hours:.1f} successful episodes/GPU-hour")
+        unit = "GPU" if backend == "gpu" else "CPU worker"
+        print(f"{successful}/{attempted} successes; {hours:.4f} active {unit}-hours; "
+              f"{successful / hours:.1f} successful episodes/{unit}-hour")
         if report_out:
             Path(report_out).write_text(json.dumps(reports, indent=2) + "\n")
         combine = combine and successful > 0

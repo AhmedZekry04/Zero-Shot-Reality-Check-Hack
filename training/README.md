@@ -11,12 +11,14 @@ RC_ENGINE_DIR=/path/to/practice/engine modal run -m tools.modal_demos \
   --run zip-pilot --seed-start 100 --seed-stop 105 --episodes-per-variant 5 --combine
 ```
 
-Seeds are half-open. Use disjoint ranges per person in the same run, and set `--episodes-per-variant 0` to exhaust a range. Otherwise it caps attempts, not successes. `--variants` accepts a comma-separated list from `tasks.json`. Use `--seeds-per-worker` to cap the length of an individual L4 worker shard. Each shard writes a report, a LeRobot dataset if it has successes, and three example PNGs (one per camera) to the `zeroshot-lerobot-demos` Modal Volume under `/RUN/shards/`. Merge completed shards with:
+Seeds are half-open. Use disjoint ranges per person in the same run, and set `--episodes-per-variant 0` to exhaust a range. Otherwise it caps attempts, not successes. `--variants` accepts a comma-separated list from `tasks.json`. Use `--seeds-per-worker` to cap the length of an individual worker shard. Each shard writes a report, a LeRobot dataset if it has successes, and three example PNGs (one per camera) to the `zeroshot-lerobot-demos` Modal Volume under `/RUN/shards/`. Merge completed shards with:
 
 ```sh
 modal run -m tools.modal_demos --run zip-pilot --merge-only
 modal volume get zeroshot-lerobot-demos /zip-pilot/merged ./zip-pilot
 ```
+
+GPU workers try L4, A10, and T4 in order and require an NVIDIA EGL context. Override the list with `RC_DEMO_GPU=L4,A10,T4` or specify a single type such as `RC_DEMO_GPU=any`. For a CPU-only OSMesa comparison, run the same command in parallel with a different run name and `--backend cpu`. The logs and shard reports identify the actual OpenGL renderer.
 
 The pilot's active GPU-hours sum worker generation durations and exclude image build and queueing. Divide an episode target by **successful** episodes/GPU-hour, then multiply by the workspace's hourly GPU, CPU, and memory rates; a task without successes has no scaling estimate. A balanced training set may cost more than the aggregate extrapolation if hard variants are underrepresented.
 

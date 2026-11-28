@@ -43,23 +43,26 @@ def dataset_at(path, dataset_class):
     )
 
 
-def nvidia_egl_renderer():
+def gl_renderer(require_nvidia=False):
     import mujoco
     from OpenGL import GL
 
     ctx = mujoco.GLContext(32, 32)
     try:
         ctx.make_current()
-        renderer = GL.glGetString(GL.GL_RENDERER).decode()
+        value = GL.glGetString(GL.GL_RENDERER)
+        if value is None:
+            raise RuntimeError("OpenGL context did not report a renderer")
+        renderer = value.decode()
     finally:
         ctx.free()
-    if "NVIDIA" not in renderer.upper():
+    if require_nvidia and "NVIDIA" not in renderer.upper():
         raise RuntimeError(f"expected NVIDIA EGL, got {renderer}")
     return renderer
 
 
 def generate(variant, start, stop, limit, out, noise=0.05, profile=PROFILE, *,
-             require_nvidia=False, distractors=None):
+             render_backend=None, distractors=None):
     """Try seeds in [start, stop), stopping after limit attempts (0 means all)."""
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
     from PIL import Image
@@ -68,10 +71,12 @@ def generate(variant, start, stop, limit, out, noise=0.05, profile=PROFILE, *,
 
     if not (0 <= start < stop and limit >= 0 and 0 <= noise <= 1):
         raise ValueError("invalid seed range, attempt limit, or DART noise fraction")
+    tick = time.perf_counter()
+    renderer = gl_renderer(require_nvidia=render_backend == "egl") if render_backend else None
+    if renderer:
+        print(f"{variant}: {render_backend} renderer: {renderer}", flush=True)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=False)
-    tick = time.perf_counter()
-    renderer = nvidia_egl_renderer() if require_nvidia else None
     tasks = load_tasks(TASKS, distractors)
     env = TrainingEnv(tasks[variant], load_profile(profile))
     expert = Expert(variant, noise, env=env)
@@ -122,7 +127,8 @@ def generate(variant, start, stop, limit, out, noise=0.05, profile=PROFILE, *,
             ds.finalize()
     report = {"variant": variant, "seed_start": start, "seed_stop": stop,
               "attempted": len(episodes), "successful": sum(ep["success"] for ep in episodes),
-              "worker_seconds": time.perf_counter() - tick, "episodes": episodes, "renderer": renderer,
+              "worker_seconds": time.perf_counter() - tick, "episodes": episodes,
+              "render_backend": render_backend, "renderer": renderer,
               "extra_distractors": distractors is not None}
     (out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(f"{variant}: {report['successful']}/{report['attempted']} successes", flush=True)
