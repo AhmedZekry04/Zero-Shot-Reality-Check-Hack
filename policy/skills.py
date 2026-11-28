@@ -933,6 +933,8 @@ class Expert:
             if clearance:
                 self.go(target_palm[:2], z, r_c, 0.0, hold=7, label="settle alignment")
         palm, orient = self.palm()
+        if env._parts[name].part.thickness >= 0.024:
+            self.go(palm[:2], palm[2], orient, min(1.0, self.raw.gripper + 0.04), hold=4, label="release")
         self.go(palm[:2], palm[2], orient, 1.0, hold=12, label="release")
         self.go(palm[:2], high, orient, 1.0, label="retreat")
 

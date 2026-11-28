@@ -1161,6 +1161,17 @@ class EvaluationTest(unittest.TestCase):
         finally:
             expert.env.close()
 
+    def test_expert_releases_a_large_nut_without_shifting_it_off_center(self):
+        from tools.expert import Expert
+
+        expert = Expert("bolt_and_nut_to_fixture", 0, False, False, max_steps=1200, headless=True)
+        try:
+            self.assertEqual(expert.run(15), "success")
+            self.assertIsNone(expert.protective_stop)
+            self.assertGreater(expert.env.hold_quality, 0.9)
+        finally:
+            expert.env.close()
+
     def test_expert_clears_the_table_before_tilting_a_lying_bolt_upright(self):
         from rc_engine.packs import load_packs
         from rc_engine.tasks import builtin_catalog
