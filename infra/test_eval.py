@@ -270,6 +270,29 @@ class EvaluationTest(unittest.TestCase):
         frames.assert_called_once_with(expert.obs["images"], native_wrist=True)
         expert.perception.survey.assert_called_once_with([("measured", [1.] * 6)], current, goal)
 
+    def test_goal_change_survey_requires_agreement_between_side_images(self):
+        import cv2
+        import numpy as np
+        from policy.camera_geometry import calibration, project
+        from policy.scene_perception import ScenePerception
+        from policy.skills import TABLE_Z
+
+        scene = ScenePerception.__new__(ScenePerception)
+        current = np.zeros((3, 144, 256, 3), np.uint8)
+        goal = current.copy()
+        rig = np.stack([calibration([x, -.25, .20], np.eye(3), 61.1)
+                        for x in (.61, .65, .70)])
+        scene._home_views = current, goal, rig
+        center = np.array([.69, -.28, TABLE_Z + .02])
+        for i in (0, 2):
+            uv, visible = project(center, rig[i])
+            self.assertTrue(visible)
+            xy = np.rint(uv * [256, 144] - .5).astype(int)
+            cv2.circle(current[i], tuple(xy), 3, (255, 255, 255), -1)
+            regions = scene.survey_regions()
+            self.assertEqual(len(regions), int(i == 2))
+        self.assertLess(np.linalg.norm(regions[0] - center[:2]), .012)
+
     def test_survey_preserves_home_goal_vote_until_side_views_contradict_it(self):
         from unittest.mock import Mock, patch
 
