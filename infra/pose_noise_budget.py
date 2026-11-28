@@ -91,12 +91,10 @@ def tripod_biases(env):
                home.cam_xmat[env.model.camera(cam).id].reshape(3, 3),
                float(env.model.camera(cam).fovy[0])) for cam in CAMERAS]
     result = {}
-    names = [part.name for part in env.task.parts] + sorted(env.active_clutter)
-    for name in names:
-        part = env._parts[name].part
-        position, rotation = env.part_pose(name)
-        distance = part.length / 2 if part.shape == "bolt" else 0.035
-        result[name] = fit_tripod_bias(position, rotation, distance, actual, nominal)
+    for part in env.task.parts:
+        position, rotation = env.part_pose(part.name)
+        distance = part.part.length / 2 if part.part.shape == "bolt" else 0.035
+        result[part.name] = fit_tripod_bias(position, rotation, distance, actual, nominal)
     result["fixture"] = fit_tripod_bias(env.data.mocap_pos[env.fixture_mocap],
                                       yaw(env.fixture_pose.yaw), 0.1, actual, nominal)
     return result
@@ -116,7 +114,7 @@ class PerceivedEnv:
     def reset(self, seed, options):
         raw = self.env.reset(seed, options)
         self.last_result = None
-        names = [part.name for part in self.env.task.parts] + ["fixture"] + sorted(self.env.active_clutter)
+        names = [part.name for part in self.env.task.parts] + ["fixture"]
         self.biases = (tripod_biases(self.env) if self.level == TRIPOD else
                        gaussian_biases(self.task_id, seed, names, *self.level))
         return raw
@@ -127,7 +125,7 @@ class PerceivedEnv:
 
     def part_pose(self, name, data=None):
         position, rotation = self.env.part_pose(name, data)
-        if self.level == (0, 0):
+        if self.level == (0, 0) or name in self.env.active_clutter:
             return position, rotation
         return self.biases[name].apply(position, rotation)
 
@@ -236,6 +234,7 @@ def write_report(output, rows, levels, tasks, seeds):
         "true jittered side cameras and the HOME wrist; nominal-rig triangulation with all in-frame",
         "views. Yaw is the planar least-squares rigid alignment of the reconstructed axis pairs.",
         "No detector errors or simulated occlusion in that row.",
+        "Clutter poses are left exact; the perturbations apply to task parts and the fixture.",
         "",
         "Engine endings: success, protective stop (named limit), or step limit. 'expert_finished' means",
         "the expert stopped issuing actions before an engine terminal result. Non-success diagnostics",
