@@ -408,6 +408,8 @@ class Expert:
         self.m, self.tip = self.env.model, self.env.tip
         self.ikd = mujoco.MjData(self.m)
         self.jacp, self.jacr = np.zeros((3, self.m.nv)), np.zeros((3, self.m.nv))
+        self.grasp_pads = tuple(mujoco.mj_name2id(self.m, mujoco.mjtObj.mjOBJ_GEOM, f"gripper/{side}_pad1")
+                                for side in ("left", "right"))
         self.box_preview = getattr(self.env, "_box", None) is not None
         if self.box_preview:
             from rc_engine.arm_limits import JOINT_RANGES
@@ -487,6 +489,30 @@ class Expert:
 
     def closing_world(self, r=None):
         return (self.palm()[1] if r is None else r) @ self.c_loc
+
+    def pinch_contacts(self, name):
+        env = self.env
+        pads = set()
+        for contact in env.data.contact[:env.data.ncon]:
+            first, second = int(contact.geom1), int(contact.geom2)
+            if first in self.grasp_pads and env._geom_part.get(second) == name:
+                pads.add(first)
+            elif second in self.grasp_pads and env._geom_part.get(first) == name:
+                pads.add(second)
+        return len(pads) == 2
+
+    def close_monitor(self, name):
+        previous, settled = None, 0
+
+        def complete():
+            nonlocal previous, settled
+            joint = self.env.data.qpos[self.env.grip_qadr]
+            stable = previous is not None and abs(joint - previous) <= 0.001 and self.pinch_contacts(name)
+            settled = settled + 1 if stable else 0
+            previous = joint
+            return settled >= 3
+
+        return complete
 
     def nut_top_z(self, name, pos, rot, part):
         """Highest collision-mesh vertex of a nut in the current pose."""
@@ -640,7 +666,7 @@ class Expert:
             raise EpisodeDone
 
     def go(self, xy, z, r_des, grip, hold=0, vmax=0.30, tol=0.010, max_steps=180, label="", rot_tol=None, *,
-           transit=False, settle_steps=3, fast_transit=False):
+           transit=False, settle_steps=3, fast_transit=False, hold_complete=None):
         """Move the palm site to (xy, z) with orientation r_des; or hold still for `hold` steps."""
         self.phase = label or "carry"
         self.holding = bool(hold)
@@ -659,7 +685,7 @@ class Expert:
             last = pos
             if hold:
                 done += 1
-                if done >= hold:
+                if done >= hold or (hold_complete is not None and hold_complete()):
                     break
             elif (at_setp and (np.linalg.norm(pos - wp) < tol or (rot_tol is None and still >= 8))
                   and (rot_tol is None or np.linalg.norm(rotation_error(r_des, rot)) < rot_tol)):
@@ -785,7 +811,8 @@ class Expert:
                 z = pos[2] + 0.5 * part.across_flats + pad - 0.012 + adjustment
         self.go(g[:2], z + 0.10, r_g, 1.0, label=f"hover {kind}", transit=True)
         self.go(g[:2], z, r_g, 1.0, vmax=0.15, label="descend")
-        self.go(g[:2], z, r_g, 0.0, hold=15, label="close")
+        close_complete = self.close_monitor(name) if self.env.task.task_id == "bolt_to_tray" else None
+        self.go(g[:2], z, r_g, 0.0, hold=15, label="close", hold_complete=close_complete)
         self.go(g[:2], max(z, EXPERT_TABLE_Z) + 0.18, r_g, 0.0, label="lift", transit=True)
         return True
 

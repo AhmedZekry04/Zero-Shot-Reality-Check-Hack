@@ -939,6 +939,37 @@ class EvaluationTest(unittest.TestCase):
         self.assertEqual(len(grasp_heights), 4)
         np.testing.assert_allclose(grasp_heights, support + expert.pad_tip + 0.001)
 
+    def test_expert_ends_close_only_after_the_gripper_joint_settles_on_the_part(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from policy.skills import Expert
+
+        expert = Expert.__new__(Expert)
+        expert.env = SimpleNamespace(data=SimpleNamespace(qpos=[0.0]), grip_qadr=0)
+        expert.pinch_contacts = Mock(side_effect=[False, True, False, True, True, True])
+        complete = expert.close_monitor("bolt")
+
+        readings = (0.0, -0.3, -0.3002, -0.3003, -0.3004, -0.3005, -0.3006, -0.3007)
+        result = []
+        for joint in readings:
+            expert.env.data.qpos[0] = joint
+            result.append(complete())
+        self.assertEqual(result, [False] * 7 + [True])
+
+    def test_expert_shortens_a_tray_grasp_after_measuring_the_gripper_joint(self):
+        from policy.skills import Expert
+
+        expert = Expert("bolt_to_tray", 0, False, False, max_steps=1200, headless=True)
+        phases = []
+        expert.record_command = lambda current, _delta, _grip: phases.append(current.phase)
+        try:
+            self.assertEqual(expert.run(0), "success")
+            self.assertIn("close", phases)
+            self.assertLess(phases.count("close"), 15)
+        finally:
+            expert.env.close()
+
     def test_expert_eval_uses_default_safety_without_an_opt_in_flag(self):
         from contextlib import redirect_stderr, redirect_stdout
         from io import StringIO
