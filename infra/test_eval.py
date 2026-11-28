@@ -11,6 +11,73 @@ from .suite import DEFAULT_SEEDS, MOCK, PACK, PUBLIC, suite_mean, summarize
 
 
 class EvaluationTest(unittest.TestCase):
+    def test_assembly_holds_on_uncertain_perception_and_resets_episode_budget(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.assembly import Policy
+        from policy.instruction_parser import PartObservation
+        from policy.scene_perception import PartPose
+        from policy.skills import ROBOT_HOME_Q
+
+        pose = PartPose(PartObservation("bolt_m16x50", "bolt", 16, (0.73, -0.16, -0.17), 50),
+                        np.array([1., 0., 0.]), 0., 0.49)
+        perception = Mock()
+        perception.start.return_value = ([pose], [], [])
+        policy = Policy()
+        policy._initialize(perception)
+        obs = dict(episode_id="first", step=0, instruction="Put the bolt in the tray.",
+                   proprio=dict(joint_pos=ROBOT_HOME_Q, joint_vel=[0.] * 6, gripper=1.))
+        action = policy.act(obs)
+        self.assertEqual(policy.planner.stop_reason, "no_reliable_plan")
+        self.assertEqual(len(action["actions"]), 16)
+        self.assertTrue(all(np.linalg.norm(a["values"]) < 1e-8 for a in action["actions"]))
+        self.assertIs(policy.act(obs), action)
+        perception.start.assert_called_once()
+        policy.act_seconds = 89
+        perception.start.side_effect = ValueError("invalid frame")
+        policy.act(dict(obs, episode_id="second"))
+        self.assertLess(policy.act_seconds, 1)
+        self.assertEqual(policy.planner.stop_reason, "invalid_images_or_perception")
+
+    def test_assembly_refines_pick_and_seat_at_separate_hovers(self):
+        from unittest.mock import Mock, patch
+
+        import numpy as np
+
+        from policy.assembly import AssemblyPlanner
+        from policy.fixture_pose import seat_observations
+        from policy.instruction_parser import PartObservation
+        from policy.scene_perception import PartPose
+        from policy.skills import ROBOT_HOME_Q
+
+        def pose(x):
+            return PartPose(PartObservation("bolt_m16x50", "bolt", 16, (x, -0.16, -0.17), 50),
+                            np.array([1., 0., 0.]), 0., 0.95)
+
+        perception = Mock()
+        perception.fixture = np.array([0.59, 0., -np.pi / 2])
+        perception.start.return_value = ([pose(0.73)], seat_observations(perception.fixture), [])
+        perception.refine_part.return_value = pose(0.735)
+        perception.refine_fixture.return_value = perception.fixture + [0., 0.003, 0.]
+        planner = AssemblyPlanner(perception)
+        obs = dict(images={}, instruction="Put the bolt in the tray.", proprio=dict(
+            joint_pos=ROBOT_HOME_Q, gripper=0.5))
+        with patch("policy.assembly.frame_triplet", return_value=None):
+            plan = planner._sequence(obs)
+            hover = next(plan)
+            perception.refine_part.assert_not_called()
+            pick = plan.send(obs)
+            self.assertAlmostEqual(pick.position[0] - hover.position[0], 0.005)
+            perception.refine_part.assert_called_once()
+            for _ in range(4):
+                place_hover = plan.send(obs)
+            perception.refine_fixture.assert_not_called()
+            place = plan.send(obs)
+            perception.refine_fixture.assert_called_once()
+            self.assertAlmostEqual(place.position[1] - place_hover.position[1], 0.003)
+
     def test_fixed_bench_pnp_recovers_calibrated_camera_and_rejects_sparse_matches(self):
         import numpy as np
 
