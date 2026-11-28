@@ -11,26 +11,32 @@ from pathlib import Path
 import torch
 from lerobot.configs import FeatureType, PolicyFeature, PreTrainedConfig
 from lerobot.datasets import LeRobotDataset
+from lerobot.datasets.compute_stats import get_feature_stats
 from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
 from lerobot.policies.smolvla.processor_smolvla import make_smolvla_pre_post_processors
 from torch.utils.data import DataLoader, Subset
 
 from smolvla.data import FPS, LIVE_KEYS, REPO_ID, SIZE
+from smolvla.policy import state_with_tracking_error
 from smolvla.real_data import CAMERA_KEYS as REAL_CAMERAS, REPO_ID as REAL_REPO
 
 CHUNK = 16
 MODEL_IMAGE_SIZE = 256
 
 
-def collate(samples, camera_keys=LIVE_KEYS, action_key="action"):
+def collate(samples, camera_keys=LIVE_KEYS, action_key="action", tracking_error_input=False):
     from torch.utils.data import default_collate
 
-    return default_collate([
+    batch = default_collate([
         {**{key: sample[key] for key in ("task", "observation.state")},
          "action": sample[action_key], "action_is_pad": sample[f"{action_key}_is_pad"],
          **{name: sample[key] for name, key in zip(LIVE_KEYS, camera_keys, strict=True)}}
         for sample in samples
     ])
+    if tracking_error_input:
+        targets = default_collate([sample["target_before"] for sample in samples])
+        batch["observation.state"] = state_with_tracking_error(batch["observation.state"], targets)
+    return batch
 
 
 def query_indices(episodes, prefix):
@@ -58,7 +64,7 @@ def save_weights(policy, preprocess, postprocess, base, weights):
 
 def train(data: Path, base: Path, output: Path, steps: int, batch: int, workers: int,
           learning_rate: float, max_seconds: int, seed: int, checkpoint_every: int = 0,
-          feedback_prefix: int = 0) -> dict:
+          feedback_prefix: int = 0, tracking_error_input: bool = False) -> dict:
     if steps < 1 or batch < 1 or workers < 0 or max_seconds < 1 or learning_rate <= 0 or checkpoint_every < 0:
         raise ValueError("invalid training hyperparameters")
     started = time.monotonic()
@@ -69,16 +75,20 @@ def train(data: Path, base: Path, output: Path, steps: int, batch: int, workers:
     real = (data / "real_conversion.json").is_file()
     if not 0 <= feedback_prefix <= CHUNK or (feedback_prefix and real):
         raise ValueError("invalid training feedback prefix")
+    if tracking_error_input and not feedback_prefix:
+        raise ValueError("tracking error input requires feedback-aligned demonstrations")
     action_key = "adapter_intent" if feedback_prefix else "action"
     camera_keys = REAL_CAMERAS if real else LIVE_KEYS
     dataset = LeRobotDataset(
         REAL_REPO if real else REPO_ID, root=data, video_backend="pyav", return_uint8=True,
         delta_timestamps={action_key: [offset / FPS for offset in range(CHUNK)]},
     )
-    samples = Subset(dataset, query_indices(dataset.meta.episodes, feedback_prefix)) if feedback_prefix else dataset
+    queries = query_indices(dataset.meta.episodes, feedback_prefix) if feedback_prefix else None
+    samples = Subset(dataset, queries) if queries is not None else dataset
     loader = DataLoader(samples, batch_size=batch, shuffle=True, num_workers=workers,
                         pin_memory=True, persistent_workers=workers > 0,
-                        collate_fn=partial(collate, camera_keys=camera_keys, action_key=action_key))
+                        collate_fn=partial(collate, camera_keys=camera_keys, action_key=action_key,
+                                           tracking_error_input=tracking_error_input))
     config = PreTrainedConfig.from_pretrained(base, local_files_only=True)
     config.device = "cuda"
     config.vlm_model_name = str(base / "vlm")
@@ -87,12 +97,22 @@ def train(data: Path, base: Path, output: Path, steps: int, batch: int, workers:
     config.resize_imgs_with_padding = (MODEL_IMAGE_SIZE, MODEL_IMAGE_SIZE)
     config.freeze_vision_encoder = config.train_expert_only = True
     config.input_features = {
-        "observation.state": PolicyFeature(FeatureType.STATE, (7,)),
+        "observation.state": PolicyFeature(FeatureType.STATE, (13 if tracking_error_input else 7,)),
         **{key: PolicyFeature(FeatureType.VISUAL, (3, 360, 640) if real else (3, SIZE, SIZE))
            for key in LIVE_KEYS},
     }
     config.output_features = {"action": PolicyFeature(FeatureType.ACTION, (7,))}
     stats = {"observation.state": dataset.meta.stats["observation.state"], "action": dataset.meta.stats[action_key]}
+    if tracking_error_input:
+        rows = dataset.hf_dataset.select_columns(["observation.state", "target_before"]).select(queries).with_format(None)[:]
+        states = state_with_tracking_error(torch.tensor(rows["observation.state"], dtype=torch.float32),
+                                           rows["target_before"])
+        error_stats = get_feature_stats(states[:, 7:].numpy(), axis=0, keepdims=False)
+        stats["observation.state"] = {
+            key: torch.cat((torch.as_tensor(values), torch.as_tensor(error_stats[key]))).numpy()
+            if key in error_stats and key != "count" else values
+            for key, values in stats["observation.state"].items()
+        }
     preprocess, postprocess = make_smolvla_pre_post_processors(config, stats)
     policy = SmolVLAPolicy.from_pretrained(base, config=config, strict=True, local_files_only=True)
     policy.train()
@@ -137,6 +157,7 @@ def train(data: Path, base: Path, output: Path, steps: int, batch: int, workers:
         "frames": len(dataset), "episodes": dataset.num_episodes, "chunk": CHUNK,
         **({"feedback_prefix": feedback_prefix, "training_queries": len(samples), "training_action": action_key}
            if feedback_prefix else {}),
+        **({"tracking_error_input": True} if tracking_error_input else {}),
         "loss_first": losses[0], "loss_last_25_mean": sum(losses[-25:]) / len(losses[-25:]),
         "loop_seconds": loop_seconds, "train_seconds": time.monotonic() - started,
         "peak_allocated_gpu_mib": round(peak_mib, 1), "gpu": torch.cuda.get_device_name(),
@@ -159,4 +180,5 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=2026)
     parser.add_argument("--checkpoint-every", type=int, default=0)
     parser.add_argument("--feedback-prefix", type=int, default=0)
+    parser.add_argument("--tracking-error-input", action="store_true")
     print(json.dumps(train(**vars(parser.parse_args())), indent=2), flush=True)

@@ -8,6 +8,7 @@ from smolvla.policy import UR12eSmolVLA, format_chunk
 from smolvla.safety import (DRIVE_FEEDFORWARD, FEEDBACK_FLANGE_GAP, FEEDBACK_FLANGE_STEP, FLANGE_STEP,
                             HOME_Q, JOINT_HIGH, JOINT_LOW, MARGIN, box_margin, feedback_demo_delta,
                             joint_origins, safe_delta)
+from smolvla.train import collate
 
 
 class ActionContractTest(unittest.TestCase):
@@ -56,6 +57,31 @@ class ActionContractTest(unittest.TestCase):
             np.testing.assert_allclose(policy.target, HOME_Q + [0.002, 0, 0, 0, 0, 0])
             policy.act({**obs, "episode_id": "two"})
             np.testing.assert_array_equal(policy.target, HOME_Q)
+
+    def test_tracking_error_matches_training_after_partial_chunk_and_episode_reset(self):
+        policy = UR12eSmolVLA()
+        policy.policy = Mock()
+        policy.memo, policy.episode = None, None
+        policy.feedback_prefix, policy.tracking_error_input = 8, True
+        policy.predict = Mock(side_effect=lambda *_: format_chunk(
+            torch.tensor([[0.002, 0, 0, 0, 0, 0, 0.5]] * 8), 8))
+        measured = HOME_Q - [0.004, 0, 0, 0, 0, 0]
+        state = torch.tensor([*measured, 0.5], dtype=torch.float32)
+        frame = {"observation.state": state, "task": "test"}
+        chunk = policy.act_from_frame(frame, "one", 0, measured)
+        target = HOME_Q + np.asarray(chunk["actions"][0]["values"])
+        policy.act_from_frame(frame, "one", 1, measured)
+        sample = {**frame, "target_before": torch.tensor(target, dtype=state.dtype),
+                  "adapter_intent": torch.zeros((8, 7)), "adapter_intent_is_pad": torch.zeros(8, dtype=torch.bool),
+                  **dict.fromkeys(("observation.images.camera1", "observation.images.camera2",
+                                   "observation.images.camera3"), torch.zeros(3, 1, 1))}
+        batch = collate([sample], action_key="adapter_intent", tracking_error_input=True)
+        torch.testing.assert_close(policy.predict.call_args.args[0]["observation.state"],
+                                   batch["observation.state"][0], rtol=0, atol=0)
+        self.assertEqual(frame["observation.state"].shape, (7,))
+        policy.act_from_frame(frame, "two", 0, measured)
+        torch.testing.assert_close(policy.predict.call_args.args[0]["observation.state"][7:],
+                                   torch.tensor(HOME_Q, dtype=state.dtype) - state[:6])
 
     def test_feedback_cannot_spend_lag_budget_multiple_times_within_chunk(self):
         policy = UR12eSmolVLA()

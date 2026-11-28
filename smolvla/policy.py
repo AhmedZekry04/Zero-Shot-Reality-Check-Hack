@@ -41,9 +41,15 @@ def image_tensor(encoded: str, pad: bool = True) -> torch.Tensor:
         return torch.from_numpy(np.array(rgb)).permute(2, 0, 1).contiguous()
 
 
+def state_with_tracking_error(state: torch.Tensor, target) -> torch.Tensor:
+    target = torch.as_tensor(target, dtype=state.dtype, device=state.device)
+    return torch.cat((state, target - state[..., :6]), dim=-1)
+
+
 class UR12eSmolVLA(Policy):
     pad_input = True
     feedback_prefix = 0
+    tracking_error_input = False
 
     def load(self) -> None:
         from lerobot.configs import PreTrainedConfig
@@ -67,6 +73,10 @@ class UR12eSmolVLA(Policy):
         self.feedback_prefix = overrides.get("feedback_prefix", 0)
         if self.feedback_prefix not in (0, self.prefix):
             raise ValueError("feedback demonstration and execution prefixes must match")
+        self.tracking_error_input = overrides.get("tracking_error_input", False)
+        state_shape = config.input_features["observation.state"].shape
+        if tuple(state_shape) != ((13,) if self.tracking_error_input else (7,)):
+            raise ValueError("state shape does not match tracking error input setting")
         self.policy = SmolVLAPolicy.from_pretrained(root, config=config, strict=True, local_files_only=True)
         if self.device == "cuda":
             self.policy.to(dtype=torch.bfloat16)
@@ -82,7 +92,7 @@ class UR12eSmolVLA(Policy):
         input_shape = config.input_features[LIVE_KEYS[0]].shape
         self.pad_input = tuple(input_shape[-2:]) == (SIZE, SIZE)
         zero = torch.zeros(input_shape, dtype=torch.uint8)
-        self.predict({"observation.state": torch.zeros(7), "task": "Pick up the bolt.",
+        self.predict({"observation.state": torch.zeros(state_shape), "task": "Pick up the bolt.",
                       **dict.fromkeys(LIVE_KEYS, zero)}, "warmup", 0)
         self.policy.reset()
 
@@ -130,6 +140,8 @@ class UR12eSmolVLA(Policy):
                     self.target += delta
             elif applied:
                 self.target += np.sum(self.pending[:applied], axis=0)
+        if self.tracking_error_input:
+            frame = {**frame, "observation.state": state_with_tracking_error(frame["observation.state"], self.target)}
         action = self.predict(frame, episode, step)
         reference = self.target.copy()
         measured = np.array(joint_pos, dtype=np.float64)

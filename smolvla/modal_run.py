@@ -387,7 +387,8 @@ def real_dataset(tag: str = "a4979fc-real-v3") -> dict:
               volumes={"/smolvla-data": data_volume.with_mount_options(read_only=True),
                        "/smolvla-models": model_volume})
 def train_model(data_tag: str, dataset: str, tag: str, steps: int, batch: int,
-                lr: float, max_seconds: int, final_export: dict | None = None, checkpoint_every: int = 0) -> dict:
+                lr: float, max_seconds: int, final_export: dict | None = None, checkpoint_every: int = 0,
+                tracking_error_input: bool = False) -> dict:
     import torch
 
     started = time.monotonic()
@@ -412,11 +413,11 @@ def train_model(data_tag: str, dataset: str, tag: str, steps: int, batch: int,
         raise ValueError(f"stale training dataset: {source}; use a new tag")
     with TemporaryDirectory(prefix="smolvla-train-", dir="/scratch") as work:
         return train_in_scratch(Path(work), source, models, target, steps, batch, lr, max_seconds,
-                                real, final_export, started, checkpoint_every)
+                                real, final_export, started, checkpoint_every, tracking_error_input)
 
 
 def train_in_scratch(scratch, source, models, target, steps, batch, lr, max_seconds, real,
-                     final_export, started, checkpoint_every=0):
+                     final_export, started, checkpoint_every=0, tracking_error_input=False):
     data = scratch / "data"
     shutil.copytree(source, data)
     feedback_prefix = 0
@@ -434,6 +435,7 @@ def train_in_scratch(scratch, source, models, target, steps, batch, lr, max_seco
                "--learning-rate", str(lr), "--max-seconds", str(max_seconds),
                "--checkpoint-every", str(checkpoint_every),
                *(("--feedback-prefix", str(feedback_prefix)) if feedback_prefix else ()),
+               *(("--tracking-error-input",) if tracking_error_input else ()),
                *(("--workers", "2") if real is not None else ()),
                env={**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
     training = scratch / "out" / "training.json"
@@ -444,6 +446,8 @@ def train_in_scratch(scratch, source, models, target, steps, batch, lr, max_seco
         settings = {"action_mode": final_export["action_mode"]}
         if feedback_prefix:
             settings.update(prefix=feedback_prefix, feedback_prefix=feedback_prefix)
+        if tracking_error_input:
+            settings["tracking_error_input"] = True
         for weights in [scratch / "out" / "weights", *(scratch / "out").glob("checkpoints/*/weights")]:
             (weights / "inference.json").write_text(json.dumps(settings) + "\n")
         result["data"] = final_export
@@ -502,7 +506,8 @@ def preflight_export(dataset_uri: str, digest: str, mode: str, output: str = "")
 
 @app.local_entrypoint()
 def train_final(dataset_uri: str, manifest_sha256: str, action_mode: str = "delta",
-                tag: str = "", dataset_ready: bool = False, checkpoint_every: int = 0) -> None:
+                tag: str = "", dataset_ready: bool = False, checkpoint_every: int = 0,
+                tracking_error_input: bool = False) -> None:
     """Preflight a pinned export; train only with explicit confirmation and a new tag."""
     from smolvla.final_data import source_uri
 
@@ -525,7 +530,8 @@ def train_final(dataset_uri: str, manifest_sha256: str, action_mode: str = "delt
     if not report["ok"]:
         raise ValueError("final dataset preflight failed")
     if dataset_ready:
-        result = train_model.remote(output, "validated", output, 3500, 8, 1e-4, 5400, report, checkpoint_every)
+        result = train_model.remote(output, "validated", output, 3500, 8, 1e-4, 5400, report, checkpoint_every,
+                                    tracking_error_input)
         print(json.dumps({"checkpoint_tag": output, **result}, indent=2), flush=True)
 
 
