@@ -939,6 +939,36 @@ class EvaluationTest(unittest.TestCase):
         self.assertEqual(len(grasp_heights), 4)
         np.testing.assert_allclose(grasp_heights, support + expert.pad_tip + 0.001)
 
+    def test_expert_lowers_fixture_flat_nut_hover_without_shortening_close(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.skills import Expert
+
+        expert = Expert.__new__(Expert)
+        expert.env = Mock()
+        expert.env._parts = {"nut": SimpleNamespace(part=SimpleNamespace(shape="nut"))}
+        expert.env.part_pose.return_value = np.zeros(3), np.eye(3)
+        expert.palm = Mock(return_value=(np.zeros(3), np.eye(3)))
+        expert.pad_tip = 0.15
+        expert.nut_top_z = Mock(return_value=0.02)
+        expert.nut_flat_normal_body = Mock(return_value=np.array([1.0, 0.0, 0.0]))
+        expert.closing_world = Mock(return_value=np.array([1.0, 0.0, 0.0]))
+        expert.r_closing = Mock(return_value=np.eye(3))
+        expert.go = Mock()
+
+        for task_id, clearance in (("bolt_and_nut_to_fixture", 0.09), ("mock_m36_then_m24", 0.10)):
+            with self.subTest(task_id=task_id):
+                expert.env.task = SimpleNamespace(task_id=task_id, ordered=task_id == "mock_m36_then_m24")
+                expert.go.reset_mock()
+                self.assertTrue(expert._grasp_part("nut"))
+                hover, descend, close, _ = expert.go.call_args_list
+                self.assertAlmostEqual(hover.args[1] - descend.args[1], clearance)
+                self.assertEqual(close.kwargs["hold"], 15)
+                self.assertIsNone(close.kwargs["hold_complete"])
+
     def test_expert_ends_close_only_after_the_gripper_joint_settles_on_the_part(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
@@ -967,6 +997,29 @@ class EvaluationTest(unittest.TestCase):
             self.assertEqual(expert.run(0), "success")
             self.assertIn("close", phases)
             self.assertLess(phases.count("close"), 15)
+        finally:
+            expert.env.close()
+
+    def test_expert_speeds_only_the_first_ordered_nut_carry(self):
+        from rc_engine.packs import load_packs
+        from rc_engine.tasks import builtin_catalog
+
+        from policy.skills import Expert
+
+        catalog = builtin_catalog()
+        load_packs(PACK, catalog)
+        expert = Expert("mock_m36_then_m24", 0, False, False, catalog=catalog,
+                        max_steps=1200, headless=True)
+        motion = set()
+        expert.record_command = lambda current, _delta, _grip: motion.add(
+            (current.active_goal, current.phase, current.fast_transit))
+        try:
+            self.assertEqual(expert.run(9000), "success")
+            self.assertEqual({(goal, phase) for goal, phase, fast in motion if fast}, {(0, "carry")})
+            self.assertIn((1, "carry", False), motion)
+            self.assertIn((1, "lower", False), motion)
+            self.assertIn((1, "release", False), motion)
+            self.assertIsNone(expert.protective_stop)
         finally:
             expert.env.close()
 
@@ -1193,6 +1246,30 @@ class EvaluationTest(unittest.TestCase):
         np.testing.assert_allclose([call.args[0][0] for call in calls], [0.0, 0.03, 0.09, 0.12, 0.15])
         self.assertEqual([call.kwargs["settle_steps"] for call in calls], [2, 2, 2, 2, 3])
 
+    def test_expert_centers_both_ends_of_a_held_threaded_bolt_before_release(self):
+        from unittest.mock import Mock
+
+        import numpy as np
+
+        from policy.skills import Expert
+
+        expert = Expert.__new__(Expert)
+        expert.env = Mock()
+        expert.palm = Mock(return_value=(np.array([0.0, 0.0, 0.2]), np.eye(3)))
+        expert.go = Mock()
+        expert.env.bolt_points.return_value = dict(
+            tip=np.array([0.002, -0.001, 0.01]), under_head=np.array([0.002, -0.001, 0.1]),
+            axis=np.array([0.0, 0.0, 1.0]))
+        expert.env._contact_parts.return_value = set()
+        expert.center_threaded_bolt("bolt", np.zeros(3))
+        expert.go.assert_not_called()
+
+        expert.env._contact_parts.return_value = {"bolt"}
+        expert.center_threaded_bolt("bolt", np.zeros(3))
+        np.testing.assert_allclose(expert.go.call_args.args[0], [-0.002, 0.001])
+        self.assertAlmostEqual(expert.go.call_args.args[1], 0.2)
+        self.assertEqual(expert.go.call_args.args[3], 0.0)
+
     def test_expert_threads_bolt_through_washer(self):
         from rc_engine.packs import load_packs
         from rc_engine.tasks import builtin_catalog
@@ -1322,6 +1399,26 @@ class EvaluationTest(unittest.TestCase):
                         max_steps=1200, headless=True)
         try:
             self.assertEqual(expert.run(9002), "success")
+            self.assertIsNone(expert.protective_stop)
+        finally:
+            expert.env.close()
+
+    def test_expert_levels_a_held_bolt_before_setting_it_down_in_the_tray(self):
+        from rc_engine.packs import load_packs
+        from rc_engine.tasks import builtin_catalog
+
+        from policy.skills import Expert
+
+        catalog = builtin_catalog()
+        load_packs(PACK, catalog)
+        expert = Expert("mock_bolt_standing_tray", 0, False, False, catalog=catalog,
+                        max_steps=1200, headless=True)
+        phases = []
+        expert.record_command = lambda current, _delta, _grip: phases.append(current.phase)
+        try:
+            self.assertEqual(expert.run(9019), "success")
+            self.assertLess(phases.index("level standing bolt"), phases.index("lower bolt"))
+            self.assertGreater(expert.env.hold_quality, 0.5)
             self.assertIsNone(expert.protective_stop)
         finally:
             expert.env.close()
