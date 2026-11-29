@@ -123,7 +123,7 @@ def index_cache(cache, goals_dir, limit=0, workers=48):
     for path in sorted(Path(goals_dir).glob("*.npz")):
         with np.load(path) as z:
             for e in z["episode_index"]:
-                variant_of[int(e)] = path.stem
+                variant_of[int(e)] = path.stem.split("__")[0]
                 goal_rows[int(e)] = len(goal_rows)
             goal_arrays.append(z["goals"])
     raw = np.concatenate(goal_arrays)
@@ -140,9 +140,12 @@ def index_cache(cache, goals_dir, limit=0, workers=48):
     starts = np.r_[0, np.cumsum(lengths)[:-1]]
     pos = np.concatenate([np.stack([r["base"][f"jpeg_{c}"] + r[f"off_{c}"][:-1] for c in CAMS], 1) for r in rows])
     size = np.concatenate([np.stack([np.diff(r[f"off_{c}"]) for c in CAMS], 1) for r in rows])
-    tasks_table = pq.read_table(f"{cache}/../merged/meta/tasks.parquet").to_pandas()
-    tasks = {int(v): k for k, v in zip(tasks_table.index, tasks_table["task_index"])} \
-        if "task_index" in tasks_table else dict(enumerate(tasks_table.index))
+    if Path(cache, "tasks.json").is_file():
+        tasks = dict(enumerate(json.loads(Path(cache, "tasks.json").read_text())))
+    else:
+        tasks_table = pq.read_table(f"{cache}/../merged/meta/tasks.parquet").to_pandas()
+        tasks = {int(v): k for k, v in zip(tasks_table.index, tasks_table["task_index"])} \
+            if "task_index" in tasks_table else dict(enumerate(tasks_table.index))
     return {
         "ids": ids, "variant": [variant_of[e] for e in ids], "goal_row": np.array([goal_rows[e] for e in ids]),
         "state": np.concatenate([r["observation_state"] for r in rows]).astype(np.float32),
