@@ -34,7 +34,6 @@ image = (
     .add_local_dir(REPO, "/submission", ignore=[".git", "**/__pycache__", "weights", "*.zip", ".venv", "runs"])
 )
 import os as _os
-app = modal.App(_os.environ.get("RC_E2E_APP", "claude-e2e"), image=image)  # other agents prefix their runs
 _GPUS = ["L4"]
 # One GPU type per sweep: perc_net runs bf16 on compute capability >= 8 and fp32 on T4, and EGL rendering differs by GPU,
 # so mixed types make identical code score differently between runs.
@@ -43,6 +42,7 @@ if _os.environ.get("RC_E2E_GPU"):
 if _GPUS == ["cpu"]:  # GPU pool starved: software rendering + fp32 detector on CPU containers
     _GPUS = None
     image = image.env({"MUJOCO_GL": _os.environ.get("RC_E2E_GL", "egl"), "OMP_NUM_THREADS": "4"})
+app = modal.App(_os.environ.get("RC_E2E_APP", "claude-e2e"), image=image)  # other agents prefix their runs
 artifacts = modal.Volume.from_name("zeroshot-eval-artifacts")
 
 
