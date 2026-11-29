@@ -6,11 +6,11 @@ import random
 from statistics import mean
 
 import numpy as np
-from .suite import GATE, CONTROLS
+from .suite import GATE, CONTROLS, CONFIRM
 
 
-def report(rows, start, seeds):
-    tasks, arms = [*GATE, *CONTROLS], ("pure", "rule", "learned")
+def report(rows, start, seeds, split="gate"):
+    tasks, arms = ([*GATE, *CONTROLS] if split == "gate" else list(CONFIRM)), ("pure", "rule", "learned")
     seed_ids = range(start, start+seeds)
     expected = set(product(tasks, seed_ids, arms))
     lookup = {(r["task"], r["seed"], r["arm"]): r for r in rows}
@@ -60,9 +60,10 @@ if __name__ == "__main__":
     p.add_argument("files", nargs="+")
     p.add_argument("--start", required=True, type=int)
     p.add_argument("--seeds", required=True, type=int)
+    p.add_argument("--split", choices=["gate","confirm"], default="gate")
     a = p.parse_args()
     rows = []
     for f in a.files:
         with open(f) as fd:
             rows.extend(map(json.loads, fd))
-    print(json.dumps(report(rows, a.start, a.seeds), indent=2, allow_nan=False))
+    print(json.dumps(report(rows, a.start, a.seeds, a.split), indent=2, allow_nan=False))
