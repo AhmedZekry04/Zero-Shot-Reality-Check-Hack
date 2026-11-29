@@ -59,5 +59,9 @@ The shipped defaults are the tuned configuration. Highlights:
 
 ## Results
 
-Best official score 89.47 (engine-v2): bolt_to_tray 106.03, bolt_and_nut_to_fixture 83.27, hidden 83.72 / 95.77 /
-90.19 / 81.27.
+Best official score **89.47** (engine-v2, run #399, commit `3ffca61c17ef86a68323f5129e9239c7f070d5a3` = v22.5, weights
+revision `4c3ec10d`): bolt_to_tray 106.03, bolt_and_nut_to_fixture 83.27, hidden 83.72 / 95.77 / 90.19 / 81.27.
+Progression: v1 7.2, v10 75.3, v14 84.0, v22.1 85.3, v22.3 89.4, v22.5 89.5. The head of this branch is a later
+experimental build (v22.7); check out the commit above to reproduce the best score.
+
+Team one-pager: [docs/team-zero-shot-one-pager.pdf](docs/team-zero-shot-one-pager.pdf) (LaTeX source alongside).
