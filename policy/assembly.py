@@ -676,6 +676,9 @@ def _episode_switches(task_id):
     fixture_pose.set_v2(not special)
 
 class AssemblyPlanner(CameraPlanner):
+    def _plan(self, *args, **kwargs):
+        return parse_instruction(*args, **kwargs)
+
     def __init__(self, perception):
         super().__init__(None)
         self.perception = perception
@@ -1131,7 +1134,7 @@ class AssemblyPlanner(CameraPlanner):
                 for n_view, point in enumerate(SURVEY_VIEWS if TOPDOWN else SURVEY_VIEWS[:1]):
                     if n_view and ONE_VIEW and PERC and views:
                         trial = _usable(_combine(learned, _topdown_poses(obs, None, detections=topdown_merge(*views))).values())
-                        plan = parse_instruction(obs["instruction"], [p.part for p in trial.values()], seats,
+                        plan = self._plan(obs["instruction"], [p.part for p in trial.values()], seats,
                                                  confidence={k: float(p.probability) for k, p in trial.items()})
                         if plan and all(trial[s.part_id].probability >= 0.8 for s in plan if s.part_id in trial) and all(
                                 s.part_id in trial for s in plan) and all(not s.on_part_id or s.on_part_id in trial for s in plan):
@@ -1159,7 +1162,7 @@ class AssemblyPlanner(CameraPlanner):
             except (OSError, KeyError, ValueError):
                 pass  # keep the HOME detections
         current, goal = _usable(current), _usable(goal)
-        steps = parse_instruction(obs["instruction"], [p.part for p in current.values()], seats,
+        steps = self._plan(obs["instruction"], [p.part for p in current.values()], seats,
                                   [p.part for p in goal.values()],
                                   goal_motion=getattr(self.perception, "goal_motion", None),
                                   confidence={k: float(p.probability) for k, p in current.items()})
@@ -1190,7 +1193,7 @@ class AssemblyPlanner(CameraPlanner):
                     self.view_cams.append((camera_rig(obs["proprio"]["joint_pos"])[1], views[-1]))
                 found = _topdown_poses(obs, None, detections=topdown_merge(*views))
                 current = _usable(_combine({k: v for k, v in current.items()}, found).values())
-                steps = parse_instruction(obs["instruction"], [p.part for p in current.values()], seats,
+                steps = self._plan(obs["instruction"], [p.part for p in current.values()], seats,
                                           [p.part for p in goal.values()],
                                           goal_motion=getattr(self.perception, "goal_motion", None),
                                           confidence={k: float(p.probability) for k, p in current.items()})
