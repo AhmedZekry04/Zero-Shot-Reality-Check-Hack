@@ -1,0 +1,5158 @@
+{
+ "pack": "perc-gen-v1",
+ "tasks": [
+  {
+   "task_id": "perc_gen_00",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "nut_m30",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p3",
+     "part": "nut_m24",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "nut_m16"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_01",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "nut_m36",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "washer_m33",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180
+     }
+    },
+    {
+     "id": "p2",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p3",
+     "part": "nut_m30",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "washer_m20"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_02",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "nut_m24",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "washer_m12"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_03",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "nut_m36",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "nut_m30",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p3",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "washer_m16"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_04",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "nut_m24",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "washer_m33",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180
+     }
+    },
+    {
+     "id": "p2",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p3",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m12"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_05",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.34
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.72,
+       -0.12
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "washer_m20"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_06",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "nut_m30",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "nut_m36",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p3",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "washer_m12"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_07",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "washer_m33",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.72,
+       -0.12
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "nut_m16"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_08",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.72,
+       -0.12
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "nut_m20"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_09",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "nut_m24",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "nut_m36",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p3",
+     "part": "washer_m33",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "nut_m12"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_10",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.34
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.72,
+       -0.12
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "nut_m12"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_11",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.72,
+       -0.12
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.34
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "washer_m12"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_12",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "nut_m24",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p3",
+     "part": "nut_m30",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "nut_m20"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_13",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "washer_m33",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "nut_m24",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p3",
+     "part": "nut_m36",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "washer_m12"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_14",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.64,
+       -0.24
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "nut_m12"
+    }
+   ],
+   "spawn_swap": false,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_15",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "washer_m33",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180
+     }
+    },
+    {
+     "id": "p2",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p3",
+     "part": "nut_m30",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "nut_m20"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_16",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.85,
+       -0.2
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "washer_m12"
+    }
+   ],
+   "spawn_swap": false,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_17",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "nut_m36",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m16"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_18",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "nut_m16"
+    }
+   ],
+   "spawn_swap": false,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_19",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "nut_m30",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "washer_m33",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180
+     }
+    },
+    {
+     "id": "p3",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m16"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_20",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.64,
+       -0.24
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m20"
+    }
+   ],
+   "spawn_swap": false,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_21",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "nut_m30",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "nut_m24",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p3",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m16"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_22",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "nut_m36",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.85,
+       -0.2
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m12"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_23",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "washer_m33",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "nut_m20"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_24",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "washer_m16"
+    }
+   ],
+   "spawn_swap": false,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_25",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "nut_m30",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "nut_m24",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p3",
+     "part": "nut_m36",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "nut_m16"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_26",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.34
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.85,
+       -0.2
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "washer_m20"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_27",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "nut_m24",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "nut_m20"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_28",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.64,
+       -0.24
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m12"
+    }
+   ],
+   "spawn_swap": false,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_29",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "washer_m33",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180
+     }
+    },
+    {
+     "id": "p1",
+     "part": "nut_m36",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p3",
+     "part": "nut_m30",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m20"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_30",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.72,
+       -0.12
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m20"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_31",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.72,
+       -0.12
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "nut_m24",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "nut_m16"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_32",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.85,
+       -0.2
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m12"
+    }
+   ],
+   "spawn_swap": false,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_33",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "washer_m33",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "nut_m20"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_34",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.34
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "nut_m36",
+     "spawn": {
+      "xy": [
+       0.72,
+       -0.12
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "washer_m12"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_35",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "nut_m30",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "nut_m24",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "nut_m36",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p3",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "washer_m12"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_36",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.72,
+       -0.12
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.34
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "washer_m12"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_37",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "washer_m33",
+     "spawn": {
+      "xy": [
+       0.72,
+       -0.12
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "washer_m16"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_38",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.64,
+       -0.24
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "washer_m20"
+    }
+   ],
+   "spawn_swap": false,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_39",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "nut_m36",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "washer_m12"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_40",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "washer_m12"
+    }
+   ],
+   "spawn_swap": false,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_41",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "nut_m30",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "nut_m24",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p3",
+     "part": "washer_m33",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m16"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_42",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.72,
+       -0.22
+      ],
+      "jitter": [
+       0.06,
+       0.06
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m12"
+    }
+   ],
+   "spawn_swap": false,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_43",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m12"
+    }
+   ],
+   "spawn_swap": false,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_44",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "nut_m24",
+     "spawn": {
+      "xy": [
+       0.72,
+       -0.12
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "nut_m20"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_45",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "nut_m16"
+    }
+   ],
+   "spawn_swap": false,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_46",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "washer_m33",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "nut_m30",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "washer_m16"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_47",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.34
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "nut_m36",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m12"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_48",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.34
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "washer_m20"
+    }
+   ],
+   "spawn_swap": false,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_49",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.85,
+       -0.2
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "washer_m12"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_50",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "nut_m36",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "nut_m24",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p3",
+     "part": "nut_m30",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "nut_m12"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_51",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "washer_m33",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "washer_m12"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_52",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "washer_m20"
+    }
+   ],
+   "spawn_swap": false,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_53",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.85,
+       -0.2
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "nut_m20"
+    }
+   ],
+   "spawn_swap": false,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_54",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.72,
+       -0.22
+      ],
+      "jitter": [
+       0.06,
+       0.06
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "washer_m12"
+    }
+   ],
+   "spawn_swap": false,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_55",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "nut_m24",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "washer_m33",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180
+     }
+    },
+    {
+     "id": "p3",
+     "part": "nut_m30",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "nut_m20"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_56",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "nut_m36",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m12"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_57",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.85,
+       -0.2
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "nut_m20"
+    }
+   ],
+   "spawn_swap": false,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_58",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.85,
+       -0.2
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m12"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m20"
+    }
+   ],
+   "spawn_swap": false,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_59",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.64,
+       -0.24
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "washer_m12"
+    }
+   ],
+   "spawn_swap": false,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_60",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "nut_m30",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p1",
+     "part": "nut_m24",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "nut_m36",
+     "spawn": {
+      "xy": [
+       0.8,
+       -0.3
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 1,
+       "on_edge": 1.2
+      }
+     }
+    },
+    {
+     "id": "p3",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "nut_m16"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_61",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "washer_m33",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180
+     }
+    },
+    {
+     "id": "p1",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.87,
+       -0.07
+      ],
+      "jitter": [
+       0.03,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    },
+    {
+     "id": "p2",
+     "part": "bolt_m16x50",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.34
+      ],
+      "jitter": [
+       0.045,
+       0.028
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "washer_m12"
+    }
+   ],
+   "spawn_swap": true,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_62",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.62,
+       -0.36
+      ],
+      "jitter": [
+       0.03,
+       0.018
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "nut_m12"
+    }
+   ],
+   "spawn_swap": false,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  },
+  {
+   "task_id": "perc_gen_63",
+   "kind": "tabletop",
+   "visibility": "public",
+   "instructions": [
+    "Put the part in the tray."
+   ],
+   "parts": [
+    {
+     "id": "p0",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.85,
+       -0.2
+      ],
+      "jitter": [
+       0.04,
+       0.04
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 180,
+      "pose": {
+       "lying": 2,
+       "standing": 1.5,
+       "leaning": 2
+      }
+     }
+    }
+   ],
+   "clutter": [
+    {
+     "part": "nut_m12"
+    },
+    {
+     "part": "nut_m20"
+    },
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "washer_m12"
+    }
+   ],
+   "spawn_swap": false,
+   "goals": [
+    {
+     "part": "p0",
+     "seat": "tray"
+    }
+   ]
+  }
+ ]
+}

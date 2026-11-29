@@ -1,0 +1,193 @@
+{
+ "profile": "eval",
+ "light": {
+  "azimuth_deg": 70,
+  "elevation_deg": [
+   42,
+   85
+  ],
+  "intensity": [
+   0.65,
+   1.35
+  ],
+  "kelvin": [
+   3800,
+   7800
+  ],
+  "ambient": [
+   0.7,
+   1.3
+  ]
+ },
+ "table_tint": 0.12,
+ "fixture_shade": 0.12,
+ "part_shade": 0.1,
+ "camera_jitter": {
+  "pos_m": 0.05,
+  "rot_deg": 5.0
+ },
+ "sky_rotation": true,
+ "rooms": [
+  "workshop",
+  "office",
+  "industrial_bay",
+  "real_cell"
+ ],
+ "fixture_pose": {
+  "xy_m": 0.06,
+  "yaw_deg": 35
+ },
+ "clutter": {
+  "max": 4,
+  "touching": true
+ },
+ "clutter_parts": {
+  "bolt_to_tray": [
+   {
+    "part": "washer_m12"
+   },
+   {
+    "part": "washer_m16"
+   },
+   {
+    "part": "washer_m20"
+   }
+  ],
+  "bolt_and_nut_to_fixture": [
+   {
+    "part": "nut_m12"
+   },
+   {
+    "part": "nut_m16"
+   },
+   {
+    "part": "nut_m20"
+   }
+  ],
+  "w_bolt_to_tray": [
+   {
+    "part": "washer_m12"
+   },
+   {
+    "part": "washer_m16"
+   },
+   {
+    "part": "washer_m20"
+   }
+  ],
+  "w_bolt_and_nut_to_fixture": [
+   {
+    "part": "nut_m12"
+   },
+   {
+    "part": "nut_m16"
+   },
+   {
+    "part": "nut_m20"
+   }
+  ],
+  "h_bolt_tray": [
+   {
+    "part": "nut_m12"
+   },
+   {
+    "part": "washer_m12"
+   },
+   {
+    "part": "nut_m30"
+   }
+  ],
+  "h_bolt_hole": [
+   {
+    "part": "nut_m12"
+   },
+   {
+    "part": "washer_m12"
+   }
+  ],
+  "h_nut_tray": [
+   {
+    "part": "nut_m12"
+   },
+   {
+    "part": "washer_m12"
+   }
+  ],
+  "h_nut_pocket": [
+   {
+    "part": "nut_m12"
+   },
+   {
+    "part": "washer_m12"
+   }
+  ],
+  "h_two_nuts_ordered": [
+   {
+    "part": "nut_m12"
+   },
+   {
+    "part": "washer_m12"
+   }
+  ],
+  "h_bolt_and_nut": [
+   {
+    "part": "nut_m12"
+   },
+   {
+    "part": "washer_m12"
+   }
+  ],
+  "w_h_bolt_tray": [
+   {
+    "part": "nut_m12"
+   },
+   {
+    "part": "washer_m12"
+   },
+   {
+    "part": "nut_m30"
+   }
+  ],
+  "w_h_bolt_hole": [
+   {
+    "part": "nut_m12"
+   },
+   {
+    "part": "washer_m12"
+   }
+  ],
+  "w_h_nut_tray": [
+   {
+    "part": "nut_m12"
+   },
+   {
+    "part": "washer_m12"
+   }
+  ],
+  "w_h_nut_pocket": [
+   {
+    "part": "nut_m12"
+   },
+   {
+    "part": "washer_m12"
+   }
+  ],
+  "w_h_two_nuts_ordered": [
+   {
+    "part": "nut_m12"
+   },
+   {
+    "part": "washer_m12"
+   }
+  ],
+  "w_h_bolt_and_nut": [
+   {
+    "part": "nut_m12"
+   },
+   {
+    "part": "washer_m12"
+   }
+  ]
+ },
+ "notes": "stress lane extreme: engine caps for camera (5 cm) and fixture (\u00b16 cm, \u00b135\u00b0), 5\u00b0 camera rotation."
+}

@@ -1,0 +1,141 @@
+{
+ "profile": "eval",
+ "light": {
+  "azimuth_deg": 35,
+  "elevation_deg": [
+   55,
+   78
+  ],
+  "intensity": [
+   0.85,
+   1.15
+  ],
+  "kelvin": [
+   4800,
+   6800
+  ],
+  "ambient": [
+   0.9,
+   1.1
+  ]
+ },
+ "table_tint": 0.06,
+ "fixture_shade": 0.06,
+ "part_shade": 0.04,
+ "camera_jitter": {
+  "pos_m": 0.015,
+  "rot_deg": 1.5
+ },
+ "sky_rotation": true,
+ "rooms": [
+  "workshop",
+  "office",
+  "industrial_bay",
+  "real_cell"
+ ],
+ "fixture_pose": {
+  "xy_m": 0.04,
+  "yaw_deg": 15
+ },
+ "clutter": {
+  "max": 4,
+  "touching": true
+ },
+ "clutter_parts": {
+  "bolt_to_tray": [
+   {
+    "part": "nut_m30"
+   },
+   {
+    "part": "nut_m36"
+   }
+  ],
+  "bolt_and_nut_to_fixture": [
+   {
+    "part": "washer_m33"
+   }
+  ],
+  "mock_washer_over_hole": [
+   {
+    "part": "nut_m30"
+   },
+   {
+    "part": "nut_m36"
+   }
+  ],
+  "mock_bolt_on_washer": [
+   {
+    "part": "nut_m36"
+   }
+  ],
+  "mock_washer_on_standing_bolt": [
+   {
+    "part": "nut_m36"
+   }
+  ],
+  "mock_m24_hole_decoy": [
+   {
+    "part": "nut_m36"
+   },
+   {
+    "part": "washer_m33"
+   }
+  ],
+  "mock_bolt_standing_tray": [
+   {
+    "part": "nut_m36"
+   },
+   {
+    "part": "washer_m33"
+   }
+  ],
+  "mock_m36_then_m24": [
+   {
+    "part": "washer_m33"
+   }
+  ],
+  "h_nut_tray": [
+   {
+    "part": "washer_m33"
+   }
+  ],
+  "h_nut_pocket": [
+   {
+    "part": "washer_m33"
+   }
+  ],
+  "h_two_nuts_ordered": [
+   {
+    "part": "washer_m33"
+   }
+  ],
+  "h_bolt_and_nut": [
+   {
+    "part": "washer_m33"
+   }
+  ],
+  "h_bolt_tray": [
+   {
+    "part": "nut_m30"
+   },
+   {
+    "part": "nut_m36"
+   },
+   {
+    "part": "washer_m33"
+   }
+  ],
+  "h_bolt_hole": [
+   {
+    "part": "nut_m30"
+   },
+   {
+    "part": "nut_m36"
+   },
+   {
+    "part": "washer_m33"
+   }
+  ]
+ },
+ "notes": "stress lane confusers: public scene ranges, 4 touching clutter incl. same-size-class kit parts of kinds the instruction does not name"
+}

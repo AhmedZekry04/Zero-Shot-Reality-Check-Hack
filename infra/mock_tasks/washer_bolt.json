@@ -1,0 +1,153 @@
+{
+ "pack": "washer_bolt",
+ "tasks": [
+  {
+   "task_id": "c_bolt24_on_washer",
+   "kind": "tabletop",
+   "visibility": "public",
+   "clutter": [
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "nut_m20"
+    }
+   ],
+   "ordered": true,
+   "instructions": [
+    "Center the washer over the M24 hole, then insert the M24 bolt through it into that hole.",
+    "Put the washer over the hole that matches the bolt, then insert the bolt through the washer into that hole.",
+    "Lay the M33 washer flat over the M24 hole first, then push the M24 bolt through it.",
+    "Place the washer on the M24 hole and then seat the bolt through it."
+   ],
+   "parts": [
+    {
+     "id": "bolt",
+     "part": "bolt_m24x70",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.025,
+       0.02
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 60,
+      "pose": {
+       "lying": 6,
+       "leaning": 3,
+       "standing": 1
+      }
+     }
+    },
+    {
+     "id": "washer",
+     "part": "washer_m33",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.34
+      ],
+      "jitter": [
+       0.025,
+       0.02
+      ]
+     }
+    }
+   ],
+   "goals": [
+    {
+     "part": "washer",
+     "seat": "bore_m24"
+    },
+    {
+     "part": "bolt",
+     "seat": "bore_m24",
+     "on": "washer"
+    }
+   ]
+  },
+  {
+   "task_id": "c_bolt30_on_washer",
+   "kind": "tabletop",
+   "visibility": "public",
+   "clutter": [
+    {
+     "part": "washer_m16"
+    },
+    {
+     "part": "washer_m20"
+    },
+    {
+     "part": "nut_m16"
+    },
+    {
+     "part": "nut_m20"
+    }
+   ],
+   "ordered": true,
+   "instructions": [
+    "Center the washer over the largest hole first, then insert the M30 bolt through it into that hole.",
+    "Put the washer over the hole that matches the bolt, then insert the bolt through the washer into that hole.",
+    "Lay the M33 washer flat over the M30 hole first, then push the M30 bolt through it.",
+    "Place the washer on the M30 hole and then seat the bolt through it."
+   ],
+   "parts": [
+    {
+     "id": "bolt",
+     "part": "bolt_m30x100",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.15
+      ],
+      "jitter": [
+       0.025,
+       0.02
+      ],
+      "yaw_deg": 0,
+      "yaw_jitter_deg": 60,
+      "pose": {
+       "lying": 6,
+       "leaning": 3,
+       "standing": 1
+      }
+     }
+    },
+    {
+     "id": "washer",
+     "part": "washer_m33",
+     "spawn": {
+      "xy": [
+       0.7,
+       -0.34
+      ],
+      "jitter": [
+       0.025,
+       0.02
+      ]
+     }
+    }
+   ],
+   "goals": [
+    {
+     "part": "washer",
+     "seat": "bore_m30"
+    },
+    {
+     "part": "bolt",
+     "seat": "bore_m30",
+     "on": "washer"
+    }
+   ]
+  }
+ ]
+}
