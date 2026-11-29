@@ -40,7 +40,7 @@ TRACKING_ANGLE = np.array([0.075, 0.085, 0.085, 0.050, 0.050, 0.055])
 # ZS_J6_STEP (policy/assembly.py): a faster J6 needs a larger commanded lead (lag ~ speed x TRACKING_TIME); J6 adds
 # nothing to the flange speed, so widening its lead does not touch the 0.6 m/s guard.
 _J6 = float(__import__("os").environ.get("ZS_J6_STEP", "0.05") or 0)  # defaults match policy/assembly.py
-_J45 = float(__import__("os").environ.get("ZS_J45_STEP", "0.045") or 0)
+_J45 = float(__import__("os").environ.get("ZS_J45_STEP", "0.05") or 0)
 if _J6 > 0.025:
     TRACKING_ANGLE[5] = max(TRACKING_ANGLE[5], 2.2 * _J6)
 if _J45 > 0.025:  # J4/J5 (assembly.J45_STEP)

@@ -109,9 +109,9 @@ NUT_BIAS = np.array([0.0042, 0.0012]) * float(__import__("os").environ.get("ZS_N
 CLOSED_PAD_TIP = 0.1381  # palm to closed fingertips (engine, 2F-140 closed); open: OPEN_PAD_TIP 0.1146
 ACT_BUDGET = 90.0
 STOP_PLANNING = 85.0
-FLANGE_SPEED_CAP = float(__import__("os").environ.get("ZS_FLANGE_CAP", "0.45"))  # actual flange speed overshoots the commanded cap on abrupt changes; stop is 0.6
+FLANGE_SPEED_CAP = float(__import__("os").environ.get("ZS_FLANGE_CAP", "0.55"))  # actual flange speed overshoots the commanded cap on abrupt changes; stop is 0.6
 _FAST = __import__("os").environ.get("ZS_FAST", "1") != "0"
-LINEAR_STEP, ANGULAR_STEP, JOINT_STEP = (float(__import__("os").environ.get("ZS_LIN", "0.02")), float(__import__("os").environ.get("ZS_ANG", "0.07")), float(__import__("os").environ.get("ZS_JOINT", "0.035"))) if _FAST else (0.006, 0.04, 0.02)  # per 50 ms step; big joint steps peak the flange over 0.6 m/s between 5 ms checks
+LINEAR_STEP, ANGULAR_STEP, JOINT_STEP = (float(__import__("os").environ.get("ZS_LIN", "0.027")), float(__import__("os").environ.get("ZS_ANG", "0.1")), float(__import__("os").environ.get("ZS_JOINT", "0.05"))) if _FAST else (0.006, 0.04, 0.02)  # per 50 ms step; big joint steps peak the flange over 0.6 m/s between 5 ms checks
 # Carry yaw: among the free-yaw variants keep the one needing the least wrist turn (as the expert does) once its
 # safety margin clears CARRY_MARGIN, instead of the largest margin (a 180 deg turn at 0.045 rad/step costs ~70 steps).
 # wrist joints (J4-J6) move the flange little: their own step limit lets big wrist turns (bolt reorientation) finish
@@ -123,7 +123,7 @@ WRIST_STEP = float(__import__("os").environ.get("ZS_WRIST_STEP", "0") or 0)
 J6_STEP = float(__import__("os").environ.get("ZS_J6_STEP", "0.05") or 0)
 # J4/J5 likewise (they swing the tool about the wrist, ~0.12-0.17 m from the flange: 0.04 rad/step ~ 0.15 m/s). The old
 # ZS_WRIST_STEP raised the follower's limit but the guard's J4/J5 tracking lead (0.05 rad) still capped them at ~0.025.
-J45_STEP = float(__import__("os").environ.get("ZS_J45_STEP", "0.045") or 0)
+J45_STEP = float(__import__("os").environ.get("ZS_J45_STEP", "0.05") or 0)
 # extra settle steps at the held-bolt pause above the hole when J45_STEP is on (a faster wrist swing leaves the hanging
 # bolt swinging: the J45 losses were all insertions released beside the bore)
 J45_SETTLE = int(__import__("os").environ.get("ZS_J45_SETTLE", "4") or 0)
@@ -133,8 +133,8 @@ J45_SETTLE = int(__import__("os").environ.get("ZS_J45_SETTLE", "4") or 0)
 # speed (rad/step, default ANGULAR_STEP 0.045); FREE_LIN: their linear speed (m/step, default LINEAR_STEP 0.015; the
 # guard still caps the flange at FLANGE_SPEED_CAP).
 FREE_WRIST = float(__import__("os").environ.get("ZS_FREE_WRIST", "0.05") or 0)
-FREE_ANG = float(__import__("os").environ.get("ZS_FREE_ANG", "0.09") or 0)
-FREE_LIN = float(__import__("os").environ.get("ZS_FREE_LIN", "0.022") or 0)
+FREE_ANG = float(__import__("os").environ.get("ZS_FREE_ANG", "0.12") or 0)
+FREE_LIN = float(__import__("os").environ.get("ZS_FREE_LIN", "0.03") or 0)
 # RESET_PASS: the step reset between placements (palm back to the survey pose; the inventory is reused, its image is not
 # needed) flows through with this position tolerance (m) and no 3-step hold. 0 = off.
 RESET_PASS = float(__import__("os").environ.get("ZS_RESET_PASS", "0.05") or 0)
@@ -166,7 +166,7 @@ HOVER_J6 = float(__import__("os").environ.get("ZS_HOVER_J6", "0") or 0)
 CARRY_TURN = float(__import__("os").environ.get("ZS_CARRY_TURN", "0.08") or 0)
 CARRY_TURN_PASS = float(__import__("os").environ.get("ZS_CARRY_TURN_PASS", "0.03") or 0.03)
 # SURVEY_PASS: the survey move takes its images on arrival within this tolerance (m) and skips the 3-step hold. 0 = off.
-SURVEY_PASS = float(__import__("os").environ.get("ZS_SURVEY_PASS", "0.03") or 0)
+SURVEY_PASS = float(__import__("os").environ.get("ZS_SURVEY_PASS", "0.05") or 0)
 # Carry yaw by a kinematic replay of the controller: the static IK margin (_pose_margin) can pass a yaw whose actual
 # Cartesian path ends on another wrist branch at the J3 limit / a box plane, where the guard freezes the arm (hover or
 # pause stalls 8-15 mm off, the bolt is released beside the bore or the waypoint times out). Replay _command_delta from
@@ -215,7 +215,7 @@ TRAY_ALIGN = __import__("os").environ.get("ZS_TRAY_ALIGN", "0") == "1"
 # it opens on the way to the re-survey). "tray": nuts going to the tray only.
 TIP_FAST = __import__("os").environ.get("ZS_TIP_FAST", "0")
 GRIP_SETTLE = int(__import__("os").environ.get("ZS_GRIP_SETTLE", "8") or 0)
-GRIP_SETTLE_ALL = __import__("os").environ.get("ZS_GRIP_SETTLE_ALL", "0") == "1"
+GRIP_SETTLE_ALL = __import__("os").environ.get("ZS_GRIP_SETTLE_ALL", "1") == "1"
 TRAY_SHIFT = float(__import__("os").environ.get("ZS_TRAY_SHIFT", "0") or 0)
 CARRY_MINROT = __import__("os").environ.get("ZS_CARRY_MINROT", "tray")  # "tray": lying tray placements; "all"; "0": off
 CARRY_MARGIN = float(__import__("os").environ.get("ZS_CARRY_MARGIN", "0.06"))
