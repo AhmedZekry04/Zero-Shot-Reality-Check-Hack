@@ -35,7 +35,7 @@ PERC = __import__("os").environ.get("ZS_PERC", "1") == "1"  # learned wrist inve
 PERC_HELD = PERC and __import__("os").environ.get("ZS_PERC_HELD", "1") == "1"  # in-hand bolt pose from the wrist camera
 HELD_PAUSE = float(__import__("os").environ.get("ZS_PERC_HELD_PAUSE", "0.03"))  # stop this far above the insert pose
 HELD_TILT = __import__("os").environ.get("ZS_PERC_HELD_TILT", "1") != "0"  # also straighten the held bolt
-HELD_SETTLE = int(__import__("os").environ.get("ZS_PERC_HELD_SETTLE", "4"))
+HELD_SETTLE = int(__import__("os").environ.get("ZS_PERC_HELD_SETTLE", "3"))
 HELD_MIN_SCORE = float(__import__("os").environ.get("ZS_PERC_HELD_MIN", "0.3"))
 # The head clamp fixes the bolt in the hand; the wrist-camera tip estimate of a hanging M30 (tip near the image edge)
 # jumped 15 -> 5 -> 3.5 mm between looks and re-aimed the tip onto the washer rim (c_bolt30_on_washer 9748:
@@ -730,7 +730,7 @@ DROP_HOME = float(__import__("os").environ.get("ZS_DROP_HOME", "0") or 0)
 # ZS_DROP_TIP_SIZES: per-bolt-size release tip depth (m, below the top face), overriding DROP_TIP. Sweep, 6 bolt tasks x
 # 32 seeds: -0.038 beat -0.030 on M16/M24 (c_hole_m24 78.7 -> 87.0, h_bolt_and_nut 72.7 -> 78.4); M30 best at -0.030.
 DROP_TIP_SIZES = {int(k): float(v) for k, v in (e.split(":") for e in __import__("os").environ.get(
-    "ZS_DROP_TIP_SIZES", "16:-0.038,24:-0.038,30:-0.030").split(",") if ":" in e)}  # part-onto-part steps (no seat) at the pre-v20 caps
+    "ZS_DROP_TIP_SIZES", "").split(",") if ":" in e)}  # part-onto-part steps (no seat) at the pre-v20 caps
 # ZS_CENTER=1: peg-in-hole centring. With the bolt tip inside the bore (DROP_TIP pose) and the gripper still closed,
 # probe +-x and +-y with slow moves that stop when the shank meets the bore wall; release at the midpoints. This
 # measures the true bore axis relative to the held bolt, removing the fixture, in-hand and control errors that let
