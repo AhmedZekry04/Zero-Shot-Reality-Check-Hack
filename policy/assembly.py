@@ -53,6 +53,10 @@ TEXT_ORDER = __import__("os").environ.get("ZS_TEXT_ORDER", "0") != "0"  # keep t
 ONE_VIEW = __import__("os").environ.get("ZS_ONE_VIEW", "1") != "0"  # skip the 2nd survey view when the 1st sees the plan
 NO_RESURVEY = __import__("os").environ.get("ZS_NO_RESURVEY", "1") != "0"  # reuse the inventory between steps
 WRIST_FIX = __import__("os").environ.get("ZS_WRIST_FIX", "1") == "1"  # fixture from the wrist at the first survey view
+# ZS_FIX_V2_FAMILY=1: the V2 fixture fit (policy/fixture_pose.v2_fit) only for washer-into-bore steps and bolts through a
+# washer (on_part_id): their seat comes from the survey's wrist fits replayed with V2 and a V2 hover refine. Every other
+# step, the plan and the logs keep the episode's own fit byte for byte (the V2 fits run lazily, at the first such step).
+FIX_V2_FAMILY = __import__("os").environ.get("ZS_FIX_V2_FAMILY", "0") == "1"
 LAY_TIP = __import__("os").environ.get("ZS_LAY_TIP", "1") == "1"  # a bolt the lay-down left standing is pushed over
 TIP_RECENTER = __import__("os").environ.get("ZS_TIP_RECENTER", "1") == "1"  # re-look at a tipped nut seen only coarsely
 TIP_H_RETRY = float(__import__("os").environ.get("ZS_TIP_H_RETRY", "0.92"))  # >0: second push at this fraction of the nut height (slid, not tipped)
@@ -101,9 +105,9 @@ NUT_BIAS = np.array([0.0042, 0.0012]) * float(__import__("os").environ.get("ZS_N
 CLOSED_PAD_TIP = 0.1381  # palm to closed fingertips (engine, 2F-140 closed); open: OPEN_PAD_TIP 0.1146
 ACT_BUDGET = 90.0
 STOP_PLANNING = 85.0
-FLANGE_SPEED_CAP = 0.40  # actual flange speed overshoots the commanded cap on abrupt changes; stop is 0.6
+FLANGE_SPEED_CAP = float(__import__("os").environ.get("ZS_FLANGE_CAP", "0.40"))  # actual flange speed overshoots the commanded cap on abrupt changes; stop is 0.6
 _FAST = __import__("os").environ.get("ZS_FAST", "1") != "0"
-LINEAR_STEP, ANGULAR_STEP, JOINT_STEP = (float(__import__("os").environ.get("ZS_LIN", "0.015")), float(__import__("os").environ.get("ZS_ANG", "0.045")), 0.025) if _FAST else (0.006, 0.04, 0.02)  # per 50 ms step; big joint steps peak the flange over 0.6 m/s between 5 ms checks
+LINEAR_STEP, ANGULAR_STEP, JOINT_STEP = (float(__import__("os").environ.get("ZS_LIN", "0.015")), float(__import__("os").environ.get("ZS_ANG", "0.045")), float(__import__("os").environ.get("ZS_JOINT", "0.025"))) if _FAST else (0.006, 0.04, 0.02)  # per 50 ms step; big joint steps peak the flange over 0.6 m/s between 5 ms checks
 # Carry yaw: among the free-yaw variants keep the one needing the least wrist turn (as the expert does) once its
 # safety margin clears CARRY_MARGIN, instead of the largest margin (a 180 deg turn at 0.045 rad/step costs ~70 steps).
 # wrist joints (J4-J6) move the flange little: their own step limit lets big wrist turns (bolt reorientation) finish
@@ -222,6 +226,16 @@ OPEN_CHECK = __import__("os").environ.get("ZS_OPEN_CHECK", "0") == "1"
 # above the top face instead. Empty: off.
 DROP_TIP_WASHER = __import__("os").environ.get("ZS_DROP_TIP_WASHER", "-0.02")
 DROP_TIP_WASHER = float(DROP_TIP_WASHER) if DROP_TIP_WASHER.strip() else None
+# ZS_REFINE_GATE=<m>: the hover fixture refine (wrist silhouette) is accepted only within this distance (and
+# ZS_REFINE_GATE_YAW rad) of the survey estimate. A held long bolt hides much of the block outline from the wrist
+# camera, and the fit can slide 10-20 mm (mock_bolt_on_washer 9705: +13 mm, +2.2 deg -> M30 released beside the bore,
+# fell to the bench; v10, without the wrist refine, placed it). The old gate was 30 mm. ZS_REFINE_GATE_KINDS:
+# "all", "bolt" (steps carrying a bolt), "head" (head-gripped bolts only).
+REFINE_GATE = float(__import__("os").environ.get("ZS_REFINE_GATE", "0.005") or 0)
+REFINE_GATE_YAW = float(__import__("os").environ.get("ZS_REFINE_GATE_YAW", "0") or 0)
+REFINE_GATE_KINDS = __import__("os").environ.get("ZS_REFINE_GATE_KINDS", "head")
+HEAD_DROP = float(__import__("os").environ.get("ZS_HEAD_DROP", "0") or 0)  # m; 0 = off (see the release)
+HEAD_DROP_DIRECT = __import__("os").environ.get("ZS_HEAD_DROP_DIRECT", "0") == "1"  # also direct bolt->bore
 # A bolt leaning on the fixture that goes to the tray: grip its head as the lay-down does, but carry it straight to
 # the tray and lay it along the tray's long side there (tip down at one end, head dragged to the other) instead of
 # laying it on the bench, re-surveying and re-grasping (~250 steps on these seeds). The tray takes any pose inside.
@@ -577,7 +591,7 @@ PUBLIC_V12 = __import__("os").environ.get("ZS_PUBLIC_V12", "1") == "1"
 _PUBLIC_V12_SWITCHES = {"SERVO": False, "HEX_EASE": False, "TIP_H_RETRY": 0.0, "TIP_RESIZE": False, "TIP_RECENTER": False,
                         "STEP_RESET": False, "CARRY_SIM": "", "J6_STEP": 0.0, "HELD_TILT_MAX": 0.0,
                         "DROP_TIP": None, "CARRY_RETRY": False, "STAND_TIP": False, "RECOVER": False, "LAY_FIND": False,
-                        "OPEN_CHECK": False, "DROP_TIP_WASHER": None}
+                        "OPEN_CHECK": False, "DROP_TIP_WASHER": None, "HEAD_DROP": 0.0, "REFINE_GATE": 0.0}
 _DEFAULT_SWITCHES = {}
 
 
@@ -1022,6 +1036,7 @@ class AssemblyPlanner(CameraPlanner):
         RING_PREFER["value"] = _ring_preference(obs.get("instruction", ""))
         self.leaning = {}
         self.view_cams = []
+        self._v2_calls, self._v2_side, self._v2_fixture = [], None, None  # ZS_FIX_V2_FAMILY
         RING_PREFER["nuts"] = bool(re.search(r"\bnuts?\b", obs.get("instruction", "").lower()))
         try:
             current, seats, goal = self.perception.start(obs)
@@ -1044,6 +1059,7 @@ class AssemblyPlanner(CameraPlanner):
                     obs = yield from self._survey(obs, point)
                     if WRIST_FIX and (n_view == 0 or self.perception.fixture is None):
                         side_fixture = self.perception.fixture
+                        self._v2_record(obs)
                         fitted = self.perception.wrist_fixture(self._frames(obs), obs["proprio"]["joint_pos"])
                         if fitted is not None:
                             self.perception.fixture = fitted
@@ -1084,6 +1100,7 @@ class AssemblyPlanner(CameraPlanner):
                 for point in SEARCH_VIEWS:
                     obs = yield from self._survey(obs, point)
                     if WRIST_FIX and self.perception.fixture is None:
+                        self._v2_record(obs)
                         fitted = self.perception.wrist_fixture(self._frames(obs), obs["proprio"]["joint_pos"])
                         if fitted is not None:
                             self.perception.fixture = fitted
@@ -1559,6 +1576,47 @@ class AssemblyPlanner(CameraPlanner):
             return observed
         return None
 
+    def _v2_record(self, obs):
+        """ZS_FIX_V2_FAMILY: keep a survey view whose wrist fixture fit the episode's own fit is about to use."""
+        if FIX_V2_FAMILY:
+            if not self._v2_calls:
+                self._v2_side = self.perception.fixture
+            self._v2_calls.append((self._frames(obs), np.array(obs["proprio"]["joint_pos"], dtype=float)))
+
+    def _fixture_v2(self):
+        """The survey's wrist fixture fits replayed with the V2 fit (once per episode); None if none of them fits."""
+        if self._v2_fixture is None:
+            from . import fixture_pose
+            saved, current, found = self.perception.fixture, self._v2_side, False
+            try:
+                with fixture_pose.v2_fit():
+                    for frames, joints in self._v2_calls:
+                        self.perception.fixture = current
+                        fitted = self.perception.wrist_fixture(frames, joints)
+                        if fitted is not None:
+                            current, found = fitted, True
+            finally:
+                self.perception.fixture = saved
+            self._v2_fixture = current if found else False
+            print(f"[zs] fixture V2 family wrist={np.round(current, 3).tolist() if found else None}", flush=True)
+        return self._v2_fixture if self._v2_fixture is not False else None
+
+    def _refine_fixture(self, step, part, frames, joints, gripper):
+        """Hover fixture refine; with ZS_FIX_V2_FAMILY a washer into a bore or a bolt through a washer uses V2."""
+        family = FIX_V2_FAMILY and step.target_seat_id.startswith("bore") and (
+            part.part.kind == "washer" or (part.part.kind == "bolt" and bool(step.on_part_id)))
+        v2 = self._fixture_v2() if family else None
+        if v2 is None:
+            return self.perception.refine_fixture(frames, joints, gripper=gripper)
+        from . import fixture_pose
+        saved = self.perception.fixture
+        try:
+            self.perception.fixture = v2
+            with fixture_pose.v2_fit():
+                return self.perception.refine_fixture(frames, joints, gripper=gripper)
+        finally:
+            self.perception.fixture = saved
+
     def _try_step(self, obs, step, part, support, seats, attempt):
         joints = obs["proprio"]["joint_pos"]
         _, reference, _ = palm_kinematics(joints)
@@ -1755,7 +1813,16 @@ class AssemblyPlanner(CameraPlanner):
                 offset = palm - observed.part.position
         if PERC_HELD and step.target_seat_id.startswith("bore") and part.part.kind == "bolt":
             offset = self._held_offset(obs, step, part, offset)
-        fixture = self.perception.refine_fixture(frames, joints)
+        fixture = self._refine_fixture(step, part, frames, joints, obs["proprio"].get("gripper"))
+        survey_fixture = self.perception.fixture
+        if (REFINE_GATE and fixture is not None and survey_fixture is not None and fixture is not survey_fixture and (
+                REFINE_GATE_KINDS == "all" or (part.part.kind == "bolt" and (
+                    REFINE_GATE_KINDS == "bolt" or (REFINE_GATE_KINDS == "head" and head_grip))))):
+            shift = float(np.linalg.norm(np.asarray(fixture[:2], float) - np.asarray(survey_fixture[:2], float)))
+            turn = abs(float((fixture[2] - survey_fixture[2] + np.pi) % (2 * np.pi) - np.pi))
+            if shift > REFINE_GATE or (REFINE_GATE_YAW and turn > REFINE_GATE_YAW):
+                print(f"[zs] hover refine rejected: shift {1000 * shift:.1f} mm, turn {np.rad2deg(turn):.1f} deg", flush=True)
+                fixture = survey_fixture
         if DIAG:
             print(f"[diag] probe fixture part={step.part_id} seat={step.target_seat_id} "
                   f"est={None if fixture is None else np.round(np.asarray(fixture, float), 4).tolist()}", flush=True)
@@ -1811,7 +1878,13 @@ class AssemblyPlanner(CameraPlanner):
                 self._probe(obs, "straight")
             offset = self._held_offset(obs, step, part, offset)
             lower = center + offset + release_clearance * UP
-        if (DROP_TIP_WASHER is not None and part.part.kind == "bolt" and step.target_seat_id.startswith("bore")
+        if (HEAD_DROP and head_grip and part.part.kind == "bolt" and step.target_seat_id.startswith("bore")
+                and (step.on_part_id or HEAD_DROP_DIRECT)):
+            # head-gripped bolt (M30) through a washer: it was lowered fully home while held and let go there, which
+            # wedges a slightly tilted shank in the bore (tilt + height unmet, then the step limit); let go HEAD_DROP
+            # above the seat so the free bolt drops the last millimetres and self-aligns
+            lower = lower + HEAD_DROP * UP
+        elif (DROP_TIP_WASHER is not None and part.part.kind == "bolt" and step.target_seat_id.startswith("bore")
                 and step.on_part_id and not head_grip):
             # at `lower` the tip is at top face - head height + the 6 mm washer allowance (+ 2 mm clearance)
             lower = lower + (DROP_TIP_WASHER + 0.00064 * part.part.size_mm - 0.006) * UP
