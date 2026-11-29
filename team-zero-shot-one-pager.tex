@@ -1,0 +1,96 @@
+\documentclass[10pt]{article}
+\usepackage[a4paper,margin=1.55cm,top=1.2cm,bottom=1.2cm]{geometry}
+\usepackage{fontspec}
+\setmainfont{Liberation Sans}
+\setsansfont{Liberation Sans}
+\usepackage[table]{xcolor}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+\definecolor{teal}{HTML}{1E6F6A}
+\definecolor{navy}{HTML}{16324F}
+\definecolor{boxbg}{HTML}{E8F1F1}
+\definecolor{grey}{HTML}{4A5560}
+\definecolor{rule}{HTML}{C9D6D6}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4pt}
+\pagestyle{empty}
+\AtBeginDocument{\raggedright}
+\newcommand{\sect}[1]{\vspace{5pt}{\color{navy}\large\bfseries #1}\par\vspace{1pt}}
+\newcommand{\stepbox}[2]{%
+  \fcolorbox{boxbg}{boxbg}{\begin{minipage}[t][3.5cm][t]{0.300\textwidth}\raggedright
+  {\color{teal}\rule{\linewidth}{1pt}}\par\vspace{1pt}
+  {\color{navy}\bfseries #1}\par\vspace{2pt}{\small #2}\end{minipage}}}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\begin{document}
+{\color{teal}\rule{\textwidth}{2.4pt}}\par\vspace{4pt}
+{\color{teal}\small\bfseries TEAM ZERO-SHOT \ / \ REALITY CHECK ROBOTICS HACKATHON \ / \ LONDON, NOV 2026}\par\vspace{3pt}
+{\color{navy}\fontsize{25}{28}\selectfont\bfseries Camera-guided fastener assembly}\par\vspace{3pt}
+{\color{grey}We built a hybrid policy for a UR12e arm and Robotiq 2F-140 gripper. Learned perception handles object
+appearance and partial visibility. A classical controller handles the precise, safety-constrained motions that
+assembling bolts, nuts and washers requires. \textbf{Best official score: 89.47} (engine-v2), with all repetitions ending
+normally and zero protective stops.}
+
+\sect{Perception, policy and control}
+\stepbox{1. Observe}{Three RGB views calibrate the bench; a wrist-camera silhouette fit refines the fixture. A
+ConvNeXt-T/FPN wrist detector and learned in-hand keypoint models estimate identity, pose and alignment.}\hfill
+\stepbox{2. Plan}{Parse the instruction into part and seat targets. Choose a grasp and a placement skill; re-observe,
+search or retry when a part is missing, a grasp comes up empty or a carry stalls.}\hfill
+\stepbox{3. Control}{UR12e inverse kinematics with joint and gripper feedback. Fast transit with the wrist at the
+joint-step limit; contact moves run slow. Joint motion, workspace and flange speed are guarded.}
+
+\sect{Data, sim-to-real and evaluation}
+The contestant pack provided 93 real-robot LeRobot demonstrations. We auto-labelled MuJoCo renders across kit parts and
+starting poses (about 56,000 for the initial detector, about 115,000 for the final one) and generated in-hand views,
+varying poses, lighting, backgrounds and camera placement. At runtime we use RGB and robot proprioception, fit the
+fixture from images, and keep the physical arm's motion limits.
+
+We evaluated paired seeds through the official HTTP practice harness and our own harness running the judged image on
+Modal and locally, across public and more than 30 team-authored task families. Official runs are deterministic, so
+per-task score changes between submissions showed which hidden task each change touched.
+
+\vspace{2pt}
+{\renewcommand{\arraystretch}{1.25}\small
+\begin{tabularx}{\textwidth}{>{\raggedright\bfseries\leavevmode\color{navy}}p{3.55cm} L}
+\rowcolor{navy}\textcolor{white}{\bfseries Evaluation} & \textcolor{white}{\bfseries Result}\\
+v22.5 official (best) & \textbf{89.47 leaderboard points}: bolt\_to\_tray 106.03, bolt\_and\_nut\_to\_fixture 83.27;
+hidden tasks 83.72 / 95.77 / 90.19 / 81.27.\\\arrayrulecolor{rule}\hline
+Progression & v1 7.2 $\rightarrow$ v10 75.3 $\rightarrow$ v14 84.0 $\rightarrow$ v22.1 85.3 $\rightarrow$ v22.3 89.4
+$\rightarrow$ v22.5 89.5.\\\hline
+Speed (v22.1) & Wrist joints at the rule limit, turns overlapped with carries: tray $\approx$194 $\rightarrow$ 140 steps
+(101.3 $\rightarrow$ 106.0); a lost hidden-task repetition recovered (59.2 $\rightarrow$ 83.7).\\\hline
+Robustness (v22.3--v22.5) & Empty-grasp check limited to bolts into holes: hidden task 73.9 $\rightarrow$ 95.8.
+Washer-onto-bolt at safe speed: 88.2 $\rightarrow$ 90.2.\\\hline
+Team ablations & Head-gripped M30 release +3.94 practice points (6 paired seeds); longer settling +0.30 on 128 pairs
+(95\% interval $-$0.78 to +1.35), defaults kept.\\\hline
+\end{tabularx}}
+
+End-to-end SmolVLA, FLUX, behaviour cloning and $\pi_{0.5}$ underperformed the hybrid. Wrist corrections for bolt
+alignment and washer centring, a full-resolution fixture refine, peg-in-hole centring and joint speeds at the absolute
+limit (protective stops) all regressed, as did slower standing placement ($-$1.85 points). \textbf{Remaining bottleneck:}
+bolt landing precision (Q $\approx$ 0.6). Bolts are centred within about 1\,mm before release; the error comes from the
+drop and settle, which a simulated copy of the scene could predict.
+
+\sect{Stack and sponsor tools}
+\small
+\textbf{Runtime} \ PyTorch and safetensors for perception, OpenCV and NumPy/SciPy for vision and geometry, MuJoCo and the
+Reality Check SDK for control and scoring, with GPU practice runs on NVIDIA H100, L40S and L4.\par\vspace{3pt}
+\begin{minipage}[t]{0.49\textwidth}\raggedright
+\textbf{Modal} \ Parallel GPU evaluation with warm pools; reproducible, pinned inference environments.\par\vspace{3pt}
+\textbf{Black Forest Labs} \ FLUX Action trials for end-to-end visuomotor control.\par\vspace{3pt}
+\textbf{OpenAI / Codex} \ Controller edits, experiment orchestration and matched-seed analysis.
+\end{minipage}\hfill
+\begin{minipage}[t]{0.49\textwidth}\raggedright
+\textbf{Kaedim / Project Sim} \ SimReady fasteners and room assets in the contestant pack.\par\vspace{3pt}
+\textbf{Cognition / Devin} \ Early experiments on contact force and release clearance.\par\vspace{3pt}
+\textbf{Anthropic / Claude Code} \ Policy engineering, evaluation harness and hidden-task attribution.
+\end{minipage}
+
+\vspace{6pt}{\color{rule}\rule{\textwidth}{0.6pt}}\par\vspace{1pt}
+{\small\color{teal}\href{https://github.com/AhmedZekry04/Zero-Shot-Reality-Check-Hack/tree/submission}{\underline{Policy code}}
+\ \textperiodcentered\ \href{https://github.com/AhmedZekry04/Zero-Shot-Reality-Check-Hack/tree/harness}{\underline{Evaluation harness}}
+\ \textperiodcentered\ \href{https://github.com/AhmedZekry04/Zero-Shot-Reality-Check-Hack/tree/demi-v223-evaluation/results/demi-independent-evaluation}{\underline{Independent evaluation}}
+\ \textperiodcentered\ \href{https://huggingface.co/Dyst0/zero-shot-rc-perception}{\underline{Perception weights}}
+\ \textperiodcentered\ \href{https://www.aiengine.build/reality-check-hack}{\underline{Reality Check}}}
+\end{document}
