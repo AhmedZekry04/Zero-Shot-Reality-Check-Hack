@@ -173,7 +173,7 @@ def load_model(base, use_goals, dtype, freeze_vision):
     config.dtype = dtype
     config.chunk_size = config.n_action_steps = CHUNK
     config.gradient_checkpointing = True
-    config.freeze_vision_encoder = freeze_vision
+    config.freeze_vision_encoder = bool(freeze_vision)
     if use_goals:
         config.input_features.update({k: PolicyFeature(type=FeatureType.VISUAL, shape=(3, SIZE, SIZE))
                                       for k in GOAL_KEYS})
@@ -203,6 +203,8 @@ def save(net, config, out, bounds, args, step, *, resume):
     save_file({k: v.detach().to(torch.bfloat16).contiguous().cpu() for k, v in state.items()},
               target / "model.safetensors")
     config.save_pretrained(target)
+    import shutil
+    shutil.copy2(Path(args.base) / "paligemma_tokenizer.model", target / "paligemma_tokenizer.model")
     (target / "ur12e.json").write_text(json.dumps({"state_bounds": bounds, "cams": CAMS, "goals": args.goals,
                                                    "chunk": CHUNK, "step": step}, indent=2))
     if resume:

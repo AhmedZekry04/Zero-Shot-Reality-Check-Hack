@@ -20,6 +20,8 @@ volumes = {"/data": modal.Volume.from_name("rc-train-data"),
               timeout=24 * 3600, retries=modal.Retries(max_retries=2, initial_delay=30))
 def train(argv: list[str]):
     out = argv[argv.index("--out") + 1]
+    gpus = int(subprocess.check_output(["python", "-c", "import torch; print(torch.cuda.device_count())"]))
+    print(f"{gpus} visible GPUs", flush=True)
     commit = volumes["/ckpt"]
     stop = __import__("threading").Event()
 
@@ -28,7 +30,7 @@ def train(argv: list[str]):
             commit.commit()
     __import__("threading").Thread(target=committer, daemon=True).start()
     try:
-        subprocess.run(["python", "-m", "torch.distributed.run", "--standalone", f"--nproc_per_node={len(subprocess.check_output(['nvidia-smi', '-L']).splitlines())}",
+        subprocess.run(["python", "-m", "torch.distributed.run", "--standalone", f"--nproc_per_node={gpus}",
                         "/opt/train.py", *argv], check=True)
     finally:
         stop.set()
