@@ -181,6 +181,8 @@ def evaluate_rep(task, seed, entry, weights, max_steps=1200, env=""):
             out["load_s"] = round(time.time() - tl, 2)
             if weights.startswith("v171/"):
                 from policy import assembly
+                if os.environ.get("ZS_DIRECT_BOLT_PARTIAL") == "1" and not getattr(assembly, "DIRECT_BOLT_PARTIAL", False):
+                    raise RuntimeError("direct-bore experiment patch is not installed")
                 if (not assembly.PERC or not assembly.PERC_HELD or "load failed" in log.getvalue()
                         or "model unavailable" in log.getvalue()):
                     raise RuntimeError("v17.1 perception fallback during load: " + log.getvalue()[-500:])

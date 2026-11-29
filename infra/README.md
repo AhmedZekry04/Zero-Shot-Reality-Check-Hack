@@ -32,8 +32,10 @@ The six `h_*` tasks are team-created scenarios, **not** organizer hidden tasks.
 Points include failures; steps and quality are averaged over completions only.
 The report rejects missing, duplicate or error rows and mixed devices/settings.
 Its percentile interval resamples whole seeds, retaining all tasks and both arms.
-To test direct-bore release independently, pass `--env ';ZS_DIRECT_BOLT_PARTIAL=1'`
-with tuning seeds. This does not change the release default.
+To test direct-bore release independently, use a disposable checkout of this
+experiment based on v17.1, `git apply infra/v171-direct-bore.patch`, and pass
+`--env ';ZS_DIRECT_BOLT_PARTIAL=1'` with tuning seeds. Do not apply it to the
+shipping policy or to v18. The harness rejects this arm if the patch is missing.
 
 Optional frame diagnostics in the judged image, with the selected weight tree at `/weights`:
 
