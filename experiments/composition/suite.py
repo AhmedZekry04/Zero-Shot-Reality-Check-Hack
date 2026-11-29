@@ -33,10 +33,25 @@ GATE = {
 }
 CONTROLS = ("bolt_to_tray", "bolt_and_nut_to_fixture")
 
+# Separate family check with affirmative public-style language. The gate deliberately stresses
+# unusual phrasing; it alone cannot tell whether gains transfer or normal instructions regress.
+CONFIRM = {
+    "c_small_bolt_tray": (["bolt_m16x50", "bolt_m30x100"], ["tray", ""],
+                          ["Put the shorter bolt in the tray.", "Place the M16 bolt in the tray."]),
+    "c_two_nuts_pocket_tray": (["nut_m24", "nut_m36"], ["hex_m24", "tray"],
+                               ["Seat the smaller nut in its pocket, then place the larger nut in the tray.",
+                                "Place the M24 nut in its matching pocket before putting the M36 nut in the tray."]),
+    "c_tray_then_pocket": (["bolt_m24x70", "nut_m30"], ["tray", "hex_m30"],
+                           ["Place the bolt in the tray, then seat the nut in its matching hex pocket.",
+                            "Put the M24 bolt in the tray before placing the M30 nut in its pocket."]),
+    "c_larger_nut_tray": (["nut_m30", "nut_m36"], ["", "tray"],
+                          ["Put the larger nut in the tray.", "Move the M36 nut to the tray."]),
+}
+
 
 def pack():
     tasks = []
-    for name, (skus, targets, instructions) in (DISCOVERY | GATE).items():
+    for name, (skus, targets, instructions) in (DISCOVERY | GATE | CONFIRM).items():
         parts, goals, decoys = [], [], []
         for i, (sku, seat) in enumerate(zip(skus, targets)):
             kind = sku.split("_")[0]
