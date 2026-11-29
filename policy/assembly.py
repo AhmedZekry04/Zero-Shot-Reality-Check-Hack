@@ -177,6 +177,16 @@ DROP_DEPTH = float(__import__("os").environ.get("ZS_DROP_DEPTH", "0.022"))  # re
 # this far above the top face instead (negative = inside the bore; the mouth chamfer is 8 mm). Empty: off (DROP_DEPTH).
 DROP_TIP = __import__("os").environ.get("ZS_DROP_TIP", "")
 DROP_TIP = float(DROP_TIP) if DROP_TIP.strip() else None
+# ... and when that deeper descent ends with the fingers jammed on the top face, they cannot open (c_hole_m24 9408:
+# gripper 0.29 after the 18-step open) and the rise pulls the bolt out. ZS_OPEN_CHECK=1: if a bore bolt's gripper
+# reads < 0.6 after the open, lift 6 mm (still opening) and hold again. Only that jam changes the path.
+OPEN_CHECK = __import__("os").environ.get("ZS_OPEN_CHECK", "0") == "1"
+# Through a washer (on_part_id) DROP_TIP does not apply: the tip is only ~4-7 mm below the top face at release, and an
+# M16/M24 gripped under its head is dragged off by the opening fingers (c_bolt24_on_washer 9701 eval: released on the
+# axis, ended 123 mm away). ZS_DROP_TIP_WASHER=<m>: release those (not head-gripped) with the tip at this height
+# above the top face instead. Empty: off.
+DROP_TIP_WASHER = __import__("os").environ.get("ZS_DROP_TIP_WASHER", "-0.02")
+DROP_TIP_WASHER = float(DROP_TIP_WASHER) if DROP_TIP_WASHER.strip() else None
 # A bolt leaning on the fixture that goes to the tray: grip its head as the lay-down does, but carry it straight to
 # the tray and lay it along the tray's long side there (tip down at one end, head dragged to the other) instead of
 # laying it on the bench, re-surveying and re-grasping (~250 steps on these seeds). The tray takes any pose inside.
@@ -515,7 +525,8 @@ def _destination(step, item, seats, support, fixture, grasp_axis):
 PUBLIC_V12 = __import__("os").environ.get("ZS_PUBLIC_V12", "1") == "1"
 _PUBLIC_V12_SWITCHES = {"SERVO": False, "HEX_EASE": False, "TIP_H_RETRY": 0.0, "TIP_RESIZE": False, "TIP_RECENTER": False,
                         "STEP_RESET": False, "CARRY_SIM": "", "J6_STEP": 0.0, "HELD_TILT_MAX": 0.0,
-                        "DROP_TIP": None, "CARRY_RETRY": False, "STAND_TIP": False, "RECOVER": False, "LAY_FIND": False}
+                        "DROP_TIP": None, "CARRY_RETRY": False, "STAND_TIP": False, "RECOVER": False, "LAY_FIND": False,
+                        "OPEN_CHECK": False, "DROP_TIP_WASHER": None}
 _DEFAULT_SWITCHES = {}
 
 
@@ -1718,7 +1729,11 @@ class AssemblyPlanner(CameraPlanner):
                 self._probe(obs, "straight")
             offset = self._held_offset(obs, step, part, offset)
             lower = center + offset + release_clearance * UP
-        if (DROP_TIP is not None and part.part.kind == "bolt" and step.target_seat_id.startswith("bore")
+        if (DROP_TIP_WASHER is not None and part.part.kind == "bolt" and step.target_seat_id.startswith("bore")
+                and step.on_part_id and not head_grip):
+            # at `lower` the tip is at top face - head height + the 6 mm washer allowance (+ 2 mm clearance)
+            lower = lower + (DROP_TIP_WASHER + 0.00064 * part.part.size_mm - 0.006) * UP
+        elif (DROP_TIP is not None and part.part.kind == "bolt" and step.target_seat_id.startswith("bore")
                 and not step.on_part_id):
             # at `lower` the tip is at top face - head height (+ the 2 mm release clearance): raise it to DROP_TIP
             lower = lower + (DROP_TIP + 0.00064 * part.part.size_mm) * UP
@@ -1762,6 +1777,13 @@ class AssemblyPlanner(CameraPlanner):
             print(f"[diag] probe release part={step.part_id} seat={np.round(center, 4).tolist()} "
                   f"center_est={np.round(p_now - offset, 4).tolist()} palm_dz_mm={1000 * (p_now[2] - lower[2]):.1f}", flush=True)
         obs = yield _Move(lower, rotation, 1.0, hold=GRIP_HOLD)
+        if (OPEN_CHECK and part.part.kind == "bolt" and step.target_seat_id.startswith("bore")
+                and float(obs["proprio"]["gripper"]) < 0.6):
+            if DIAG:
+                print(f"[diag] open check: gripper {float(obs['proprio']['gripper']):.2f} after the open; lifting 6 mm",
+                      flush=True)
+            obs = yield _Move(lower + 0.006 * UP, rotation, 1.0, tolerance=0.003)
+            obs = yield _Move(lower + 0.006 * UP, rotation, 1.0, hold=GRIP_HOLD)
         if part.part.kind == "bolt" and step.target_seat_id.startswith("bore"):
             self._probe(obs, "opened")
         obs = yield _Move(lower + 0.10 * UP, rotation, 1.0)
