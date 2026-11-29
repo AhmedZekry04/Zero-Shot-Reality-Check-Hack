@@ -30,9 +30,12 @@ SURVEY_DEFAULT_XY = np.array([0.70, -0.33])  # spawn side of the nominal cell, r
 SURVEY_VIEWS = (np.array([0.70, -0.33]), np.array([0.70, -0.45]))  # two views: parts occluded in one are clear in the other
 SURVEY = __import__("os").environ.get("ZS_SURVEY", "1") != "0"  # A/B switch for evaluation; on by default
 TOPDOWN = __import__("os").environ.get("ZS_TOPDOWN", "1") != "0"  # classical wrist inventory (policy/topdown.py)
+PERC = __import__("os").environ.get("ZS_PERC", "1") == "1"  # learned wrist inventory (policy/perc_net.py) instead
+PERC_LAY_TRAY = PERC and __import__("os").environ.get("ZS_PERC_LAY_TRAY", "1") != "0"  # lay leaning bolts down for the tray too
 DIAG = __import__("os").environ.get("ZS_DIAG", "0") == "1"  # evaluation-only logging
 CARRIED_REFINE = __import__("os").environ.get("ZS_CARRIED_REFINE", "1") != "0"
 TIP_OVER = __import__("os").environ.get("ZS_TIP", "1") != "0"  # push nuts standing on a flat over before picking
+TIP_TRIES = int(__import__("os").environ.get("ZS_TIP_TRIES", "1"))  # a second push from the other side gave no gain (A/B); nuts lost to tip-over are pushed off the table
 NEAR_HEAD = __import__("os").environ.get("ZS_NEAR_HEAD", "1") != "0"  # hole insertions: grasp near the head (less tilt)
 LAY_DOWN = __import__("os").environ.get("ZS_LAY_DOWN", "1") != "0"  # lay leaning bolts down before hole insertions
 LAY_BACKOFF = float(__import__("os").environ.get("ZS_LAY_BACKOFF", "0.16"))  # clear of the face and its base when it topples
@@ -40,14 +43,15 @@ STANDING_SUPPORT = __import__("os").environ.get("ZS_STANDING_SUPPORT", "1") != "
 WASHER_BIAS = np.array([0.0007, 0.0025]) * float(__import__("os").environ.get("ZS_WASHER_BIAS", "1"))
 HEAD_GRIP = __import__("os").environ.get("ZS_HEAD_GRIP", "1") != "0"  # hole insertions: clamp the hex head
 HEAD_GRIP_MIN = int(__import__("os").environ.get("ZS_HEAD_GRIP_MIN", "30"))
+GRIP_HOLD = int(__import__("os").environ.get("ZS_GRIP_HOLD", "18"))  # steps to close/open the gripper at grasp/release
 NUT_BIAS = np.array([0.0042, 0.0012]) * float(__import__("os").environ.get("ZS_NUT_BIAS", "0"))  # off: no precision gain in A/B
 CLOSED_PAD_TIP = 0.1381  # palm to closed fingertips (engine, 2F-140 closed); open: OPEN_PAD_TIP 0.1146
 ACT_BUDGET = 90.0
 STOP_PLANNING = 85.0
 FLANGE_SPEED_CAP = 0.40  # actual flange speed overshoots the commanded cap on abrupt changes; stop is 0.6
 _FAST = __import__("os").environ.get("ZS_FAST", "1") != "0"
-LINEAR_STEP, ANGULAR_STEP, JOINT_STEP = (0.015, 0.045, 0.025) if _FAST else (0.006, 0.04, 0.02)  # per 50 ms step; big joint steps peak the flange over 0.6 m/s between 5 ms checks
-ORDER_WORDS = re.compile(r"\\b(then|before|after|first|followed)\\b", re.I)
+LINEAR_STEP, ANGULAR_STEP, JOINT_STEP = (float(__import__("os").environ.get("ZS_LIN", "0.015")), 0.045, 0.025) if _FAST else (0.006, 0.04, 0.02)  # per 50 ms step; big joint steps peak the flange over 0.6 m/s between 5 ms checks
+ORDER_WORDS = re.compile(r"\b(then|before|after|first|followed|once)\b", re.I)
 FLAT_HEIGHT = {"nut_m24": 0.01075, "nut_m30": 0.0128, "nut_m36": 0.0155, "washer_m33": 0.003}
 
 
@@ -83,8 +87,23 @@ def _wrist_rgb(obs):
 
 
 def _topdown_detections(obs, fixture):
+    if PERC:
+        try:
+            from .perc_net import inventory as perc_inventory
+            return perc_inventory(_wrist_rgb(obs), obs["proprio"]["joint_pos"], fixture=fixture,
+                                  prefer=RING_PREFER["value"])
+        except (OSError, KeyError, ValueError, RuntimeError, ImportError) as exc:  # no weights: classical fallback
+            print(f"[assembly] perc inventory unavailable ({type(exc).__name__}: {exc}); classical", flush=True)
     return topdown_inventory(_wrist_rgb(obs), obs["proprio"]["joint_pos"], fixture=fixture,
                              prefer=RING_PREFER["value"], edge_nuts=RING_PREFER["nuts"])
+
+
+def _leaning(dets, fixture):
+    """Bolts leaning on the fixture face: the learned inventory labels them directly; the classical one infers them."""
+    if PERC and any(d.size_mm.get("perc") for d in dets):
+        from .perc_net import leaning as perc_leaning
+        return perc_leaning(dets, fixture)
+    return topdown_leaning(dets, fixture)
 
 
 def _topdown_poses(obs, fixture, *, detections=None):
@@ -109,7 +128,7 @@ def _combine(learned, measured):
             continue
         out[sku] = replace(pose, probability=min(pose.probability, 0.55))
     for sku, m in list(out.items()):
-        if m.part.kind != "bolt":
+        if m.part.kind != "bolt" or PERC:
             continue
         xy = np.asarray(m.part.position, float)[:2]
         for pose in learned.values():
@@ -166,6 +185,21 @@ def _flats_reference(reference, part):
     best = min((part.yaw_rad + k * np.pi / 3 for k in range(6)),
                key=lambda a: abs((a - current + np.pi) % (2 * np.pi) - np.pi))
     return yaw((best - current + np.pi) % (2 * np.pi) - np.pi) @ reference
+
+
+def _tray_lay(step, part, fixture):
+    """Learned inventory only: a bolt standing on its head that goes into the tray lying (no standing goal) is
+    handled like a lying bolt across the tray direction, clamped at the head from above and carried without a turn
+    (what the classical inventory, which read standing bolts as lying blobs, did); the learned centre puts the
+    fingers on the true axis."""
+    if not (PERC and part is not None and part.part.kind == "bolt" and part.axis is not None
+            and float(part.axis[2]) < -0.85 and step.target_seat_id == "tray" and step.pose != "standing"):
+        return part
+    direction = yaw(fixture[2])[:, 1] if fixture is not None else np.array([1.0, 0.0, 0.0])
+    af = BOLT_DIMS[part.part.part_id][3] / 1000 if part.part.part_id in BOLT_DIMS else 0.03
+    x, y, _ = part.part.position
+    return replace(part, axis=np.array([direction[0], direction[1], 0.0]),
+                   part=replace(part.part, position=(float(x), float(y), TABLE_Z + af / 2)))
 
 
 def _axis(part):
@@ -240,6 +274,9 @@ class AssemblyPlanner(CameraPlanner):
         if self.stop_reason is None:
             self.stop_reason = reason
             print(f"[assembly] episode={self.episode} hold={reason}", flush=True)
+            if DIAG:
+                print(f"[timing] {dict(getattr(self, 'timing', {}), planned_at=getattr(self, 'planned_at', -1), end=self.step)}",
+                      flush=True)
             if DIAG and self.waypoint is not None:
                 print(f"[diag] hold at waypoint pos={np.round(self.waypoint.position, 3).tolist()} grip={self.waypoint.grip}",
                       flush=True)
@@ -259,7 +296,7 @@ class AssemblyPlanner(CameraPlanner):
         obs = yield _Move(lift, rotation, 1.0, hold=8)
         return obs
 
-    def _tip_over(self, obs, part):
+    def _tip_over(self, obs, part, flip=False):
         """Push a nut standing on one of its flats over onto a face: closed fingertips at 72% of its height move
         slowly along its axis (PLA friction 1.2, so it tips long before it slides), away from the fixture."""
         af, th = (v / 1000 for v in NUT_DIMS[part.part.part_id])
@@ -269,6 +306,8 @@ class AssemblyPlanner(CameraPlanner):
         c = np.asarray(part.part.position, float).copy()
         fixture = self.perception.fixture
         if fixture is not None and (c[:2] - np.asarray(fixture[:2])) @ d[:2] < 0:
+            d = -d
+        if flip:  # second attempt: push from the other side
             d = -d
         _, reference, _ = palm_kinematics(obs["proprio"]["joint_pos"])
         rotation = palm_down_rotation(np.cross(UP, d), reference, CLOSING_LOCAL)
@@ -296,6 +335,10 @@ class AssemblyPlanner(CameraPlanner):
         if sku not in BOLT_DIMS:
             return support
         guess = np.asarray(support.part.position, float)[:2]
+        if PERC:
+            _, length, head, _ = BOLT_DIMS[sku]
+            position = (float(guess[0]), float(guess[1]), TABLE_Z + (length + head) / 2000)
+            return replace(support, part=replace(support.part, position=position), axis=DOWN)
         bases = []
         for camera, dets in self.view_cams:
             near = [d for d in dets if d.kind == "bolt" and np.linalg.norm(d.position[:2] - guess) < 0.06]
@@ -322,7 +365,7 @@ class AssemblyPlanner(CameraPlanner):
             print(f"[diag] lay_down head={np.round(head, 3).tolist()} away={np.round(away, 2).tolist()}", flush=True)
         obs = yield _Move(target + 0.10 * UP, rotation, 1.0)
         obs = yield _Move(target, rotation, 1.0, tolerance=0.004)
-        obs = yield _Move(target, rotation, 0.0, hold=18)
+        obs = yield _Move(target, rotation, 0.0, hold=GRIP_HOLD)
         lifted = target + 0.05 * UP
         obs = yield _Move(lifted, rotation, 0.0)
         # back off far enough that the bolt (up to 119 mm) topples toward the fixture without reaching its face
@@ -385,7 +428,7 @@ class AssemblyPlanner(CameraPlanner):
                     if TOPDOWN:
                         views.append(_topdown_detections(obs, self.perception.fixture))
                         self.view_cams.append((camera_rig(obs["proprio"]["joint_pos"])[1], views[-1]))
-                        for sku, lean in topdown_leaning(views[-1], self.perception.fixture).items():
+                        for sku, lean in _leaning(views[-1], self.perception.fixture).items():
                             self.leaning.setdefault(sku, lean)
                             views[-1] = [replace(x, sku=sku) if x is lean[2] else x for x in views[-1]]
                 measured = _topdown_poses(obs, None, detections=topdown_merge(*views)) if views else {}
@@ -402,6 +445,7 @@ class AssemblyPlanner(CameraPlanner):
                         None if p.yaw_rad is None else round(float(p.yaw_rad), 2)) for k, p in current.items()}
             print(f"[diag] detected={seen} goal={sorted(goal)} plan={[(s.part_id, s.target_seat_id, s.on_part_id, s.pose) for s in steps]}",
                   flush=True)
+        self.planned_at = self.step
         if not steps:
             self._stop("no_reliable_plan")
             return
@@ -451,7 +495,8 @@ class AssemblyPlanner(CameraPlanner):
                 self._note("missing_target_or_support")
                 continue
             lean = self.leaning.pop(step.part_id, None) if part.part.kind == "bolt" else None
-            if LAY_DOWN and lean is not None and step.target_seat_id.startswith("bore"):
+            if LAY_DOWN and lean is not None and (step.target_seat_id.startswith("bore") or (
+                    PERC_LAY_TRAY and step.target_seat_id == "tray" and step.pose != "standing")):
                 try:
                     obs = yield from self._lay_down(obs, lean[0], lean[1])
                     if SURVEY:
@@ -470,16 +515,42 @@ class AssemblyPlanner(CameraPlanner):
                     continue
             if (TIP_OVER and part.part.kind == "nut" and part.axis is not None and part.part.part_id in NUT_DIMS
                     and abs(float(part.axis[2])) < 0.5):
-                try:
-                    obs = yield from self._tip_over(obs, part)
-                    if SURVEY:
-                        obs = yield from self._survey(obs, self._survey_point)
-                    learned = self.perception.coarse(self._frames(obs), obs["proprio"]["joint_pos"])
-                    measured = _topdown_poses(obs, None) if (SURVEY and TOPDOWN) else {}
-                    current = _usable(_combine(learned, measured).values())
-                except WaypointTimeout:
-                    self._note("tip_over_timeout")
-                part = current.get(step.part_id)
+                # learned inventory: a second push if the nut still stands on a flat, and each re-survey centred on
+                # the nut (the default survey view ends at x ~0.88, where pushed nuts can land)
+                for push in range(2 if PERC else TIP_TRIES):
+                    expected = np.asarray(part.part.position, float)[:2]
+                    try:
+                        obs = yield from self._tip_over(obs, part)
+                        if SURVEY:
+                            point = (np.clip(expected + [0.086, 0.0], [0.62, -0.55], [0.80, -0.15]) if PERC
+                                     else self._survey_point)
+                            obs = yield from self._survey(obs, point)
+                        learned = self.perception.coarse(self._frames(obs), obs["proprio"]["joint_pos"])
+                        measured = _topdown_poses(obs, None) if (SURVEY and TOPDOWN) else {}
+                        current = _usable(_combine(learned, measured).values())
+                        if PERC and SURVEY and current.get(step.part_id) is None:
+                            obs = yield from self._survey(obs, self._survey_point)
+                            learned = self.perception.coarse(self._frames(obs), obs["proprio"]["joint_pos"])
+                            current = _usable(_combine(learned, _topdown_poses(obs, None)).values())
+                    except WaypointTimeout:
+                        self._note("tip_over_timeout")
+                    found = current.get(step.part_id)
+                    if found is None:
+                        # a tipped nut moves ~3-4 cm and may read one size off: nearest nut to where it stood
+                        near = [(np.linalg.norm(np.asarray(p.part.position, float)[:2] - expected), p)
+                                for k, p in current.items() if k.startswith("nut_") and k not in placed]
+                        near = [n for n in near if n[0] < 0.09]
+                        if near:
+                            p = min(near, key=lambda n: n[0])[1]
+                            found = replace(p, part=replace(p.part, part_id=step.part_id, size_mm=part.part.size_mm))
+                    part = found
+                    if DIAG:
+                        print(f"[diag] probe after_tip_over push={push} found={part is not None} "
+                              f"pos={None if part is None else np.round(part.part.position, 3).tolist()} "
+                              f"axis={None if part is None or part.axis is None else np.round(part.axis, 2).tolist()}",
+                              flush=True)
+                    if part is None or part.axis is None or abs(float(part.axis[2])) >= 0.5:
+                        break
                 if DIAG and part is not None:
                     print(f"[diag] after tip_over axis={None if part.axis is None else np.round(part.axis, 2).tolist()} "
                           f"yaw={part.yaw_rad}", flush=True)
@@ -563,6 +634,7 @@ class AssemblyPlanner(CameraPlanner):
     def _try_step(self, obs, step, part, support, seats, attempt):
         joints = obs["proprio"]["joint_pos"]
         _, reference, _ = palm_kinematics(joints)
+        part = _tray_lay(step, part, self.perception.fixture)
         axis = _axis(part)
         head_grip = (HEAD_GRIP and part.part.kind == "bolt" and step.target_seat_id.startswith("bore")
                      and part.part.size_mm >= HEAD_GRIP_MIN)
@@ -579,6 +651,7 @@ class AssemblyPlanner(CameraPlanner):
         frames = self._frames(obs)
         joints = obs["proprio"]["joint_pos"]
         refined = self._refine_topdown(obs, part) or self.perception.refine_part(frames, joints, part)
+        refined = _tray_lay(step, refined, self.perception.fixture)
         if attempt and (refined is part or refined.probability < MIN_CONFIDENCE):
             self._note("unreliable_retry_pose")
             return obs, None, None, None
@@ -605,7 +678,7 @@ class AssemblyPlanner(CameraPlanner):
             direction[2] = 0.0
             target = target + .003 * direction
         obs = yield _Move(target, rotation, 1.0, tolerance=0.004)
-        obs = yield _Move(target, rotation, 0.0, hold=18)
+        obs = yield _Move(target, rotation, 0.0, hold=GRIP_HOLD)
         # Contact can stop the palm short of the planned grasp height; the palm-to-part offset must come from where
         # the palm actually closed (after a 90-degree turn a vertical shortfall becomes a horizontal miss).
         grasp_palm = palm_kinematics(obs["proprio"]["joint_pos"])[0]
@@ -692,7 +765,7 @@ class AssemblyPlanner(CameraPlanner):
             p_now = palm_kinematics(obs["proprio"]["joint_pos"])[0]
             print(f"[diag] probe release part={step.part_id} seat={np.round(center, 4).tolist()} "
                   f"center_est={np.round(p_now - offset, 4).tolist()} palm_dz_mm={1000 * (p_now[2] - lower[2]):.1f}", flush=True)
-        obs = yield _Move(lower, rotation, 1.0, hold=18)
+        obs = yield _Move(lower, rotation, 1.0, hold=GRIP_HOLD)
         obs = yield _Move(lower + 0.10 * UP, rotation, 1.0)
         missed = self._missed_placement(obs, step, center, fixture)
         if missed is not None:
@@ -707,6 +780,14 @@ class Policy(BasePolicy):
 
         cv2.setNumThreads(1)
         torch.set_num_threads(2)
+        global PERC, PERC_LAY_TRAY
+        if PERC:  # load and warm the learned inventory before the first /act (its first call compiles kernels)
+            try:
+                from .perc_net import warm_up
+                warm_up()
+            except Exception as exc:  # noqa: BLE001 -- no weights or no model: every PERC behaviour off, classical
+                print(f"[assembly] perc load failed: {type(exc).__name__}: {exc}; classical inventory", flush=True)
+                PERC = PERC_LAY_TRAY = False
         self._initialize(ScenePerception(device="cpu"))
 
     def _initialize(self, perception):

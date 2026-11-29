@@ -64,6 +64,10 @@ def infer_order(instruction, current, goal):
     return [name for name in ordered if name not in excluded]
 
 
+STALL_ELAPSED = int(os.environ.get("ZS_STALL_ELAPSED", "24"))  # min steps on a waypoint before a stall counts
+STALL_STILL = int(os.environ.get("ZS_STALL_STILL", "3"))  # consecutive /act calls with the palm still
+
+
 class WaypointTimeout(Exception):
     """Thrown into the plan when a waypoint is not reached in time, so the plan can recover."""
 
@@ -167,6 +171,7 @@ class CameraPlanner:
         if episode != self.episode:
             self.episode, self.step = episode, -1
             self.actions.clear()
+            self.timing = {}
             self.plan = self._sequence(obs)
             self.waypoint = next(self.plan, None)
             self.started = step
@@ -186,14 +191,20 @@ class CameraPlanner:
             moved = np.linalg.norm(palm - getattr(self, "_last_palm", palm))
             self._still = getattr(self, "_still", 0) + 1 if moved < 0.0008 else 0
             self._last_palm = palm
-            stalled = (not wp.hold and elapsed >= 24 and self._still >= 3
+            stalled = (not wp.hold and elapsed >= STALL_ELAPSED and self._still >= STALL_STILL
                        and np.linalg.norm(wp.position - palm) < 0.04
                        and np.linalg.norm(wp.rotation - rotation) < 0.25)
             if elapsed >= (wp.hold or 1) and (wp.hold or near or stalled):
+                kind = "hold" if wp.hold else ("near" if near else "stall")
+                timing = self.__dict__.setdefault("timing", {})
+                timing[kind] = timing.get(kind, 0) + elapsed
+                timing[kind + "_n"] = timing.get(kind + "_n", 0) + 1
                 self.waypoint = next_waypoint(self.plan, obs)
                 self.started = step
                 self._still = 0
             elif elapsed > 160:
+                timing = self.__dict__.setdefault("timing", {})
+                timing["timeout"] = timing.get("timeout", 0) + elapsed
                 if __import__("os").environ.get("ZS_DIAG") == "1":
                     print(f"[diag] waypoint_timeout target={np.round(wp.position, 3).tolist()} palm={np.round(palm, 3).tolist()} "
                           f"rot_err={np.linalg.norm(wp.rotation - rotation):.2f} joints={np.round(joints, 2).tolist()}", flush=True)
