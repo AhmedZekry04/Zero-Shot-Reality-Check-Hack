@@ -162,7 +162,7 @@ SERVO_ZHINT = __import__("os").environ.get("ZS_SERVO_ZHINT", "1") == "1"
 # Residual placement offset per seat, fixture frame (metres), measured from ground truth with the servo on
 # ("hex_m24:0:0.0008" = nuts end 0.8 mm +y of the M24 pocket); entries separated by "/". Empty: off.
 SEAT_BIAS = {e.split(":")[0]: (float(e.split(":")[1]), float(e.split(":")[2]))
-             for e in __import__("os").environ.get("ZS_SEAT_BIAS", "hex_m24:0:0.0008/washer@bore_m16:-0.00067:-0.0015").split("/") if e.count(":") == 2}
+             for e in __import__("os").environ.get("ZS_SEAT_BIAS", "hex_m24:0:0.0008/washer@bore_m16:-0.00067:-0.0015/washer@bore_m24:-0.0008:-0.0024").split("/") if e.count(":") == 2}
 SERVO_KINDS = tuple(__import__("re").split(r"[,+]", __import__("os").environ.get("ZS_SERVO_KINDS", "nut")))  # washers: release bias holds
 SERVO_SEAT = __import__("os").environ.get("ZS_SERVO_SEAT", "planner")  # seat reference: planner's fixture estimate or the image
 SERVO_BAND_FRACTION = float(__import__("os").environ.get("ZS_SERVO_BAND", "0.6"))  # re-aim above this x ideal band
