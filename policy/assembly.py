@@ -719,6 +719,7 @@ def _straighten_segments(self, obs, step, part, offset, rotation):
 # tip-over) run at the pre-v20 speed caps. At the v20 caps a lay-down flung the bolt ~30 cm (bolt_and_nut_to_fixture
 # 9001: missing_after_lay_down; the old caps placed it). Every other move keeps the fast caps.
 CONTACT_SLOW = __import__("os").environ.get("ZS_CONTACT_SLOW", "1") == "1"
+EMPTY_BOLT_GRIP = float(__import__("os").environ.get("ZS_EMPTY_BOLT_GRIP", "0.2"))  # a held bolt shank reads >= 0.5
 _SLOW_CAPS = {"LINEAR_STEP": 0.015, "ANGULAR_STEP": 0.045, "JOINT_STEP": 0.025, "FLANGE_SPEED_CAP": 0.40,
               "J6_STEP": 0.0, "J45_STEP": 0.0}
 
@@ -1834,10 +1835,20 @@ class AssemblyPlanner(CameraPlanner):
         if turn_fast:
             lift = target + CARRY_TURN * UP
         tray_speed = TRAY_SPEED if tray_fast else 0.0
-        obs = yield _Move(lift, rotation, 0.0, tolerance=TRAY_PASS if (TRAY_PASS and tray_fast) else (
-                              0.02 if turn_fast else CARRY_PASS if (CARRY_PASS and carry_fast) else 0.009),
-                          speed=tray_speed)
-        if obs["proprio"]["gripper"] <= 0.02:
+        # ZS_CONTACT_SLOW: the lift off the bench runs at the pre-v20 caps (a fast lift pulled a laid-down M24 out of a
+        # still-settling grasp: h_bolt_hole 9001, gripper 0.57 -> 0.07); tray lifts keep the validated fast path
+        slow_lift = CONTACT_SLOW and not tray_fast
+        saved_caps = {k: globals()[k] for k in _SLOW_CAPS} if slow_lift else None
+        if slow_lift:
+            globals().update(_SLOW_CAPS)
+        try:
+            obs = yield _Move(lift, rotation, 0.0, tolerance=TRAY_PASS if (TRAY_PASS and tray_fast) else (
+                                  0.02 if turn_fast else CARRY_PASS if (CARRY_PASS and carry_fast) else 0.009),
+                              speed=tray_speed)
+        finally:
+            if saved_caps:
+                globals().update(saved_caps)
+        if obs["proprio"]["gripper"] <= (EMPTY_BOLT_GRIP if part.part.kind == "bolt" else 0.02):
             return obs, None, part, "empty_grasp"
         if bore_bolt:
             self._probe(obs, "lifted")
