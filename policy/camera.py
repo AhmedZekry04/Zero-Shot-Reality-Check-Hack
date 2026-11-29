@@ -68,6 +68,7 @@ STALL_ELAPSED = int(os.environ.get("ZS_STALL_ELAPSED", "24"))  # min steps on a 
 STALL_STILL = int(os.environ.get("ZS_STALL_STILL", "3"))  # consecutive /act calls with the palm still
 STILL_M = float(os.environ.get("ZS_STILL_MM", "0.8")) / 1000  # palm motion per /act call below which it counts as still
 BLOCKED_DOWN = os.environ.get("ZS_BLOCKED_DOWN", "1") != "0"
+GRIP_STILL = float(os.environ.get("ZS_GRIP_STILL", "0.004"))  # gripper reading change per /act call that counts as settled
 LEAD_CAP = float(os.environ.get("ZS_LEAD_CAP", "0"))  # rad; >0 caps commanded-vs-measured lead while in contact
 TRACE = os.environ.get("ZS_TRACE", "0") == "1"  # evaluation only: per-call waypoint trace
 RESYNC = os.environ.get("ZS_RESYNC", "0") != "0"  # after a stall, pull the commanded target back (off: cost 3 completions in A/B, no force or stop gain)  # a descent stopped by contact is a stall at any depth
@@ -85,6 +86,9 @@ class _Move:
     tolerance: float = 0.009
     hold: int = 0
     speed: float = 0.0  # metres per 50 ms step; 0 keeps the planner default
+    stall: int = 0  # min steps on this waypoint before a stall counts; 0 keeps STALL_ELAPSED
+    settle: int = 0  # hold waypoints: may end after this many steps once the gripper reading stops changing (0 = off)
+    still: float = 0.0  # palm motion per /act call (m) below which this waypoint counts the palm as still; 0 = STILL_M
 
 
 class CameraPlanner:
@@ -193,20 +197,25 @@ class CameraPlanner:
                     and np.linalg.norm(wp.rotation - rotation) < 0.18)
             if TRACE:  # evaluation only: one line per /act call (palm error, rotation error, joints, commanded lead)
                 print(f"[diag] trace s={step} e={elapsed} h={wp.hold} err_mm={1000 * np.linalg.norm(wp.position - palm):.0f} "
-                      f"rot={np.linalg.norm(wp.rotation - rotation):.2f} q={np.round(joints, 2).tolist()} "
+                      f"rot={np.linalg.norm(wp.rotation - rotation):.2f} g={float(obs['proprio']['gripper']):.3f} "
+                      f"p={np.round(palm, 3).tolist()} q={np.round(joints, 2).tolist()} "
                       f"lead={np.round(self.commanded - joints, 3).tolist()}", flush=True)
             # Stall: contact (part, table, seat) can stop the palm short of the target; accept where it rests
             # instead of timing out into a permanent hold.
             moved = np.linalg.norm(palm - getattr(self, "_last_palm", palm))
-            self._still = getattr(self, "_still", 0) + 1 if moved < STILL_M else 0
+            self._still = getattr(self, "_still", 0) + 1 if moved < (getattr(wp, "still", 0.0) or STILL_M) else 0
             self._last_palm = palm
             err = wp.position - palm
             # contact below (a part on the tray floor, a seat): the remaining error is straight down, at any depth
             blocked_down = BLOCKED_DOWN and err[2] < -0.01 and np.linalg.norm(err[:2]) < 0.03
-            stalled = (not wp.hold and elapsed >= STALL_ELAPSED and self._still >= STALL_STILL
+            stalled = (not wp.hold and elapsed >= (getattr(wp, "stall", 0) or STALL_ELAPSED) and self._still >= STALL_STILL
                        and (np.linalg.norm(err) < 0.04 or blocked_down)
                        and np.linalg.norm(wp.rotation - rotation) < 0.25)
-            if elapsed >= (wp.hold or 1) and (wp.hold or near or stalled):
+            grip_now = float(obs["proprio"]["gripper"])
+            grip_still = abs(grip_now - getattr(self, "_last_grip", -1.0)) < GRIP_STILL
+            self._last_grip = grip_now
+            settled = bool(wp.hold and getattr(wp, "settle", 0) and elapsed >= wp.settle and grip_still)
+            if (elapsed >= (wp.hold or 1) and (wp.hold or near or stalled)) or settled:
                 kind = "hold" if wp.hold else ("near" if near else "stall")
                 timing = self.__dict__.setdefault("timing", {})
                 timing[kind] = timing.get(kind, 0) + elapsed
