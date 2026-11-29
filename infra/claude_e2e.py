@@ -75,7 +75,8 @@ def evaluate_rep(task, seed, entry, weights, max_steps=1200, env=""):
         src = pathlib.Path("/submission")
         digest = hashlib.sha256()
         for file in sorted((src / "policy").rglob("*.py")):
-            digest.update(str(file.relative_to(src)).encode() + b"\0" + hashlib.sha256(file.read_bytes()).digest())
+            source = file.read_bytes().replace(b"\r\n", b"\n")
+            digest.update(file.relative_to(src).as_posix().encode() + b"\0" + hashlib.sha256(source).digest())
         if digest.hexdigest() not in {
                 "4041aa582905f340917c0dd9c6c47c09ffea2908d7aa6f7dfe190c81b757a1ae",  # pure c228b47
                 "5a59dc0a91ddeaf1d7a01129dbde83cab9495ff1c0dedc6953483a0f0236b94f",  # optional release patch
