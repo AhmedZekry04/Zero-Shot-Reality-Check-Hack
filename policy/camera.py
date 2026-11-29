@@ -68,6 +68,7 @@ STALL_ELAPSED = int(os.environ.get("ZS_STALL_ELAPSED", "24"))  # min steps on a 
 STALL_STILL = int(os.environ.get("ZS_STALL_STILL", "3"))  # consecutive /act calls with the palm still
 STILL_M = float(os.environ.get("ZS_STILL_MM", "0.8")) / 1000  # palm motion per /act call below which it counts as still
 BLOCKED_DOWN = os.environ.get("ZS_BLOCKED_DOWN", "1") != "0"
+LEAD_CAP = float(os.environ.get("ZS_LEAD_CAP", "0"))  # rad; >0 caps commanded-vs-measured lead while in contact
 RESYNC = os.environ.get("ZS_RESYNC", "0") != "0"  # after a stall, pull the commanded target back (off: cost 3 completions in A/B, no force or stop gain)  # a descent stopped by contact is a stall at any depth
 
 
@@ -207,6 +208,8 @@ class CameraPlanner:
                 timing[kind + "_n"] = timing.get(kind + "_n", 0) + 1
                 if kind == "stall" and RESYNC:
                     self._resync = True  # contact stopped the arm: the commanded target ran ahead of it
+                timing.setdefault("seq", []).append((kind[0], int(elapsed), round(float(wp.position[2]), 3),
+                                                     round(float(wp.grip), 1)))
                 self.waypoint = next_waypoint(self.plan, obs)
                 self.started = step
                 self._still = 0
@@ -236,7 +239,13 @@ class CameraPlanner:
                     self._resync = False
             elif wp is not None and not wp.hold:
                 delta = self._command_delta(joints, wp)
-                self.commanded = np.clip(self.commanded + delta, -JOINT_LIMITS, JOINT_LIMITS)
+                new = np.clip(self.commanded + delta, -JOINT_LIMITS, JOINT_LIMITS)
+                if LEAD_CAP > 0 and getattr(self, "_still", 0) >= 1:
+                    # in contact (palm not moving): the stiff position loop (2000 N m/rad) turns any lead of the
+                    # commanded target into force; keep the lead small so the tool pushes gently (real-arm 150 N stop)
+                    new = np.clip(new, joints - LEAD_CAP, joints + LEAD_CAP)
+                delta = new - self.commanded
+                self.commanded = new
             actions.append({"type": "joint_delta", "values": delta.tolist(), "gripper": self.grip})
         self.actions[step] = {"type": "action_chunk", "actions": actions}
         return self.actions[step]

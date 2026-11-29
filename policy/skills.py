@@ -391,7 +391,10 @@ class Expert:
                  env=None, profile="public", noise_all_moves=False, goal_attempts=2, safe_path_ik=True,
                  a4979fc_guard: bool = False, recorder=None):
         if env is None:
-            from rc_engine.tasks import builtin_catalog
+            try:  # offline expert tooling only; the judged image has no rc_engine and the policy never builds one
+                from rc_engine.tasks import builtin_catalog
+            except ImportError as exc:
+                raise RuntimeError("the privileged expert needs the simulator engine (rc_engine)") from exc
 
             env = (builtin_catalog() if catalog is None else catalog).make(task)
             env.render = not headless and render_width is None
@@ -412,7 +415,10 @@ class Expert:
         self.jacp, self.jacr = np.zeros((3, self.m.nv)), np.zeros((3, self.m.nv))
         self.box_preview = getattr(self.env, "_box", None) is not None
         if self.box_preview:
-            from rc_engine.arm_limits import JOINT_RANGES
+            try:  # offline expert tooling only (rc_engine is not in the judged image)
+                from rc_engine.arm_limits import JOINT_RANGES
+            except ImportError as exc:
+                raise RuntimeError("the privileged expert needs the simulator engine (rc_engine)") from exc
 
             self.servo_data = mujoco.MjData(self.m)
             self.safe_lo, self.safe_hi = self.env.ctrl_range[:6].T.copy()
@@ -433,7 +439,10 @@ class Expert:
             return safe_branch_ik(q, p_des, r_des, self.fk, jacobian, path_start=self.raw.joint_pos,
                                   iters=iters, step_limit=0.9 * MAXD)
 
-        from rc_engine.arm_limits import box_margin
+        try:  # offline expert tooling only (rc_engine is not in the judged image)
+            from rc_engine.arm_limits import box_margin
+        except ImportError as exc:
+            raise RuntimeError("the privileged expert needs the simulator engine (rc_engine)") from exc
 
         def margin():
             return box_margin(self.env._box.points(self.ikd))
@@ -509,7 +518,10 @@ class Expert:
         return top
 
     def servo_inputs(self, dq, grip):
-        from rc_engine.tasks.tabletop import CONTROL_DT
+        try:  # offline expert tooling only (rc_engine is not in the judged image)
+            from rc_engine.tasks.tabletop import CONTROL_DT
+        except ImportError as exc:
+            raise RuntimeError("the privileged expert needs the simulator engine (rc_engine)") from exc
 
         env = self.env
         dq = np.clip(dq, -MAXD, MAXD)
@@ -531,8 +543,14 @@ class Expert:
 
     def preview_step(self, dq, grip, speed_limit, margin):
         import mujoco
-        from rc_engine.arm_limits import box_margin, joint_violation
-        from rc_engine.tasks.tabletop import SUBSTEPS, _ARM_KP, _ARM_KV, _LOOKAHEAD_ALPHA
+        try:  # offline expert tooling only (rc_engine is not in the judged image)
+            from rc_engine.arm_limits import box_margin, joint_violation
+        except ImportError as exc:
+            raise RuntimeError("the privileged expert needs the simulator engine (rc_engine)") from exc
+        try:  # offline expert tooling only (rc_engine is not in the judged image)
+            from rc_engine.tasks.tabletop import SUBSTEPS, _ARM_KP, _ARM_KV, _LOOKAHEAD_ALPHA
+        except ImportError as exc:
+            raise RuntimeError("the privileged expert needs the simulator engine (rc_engine)") from exc
 
         env, scratch = self.env, self.servo_data
         box = env._box
@@ -559,7 +577,10 @@ class Expert:
             return scratch.qpos[:6].copy()
 
     def safe_step(self, dq, grip):
-        from rc_engine.arm_limits import STOP_SPEED
+        try:  # offline expert tooling only (rc_engine is not in the judged image)
+            from rc_engine.arm_limits import STOP_SPEED
+        except ImportError as exc:
+            raise RuntimeError("the privileged expert needs the simulator engine (rc_engine)") from exc
 
         env = self.env
         dq = np.clip(env.target + dq, self.safe_lo, self.safe_hi) - env.target
@@ -627,7 +648,10 @@ class Expert:
             self.advance(exe, grip)
 
     def advance(self, dq, grip, sample=None):
-        from rc_engine.schema import JointDelta
+        try:  # offline expert tooling only (rc_engine is not in the judged image)
+            from rc_engine.schema import JointDelta
+        except ImportError as exc:
+            raise RuntimeError("the privileged expert needs the simulator engine (rc_engine)") from exc
 
         res = self.env.step(JointDelta(tuple(float(v) for v in dq), float(grip)))
         if sample is not None:
@@ -812,7 +836,10 @@ class Expert:
         self.orient_for_pick()
 
     def stage_upright_bolt(self, name):
-        from rc_engine.tasks.variation import gap, shape_of
+        try:  # offline expert tooling only (rc_engine is not in the judged image)
+            from rc_engine.tasks.variation import gap, shape_of
+        except ImportError as exc:
+            raise RuntimeError("the privileged expert needs the simulator engine (rc_engine)") from exc
 
         env = self.env
         part = env._parts[name].part

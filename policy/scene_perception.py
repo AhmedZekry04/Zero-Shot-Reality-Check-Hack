@@ -86,7 +86,7 @@ def _error(point, pixels, cameras):
 
 
 def _center(pixels, confidence, cameras, *, wrist_required=False, prior=None, z_window=_ON_BENCH_Z,
-            min_ray_score=0.08, min_peak_score=0.25, residual_limit=3.25, min_views=2):
+            min_ray_score=0.08, min_peak_score=0.25, residual_limit=3.25, min_views=2, prior_radius=None):
     """Select a geometrically consistent pair, then use any agreeing third view."""
     best = None
     weight = confidence * ([1., 4., 1.] if wrist_required else [1., 1.5, 1.])
@@ -118,7 +118,7 @@ def _center(pixels, confidence, cameras, *, wrist_required=False, prior=None, z_
                 and np.linalg.norm(updated - point) <= 0.009
                 and (residual_limit == 3.25 or max(_error(updated, pixels[agree], cameras[agree])) <= residual_limit)):
             point = updated
-    if prior is not None and np.linalg.norm(point - prior) > _REFINE_RADIUS:
+    if prior is not None and np.linalg.norm(point - prior) > (prior_radius or _REFINE_RADIUS):
         return None
     return point, agree
 
@@ -223,15 +223,17 @@ class ScenePerception:
         )
         return list(current.values()), seats, list(goal.values())
 
-    def refine_part(self, frames, joints, coarse: PartPose, *, expected_z: float | None = None) -> PartPose:
+    def refine_part(self, frames, joints, coarse: PartPose, *, expected_z: float | None = None,
+                    radius: float | None = None) -> PartPose:
         """Use measured hover joints and exact wrist rays; keep coarse on inconsistent views."""
         sku = coarse.part.part_id
         part = self.detector.part_ids.index(sku)
         cameras = self.rig(joints)
         xy, confidences, _ = self.detector.landmarks(frames)
-        z_window = _ON_BENCH_Z if expected_z is None else (expected_z - _REFINE_RADIUS, expected_z + _REFINE_RADIUS)
+        r = radius or _REFINE_RADIUS
+        z_window = _ON_BENCH_Z if expected_z is None else (expected_z - r, expected_z + r)
         fit = _center(xy[:, part, 0], confidences[:, part, 0], cameras,
-                      wrist_required=True, prior=coarse.part.position, z_window=z_window)
+                      wrist_required=True, prior=coarse.part.position, z_window=z_window, prior_radius=r)
         if fit is None:
             return coarse
         point, support = fit

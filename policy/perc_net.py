@@ -95,7 +95,7 @@ def batch_input(rgb, cameras):
     return out
 
 
-def build_model(backbone="resnet34", pretrained=False, n_classes=None):
+def build_model(backbone="resnet34", pretrained=False, n_classes=None, n_points=None):
     import timm
     import torch
     from torch import nn
@@ -134,8 +134,8 @@ def build_model(backbone="resnet34", pretrained=False, n_classes=None):
                 return h
             self.hm = head(len(SKUS) if n_classes is None else n_classes, -2.19)
             self.pose = head(len(POSES))
-            self.off = head(2)
-            self.height = head(1)
+            self.off = head(2 * (n_points or 1))       # per-point offset maps when n_points is given
+            self.height = head(n_points or 1)
             self.axis = head(3)
             self.yaw = head(2)
 
@@ -340,7 +340,10 @@ def inventory(rgb, joints, *, fixture=None, camera=None, threshold=None, workspa
         r["sku"], r["score"] = SKUS[k], float(r["cls"][k])
     raw = _ring_hint(_unique_bolts(raw), prefer)
     found = []
+    bottom = float(os.environ.get("ZS_PERC_BOTTOM_PX", "325"))
     for r in raw:
+        if r["px"][1] > bottom:  # the gripper's finger bases: real-cell screws there read as small washers/nuts
+            continue
         sku = r["sku"]
         kind = sku.split("_")[0]
         allowed = KIND_POSES[kind]
@@ -495,3 +498,112 @@ def measure_carried_bolt(obs, sku, min_score=None):
     if min(scores) < min_score or not near or (expected is not None and abs(span - expected) > 0.015):
         return None
     return tip, head
+
+
+# --------------------------------------------------------------------------- in-hand v2 (any part + target seat)
+
+_HELD2 = {"net": None, "dir": None, "device": None}
+HELD2_POINTS = ("tip", "head", "ring", "seat")
+
+
+def held2_dir():
+    root = Path(os.environ.get("RC_WEIGHTS_DIR") or "/weights")
+    return root / os.environ.get("ZS_PERC_HELD2_DIR", "perc_held2")
+
+
+def load_held2(directory=None):
+    import torch
+    from safetensors.torch import load_file
+
+    directory = Path(directory) if directory is not None else held2_dir()
+    if _HELD2["net"] is not None and _HELD2["dir"] == directory:
+        return _HELD2["net"]
+    card = json.loads((directory / "perc.json").read_text())
+    n = int(card.get("n_points", 4))
+    net = build_model(card.get("backbone", "resnet34"), pretrained=False, n_classes=n, n_points=n)
+    net.load_state_dict(load_file(str(directory / "perc.safetensors")))
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    _HELD2.update(net=net.to(device).eval(), dir=directory, device=device, fp32=None)
+    return _HELD2["net"]
+
+
+def held2_points(rgb, joints, camera=None):
+    """All v2 keypoints of one wrist frame: {name: (base-frame xyz, score)} plus the nut yaw at the ring peak."""
+    import torch
+
+    from .camera_geometry import camera_rig
+
+    camera = camera_rig(np.asarray(joints, float))[1] if camera is None else np.asarray(camera, float)
+    net = load_held2()
+    img = torch.from_numpy(np.ascontiguousarray(rgb)).to(_HELD2["device"]).permute(2, 0, 1)[None]
+    x = batch_input(img, torch.from_numpy(np.asarray(camera, float))[None])
+    with torch.inference_mode():
+        out = {k: v.float() for k, v in _forward(net, x, _HELD2).items()}
+    hm = torch.sigmoid(out["hm"][0])
+    res = {}
+    for k, name in enumerate(HELD2_POINTS):
+        flat = int(torch.argmax(hm[k]))
+        iy, ix = divmod(flat, hm.shape[-1])
+        px = ((ix + float(out["off"][0, 2 * k, iy, ix])) * STRIDE, (iy + float(out["off"][0, 2 * k + 1, iy, ix])) * STRIDE)
+        depth = float(out["height"][0, k, iy, ix]) * HEIGHT_UNIT
+        res[name] = (np.asarray(camera[:3], float) + depth * pixel_ray(px, camera), float(hm[k, iy, ix]))
+        if name == "ring":
+            th = math.atan2(float(out["yaw"][0, 1, iy, ix]), float(out["yaw"][0, 0, iy, ix])) / 6.0 + heading(camera)
+            res["nut_yaw"] = th % (math.pi / 3)
+    return res
+
+
+def measure_carried_part(obs, sku, min_score=None):
+    """In-hand pose of the part the gripper carries (bolt, nut or washer) and, when visible, its target seat.
+
+    `obs` is the /act envelope (wrist JPEG + joints), `sku` the carried part. Returns None when unsure, else a dict:
+      centre (base frame), tip/head/axis (bolts), yaw (nuts: flat-normal yaw mod 60 deg, base frame),
+      seat (base-frame point of the hole/pocket top centre, or the standing bolt's top, when seen) and
+      seat_offset_xy (tip for bolts / centre otherwise, minus the seat, in metres),
+      palm_frame: the same points expressed in the palm frame (policy.skills.palm_kinematics), confidence (min score).
+    Uses perc_held2 weights; for bolts falls back to the v1 bolt model (perc_held) if v2 is absent.
+    """
+    from .skills import palm_kinematics
+
+    min_score = float(os.environ.get("ZS_PERC_HELD_MIN", "0.3")) if min_score is None else min_score
+    kind = sku.split("_")[0]
+    try:
+        joints = np.asarray(obs["proprio"]["joint_pos"], float)
+        rgb = _decode_wrist(obs)
+        try:
+            pts = held2_points(rgb, joints)
+        except (OSError, KeyError, ValueError):
+            if kind != "bolt":
+                raise
+            tip, head, sc = held_points(rgb, joints)
+            pts = {"tip": (tip, sc[0]), "head": (head, sc[1])}
+    except Exception as exc:  # noqa: BLE001
+        print(f"[perc] measure_carried_part unavailable: {type(exc).__name__}: {exc}", flush=True)
+        return None
+    palm, rot, _ = palm_kinematics(joints)
+    out = {"sku": sku, "kind": kind}
+    if kind == "bolt":
+        (tip, s1), (head, s2) = pts["tip"], pts["head"]
+        span = float(np.linalg.norm(head - tip))
+        expected = BOLT_SPAN_M.get(sku)
+        if min(s1, s2) < min_score or (expected is not None and abs(span - expected) > 0.015):
+            return None
+        out.update(tip=tip, head=head, centre=0.5 * (tip + head), axis=(head - tip) / max(span, 1e-9))
+        conf, ref = min(s1, s2), tip
+    else:
+        centre, conf = pts["ring"]
+        if conf < min_score:
+            return None
+        out["centre"] = centre
+        if kind == "nut" and "nut_yaw" in pts:
+            out["yaw"] = pts["nut_yaw"]
+        ref = centre
+    if max(np.linalg.norm(out["centre"] - palm), np.linalg.norm(ref - palm)) > 0.30:
+        return None
+    seat = pts.get("seat")
+    if seat is not None and seat[1] >= min_score:
+        out["seat"] = seat[0]
+        out["seat_offset_xy"] = (ref - seat[0])[:2]
+    out["palm_frame"] = {k: rot.T @ (out[k] - palm) for k in ("centre", "tip", "head") if k in out}
+    out["confidence"] = conf
+    return out
