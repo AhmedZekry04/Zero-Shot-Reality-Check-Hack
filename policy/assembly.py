@@ -35,6 +35,12 @@ PERC_LAY_TRAY = PERC and __import__("os").environ.get("ZS_PERC_LAY_TRAY", "1") !
 DIAG = __import__("os").environ.get("ZS_DIAG", "0") == "1"  # evaluation-only logging
 CARRIED_REFINE = __import__("os").environ.get("ZS_CARRIED_REFINE", "1") != "0"
 TIP_OVER = __import__("os").environ.get("ZS_TIP", "1") != "0"  # push nuts standing on a flat over before picking
+SEARCH = __import__("os").environ.get("ZS_SEARCH", "1") != "0"  # no plan: survey the whole bench, relaxed bounds
+ONE_VIEW = __import__("os").environ.get("ZS_ONE_VIEW", "1") != "0"  # skip the 2nd survey view when the 1st sees the plan
+NO_RESURVEY = __import__("os").environ.get("ZS_NO_RESURVEY", "1") != "0"  # reuse the inventory between steps
+SEARCH_VIEWS = (np.array([0.58, -0.25]), np.array([0.82, -0.25]), np.array([0.62, -0.50]), np.array([0.80, -0.48]),
+                np.array([0.70, -0.12]))
+PHANTOMS = (np.array([0.404, -0.198]), np.array([0.458, -0.196]))  # bolt-like room features (two rooms)
 TIP_TRIES = int(__import__("os").environ.get("ZS_TIP_TRIES", "1"))  # a second push from the other side gave no gain (A/B); nuts lost to tip-over are pushed off the table
 NEAR_HEAD = __import__("os").environ.get("ZS_NEAR_HEAD", "1") != "0"  # hole insertions: grasp near the head (less tilt)
 LAY_DOWN = __import__("os").environ.get("ZS_LAY_DOWN", "1") != "0"  # lay leaning bolts down before hole insertions
@@ -51,7 +57,7 @@ STOP_PLANNING = 85.0
 FLANGE_SPEED_CAP = 0.40  # actual flange speed overshoots the commanded cap on abrupt changes; stop is 0.6
 _FAST = __import__("os").environ.get("ZS_FAST", "1") != "0"
 LINEAR_STEP, ANGULAR_STEP, JOINT_STEP = (float(__import__("os").environ.get("ZS_LIN", "0.015")), 0.045, 0.025) if _FAST else (0.006, 0.04, 0.02)  # per 50 ms step; big joint steps peak the flange over 0.6 m/s between 5 ms checks
-ORDER_WORDS = re.compile(r"\b(then|before|after|first|followed|once)\b", re.I)
+ORDER_WORDS = re.compile(r"\b(then|before|after|afterwards|first(?:ly)?|secondly|followed|once|next(?!\s+to\b)|when|whenever|lastly|finally)\b|(?:^|\s)[12][.)]\s", re.I)
 FLAT_HEIGHT = {"nut_m24": 0.01075, "nut_m30": 0.0128, "nut_m36": 0.0155, "washer_m33": 0.003}
 
 
@@ -84,6 +90,18 @@ def _wrist_rgb(obs):
     import cv2
     data = np.frombuffer(base64.b64decode(obs["images"]["wrist"]), np.uint8)
     return cv2.cvtColor(cv2.imdecode(data, cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
+
+
+def _search_detections(obs, fixture):
+    """Search views: learned inventory without the workspace bounds (a judged scene may place parts outside the
+    public ranges), dropping only the known room features and anything off the bench."""
+    if not PERC:
+        return _topdown_detections(obs, fixture)
+    from .perc_net import inventory as perc_inventory
+    dets = perc_inventory(_wrist_rgb(obs), obs["proprio"]["joint_pos"], fixture=fixture, workspace=False,
+                          prefer=RING_PREFER["value"])
+    return [d for d in dets if 0.36 <= d.position[0] <= 1.05 and -0.72 <= d.position[1] <= 0.45
+            and all(np.linalg.norm(d.position[:2] - p) > 0.03 for p in PHANTOMS)]
 
 
 def _topdown_detections(obs, fixture):
@@ -421,7 +439,14 @@ class AssemblyPlanner(CameraPlanner):
         if SURVEY:
             try:
                 learned, views = {p.part.part_id: p for p in current}, []
-                for point in SURVEY_VIEWS if TOPDOWN else SURVEY_VIEWS[:1]:
+                for n_view, point in enumerate(SURVEY_VIEWS if TOPDOWN else SURVEY_VIEWS[:1]):
+                    if n_view and ONE_VIEW and PERC and views:
+                        trial = _usable(_combine(learned, _topdown_poses(obs, None, detections=topdown_merge(*views))).values())
+                        plan = parse_instruction(obs["instruction"], [p.part for p in trial.values()], seats,
+                                                 confidence={k: float(p.probability) for k, p in trial.items()})
+                        if plan and all(trial[s.part_id].probability >= 0.8 for s in plan if s.part_id in trial) and all(
+                                s.part_id in trial for s in plan) and all(not s.on_part_id or s.on_part_id in trial for s in plan):
+                            break  # the first view already sees every part the plan needs
                     obs = yield from self._survey(obs, point)
                     learned = _merge_detections(learned, self.perception.coarse(self._frames(obs),
                                                                                 obs["proprio"]["joint_pos"]))
@@ -445,6 +470,26 @@ class AssemblyPlanner(CameraPlanner):
                         None if p.yaw_rad is None else round(float(p.yaw_rad), 2)) for k, p in current.items()}
             print(f"[diag] detected={seen} goal={sorted(goal)} plan={[(s.part_id, s.target_seat_id, s.on_part_id, s.pose) for s in steps]}",
                   flush=True)
+        if __import__("os").environ.get("ZS_FORCE_SEARCH") == "1":  # evaluation only: exercise the search path
+            steps, current = [], {}
+        if not steps and SEARCH and SURVEY and TOPDOWN:
+            try:
+                views = []
+                for point in SEARCH_VIEWS:
+                    obs = yield from self._survey(obs, point)
+                    views.append(_search_detections(obs, self.perception.fixture))
+                    self.view_cams.append((camera_rig(obs["proprio"]["joint_pos"])[1], views[-1]))
+                found = _topdown_poses(obs, None, detections=topdown_merge(*views))
+                current = _usable(_combine({k: v for k, v in current.items()}, found).values())
+                steps = parse_instruction(obs["instruction"], [p.part for p in current.values()], seats,
+                                          [p.part for p in goal.values()],
+                                          goal_motion=getattr(self.perception, "goal_motion", None),
+                                          confidence={k: float(p.probability) for k, p in current.items()})
+                print(f"[zs] search: {len(views)} views, plan={[(s.part_id, s.target_seat_id) for s in steps]}", flush=True)
+            except (OSError, KeyError, ValueError, WaypointTimeout):
+                pass
+        print(f"[zs] seen={ {k: [round(float(v), 3) for v in p.part.position[:2]] for k, p in current.items()} } "
+              f"plan={[(s.part_id, s.target_seat_id or s.on_part_id, s.pose) for s in steps]}", flush=True)
         self.planned_at = self.step
         if not steps:
             self._stop("no_reliable_plan")
@@ -458,7 +503,9 @@ class AssemblyPlanner(CameraPlanner):
         first_seen = {k: np.asarray(p.part.position, float) for k, p in current.items()}
         for index, step in enumerate(steps):
             joints = obs["proprio"]["joint_pos"]
-            if index:
+            if index and NO_RESURVEY and PERC and step.part_id in current and step.part_id not in placed:
+                pass  # keep the inventory: the close-range re-measure at the grasp corrects small shifts
+            elif index:
                 if SURVEY:
                     obs = yield from self._survey(obs, self._survey_point)
                     joints = obs["proprio"]["joint_pos"]
