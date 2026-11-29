@@ -104,11 +104,11 @@ def rollout(task, seed, arm):
 
 @app.local_entrypoint()
 def main(split: str, out: str, seeds: int = 4, arms: str = "pure", start: int = 22400):
-    from experiments.composition.suite import DISCOVERY, GATE, CONTROLS
+    from experiments.composition.suite import DISCOVERY, GATE, CONTROLS, CONFIRM
     from itertools import product
     if modal.Workspace.from_context().hydrate().name != "ahmedzekry04":
         raise ValueError("incorrect workspace")
-    sets = {"discovery": list(DISCOVERY), "gate": list(GATE) + list(CONTROLS)}
+    sets = {"discovery": list(DISCOVERY), "gate": list(GATE) + list(CONTROLS), "confirm": list(CONFIRM)}
     jobs = list(product(sets[split], range(start, start + seeds), arms.split(",")))
     if Path(out).exists():
         raise ValueError("use new output")
