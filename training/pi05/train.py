@@ -162,7 +162,7 @@ def frame_weights(index, split):
     return w / w.sum()
 
 
-def load_model(base, use_goals, dtype, freeze_vision):
+def load_model(base, use_goals, dtype, freeze_vision, grad_ckpt=True):
     from lerobot.configs.types import FeatureType, PolicyFeature
     from lerobot.policies.pi05.configuration_pi05 import PI05Config
     from lerobot.policies.pi05.modeling_pi05 import PI05Policy
@@ -172,7 +172,7 @@ def load_model(base, use_goals, dtype, freeze_vision):
     config = PI05Config.from_pretrained(base, local_files_only=True, cli_overrides=["--device=cpu"])
     config.dtype = dtype
     config.chunk_size = config.n_action_steps = CHUNK
-    config.gradient_checkpointing = True
+    config.gradient_checkpointing = bool(grad_ckpt)
     config.freeze_vision_encoder = bool(freeze_vision)
     if use_goals:
         config.input_features.update({k: PolicyFeature(type=FeatureType.VISUAL, shape=(3, SIZE, SIZE))
@@ -226,6 +226,7 @@ def main():
     p.add_argument("--goals", type=int, default=1)
     p.add_argument("--dtype", default="float32", choices=["float32", "bfloat16"])
     p.add_argument("--freeze-vision", type=int, default=0)
+    p.add_argument("--grad-ckpt", type=int, default=1)
     p.add_argument("--workers", type=int, default=7)
     p.add_argument("--save-every", type=int, default=1000)
     p.add_argument("--eval-every", type=int, default=500)
@@ -253,7 +254,7 @@ def main():
         f"{time.monotonic() - started:.0f}s")
 
     dtype = torch.float32 if args.dtype == "float32" else torch.bfloat16
-    net, config = load_model(args.base, args.goals, dtype, args.freeze_vision)
+    net, config = load_model(args.base, args.goals, dtype, args.freeze_vision, args.grad_ckpt)
     resume = Path(args.out) / "resume.safetensors"
     first = 1
     if resume.exists():
