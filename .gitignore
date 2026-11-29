@@ -13,3 +13,6 @@ weights/
 
 # Archives are rejected at submission (and the contestant pack zip lives here locally)
 *.zip
+
+# Local experiment outputs and checkpoints
+/runs/
