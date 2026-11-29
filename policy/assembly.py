@@ -165,7 +165,7 @@ SERVO_ZHINT = __import__("os").environ.get("ZS_SERVO_ZHINT", "1") == "1"
 # Residual placement offset per seat, fixture frame (metres), measured from ground truth with the servo on
 # ("hex_m24:0:0.0008" = nuts end 0.8 mm +y of the M24 pocket); entries separated by "/". Empty: off.
 SEAT_BIAS = {e.split(":")[0]: (float(e.split(":")[1]), float(e.split(":")[2]))
-             for e in __import__("os").environ.get("ZS_SEAT_BIAS", "hex_m24:0:0.0008/washer@bore_m16:-0.00067:-0.0015/washer@bore_m24:-0.0008:-0.0024").split("/") if e.count(":") == 2}
+             for e in __import__("os").environ.get("ZS_SEAT_BIAS", "hex_m24:0:0.0008").split("/") if e.count(":") == 2}
 SERVO_KINDS = tuple(__import__("re").split(r"[,+]", __import__("os").environ.get("ZS_SERVO_KINDS", "nut")))  # washers: release bias holds
 SERVO_SEAT = __import__("os").environ.get("ZS_SERVO_SEAT", "planner")  # seat reference: planner's fixture estimate or the image
 SERVO_BAND_FRACTION = float(__import__("os").environ.get("ZS_SERVO_BAND", "0.6"))  # re-aim above this x ideal band
@@ -175,7 +175,7 @@ DROP_DEPTH = float(__import__("os").environ.get("ZS_DROP_DEPTH", "0.022"))  # re
 # DROP_DEPTH's release actually has the tip ~35 mm above the mouth (GT: M24 tip at +35..37 mm, then a 108 mm fall that
 # sometimes bounces off the chamfer and topples the bolt off the block). ZS_DROP_TIP=<m>: release with the bolt tip
 # this far above the top face instead (negative = inside the bore; the mouth chamfer is 8 mm). Empty: off (DROP_DEPTH).
-DROP_TIP = __import__("os").environ.get("ZS_DROP_TIP", "-0.03")
+DROP_TIP = __import__("os").environ.get("ZS_DROP_TIP", "")
 DROP_TIP = float(DROP_TIP) if DROP_TIP.strip() else None
 # A bolt leaning on the fixture that goes to the tray: grip its head as the lay-down does, but carry it straight to
 # the tray and lay it along the tray's long side there (tip down at one end, head dragged to the other) instead of

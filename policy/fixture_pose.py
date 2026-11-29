@@ -25,7 +25,7 @@ SEATS = (
 # Printed body (engine assets/fixture/fixture_body.stl): the block's four top edges carry a 2 mm 45 deg chamfer (its top
 # face spans x -24..123, |y| <= 113 mm; its side faces stop at 113 mm). Sharp boxes put the silhouette's top edges up to
 # 2 mm too far out, which shifts the fit toward the side of the fixture the camera looks at (~+0.4 mm fixture y).
-V2 = __import__("os").environ.get("ZS_FIX_V2", "1") == "1"  # chamfered block + finger mask + 15 fit rounds
+V2 = __import__("os").environ.get("ZS_FIX_V2", "0") == "1"  # chamfered block + finger mask + 15 fit rounds
 CHAMFER = __import__("os").environ.get("ZS_FIX_CHAMFER", "1" if V2 else "0") == "1"
 # The open gripper's fingers cover fixed wrist-image pixels (the camera rides on the gripper); where they cross the
 # fixture the cyan outline follows the finger, not the fixture (~+0.5 mm fixture y in the survey fit). Drop both the
