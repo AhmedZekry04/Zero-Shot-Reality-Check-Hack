@@ -1,0 +1,24 @@
+diff --git a/policy/assembly.py b/policy/assembly.py
+index 763fc1c..03d25c5 100644
+--- a/policy/assembly.py
++++ b/policy/assembly.py
+@@ -197,6 +197,7 @@ LEAN_TRAY_MAX_MM = int(__import__("os").environ.get("ZS_LEAN_TRAY_MAX_MM", "70")
+ # 10-12 deg, 3 mm high) in ~1 of 3 ordered two-nut episodes.
+ # Bolts into holes: the same eased release as nuts (fingers open a little first, so the shank is not kicked sideways)
+ BOLT_EASE = __import__("os").environ.get("ZS_BOLT_EASE", "0") == "1"
++DIRECT_BOLT_PARTIAL = __import__("os").environ.get("ZS_DIRECT_BOLT_PARTIAL", "0") == "1"
+ HEX_EASE = __import__("os").environ.get("ZS_HEX_EASE", "1") == "1"
+ ORDER_WORDS = re.compile(r"\b(then|before|after|afterwards|first(?:ly)?|secondly|followed|once|next(?!\s+to\b)|when|whenever|lastly|finally)\b|(?:^|\s)[12][.)]\s", re.I)
+ FLAT_HEIGHT = {"nut_m24": 0.01075, "nut_m30": 0.0128, "nut_m36": 0.0155, "washer_m33": 0.003}
+@@ -1769,7 +1770,10 @@ class AssemblyPlanner(CameraPlanner):
+                 obs = yield _Move(lower, rotation, 0.0, tolerance=SERVO_TOL, speed=SERVO_SPEED)
+                 obs = yield _Move(lower, rotation, 0.0, hold=SERVO_SETTLE)
+         obs = yield _Move(lower, rotation, 0.0, tolerance=0.005)
+-        if (HEX_EASE and hex_nut) or (BOLT_EASE and part.part.kind == "bolt"
++        if (DIRECT_BOLT_PARTIAL and part.part.kind == "bolt" and step.target_seat_id.startswith("bore")
++                and not step.on_part_id):
++            obs = yield _Move(lower, rotation, 0.30, hold=12)
++        elif (HEX_EASE and hex_nut) or (BOLT_EASE and part.part.kind == "bolt"
+                                        and step.target_seat_id.startswith("bore")):
+             obs = yield _Move(lower, rotation, min(1.0, float(obs["proprio"]["gripper"]) + 0.04), hold=4)
+         if DIAG:
