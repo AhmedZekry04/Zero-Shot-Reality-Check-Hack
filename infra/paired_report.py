@@ -56,6 +56,14 @@ def compare(rows, tasks, seeds, pure, candidate):
                 rescues=rescue, regressions=loss)
 
 
+def compare_environments(rows, tasks, seeds, pure, candidate):
+    envs = sorted({r["env"] for r in rows})
+    if len(envs) <= 1:
+        return compare(rows, tasks, seeds, pure, candidate)
+    return {"environments": {e: compare([r for r in rows if r["env"] == e], tasks, seeds, pure, candidate)
+                             for e in envs}}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", nargs="+")
@@ -69,10 +77,11 @@ if __name__ == "__main__":
     for path in args.input:
         with open(path) as f:
             rows.extend(json.load(f))
-    report = compare(rows, args.tasks.split(","), range(args.seeds[0], args.seeds[1] + 1), args.pure, args.candidate)
+    report = compare_environments(rows, args.tasks.split(","), range(args.seeds[0], args.seeds[1] + 1),
+                                  args.pure, args.candidate)
     if args.csv:
         with open(args.csv, "w", newline="") as f:
-            writer = csv.DictWriter(f, ["task", "seed", "weights", "gpu", "max_steps", "success", "score", "quality", "steps",
+            writer = csv.DictWriter(f, ["task", "seed", "env", "weights", "gpu", "max_steps", "success", "score", "quality", "steps",
                                         "end_reason"], extrasaction="ignore")
             writer.writeheader()
             writer.writerows(sorted(rows, key=lambda r: (r["task"], r["seed"], r["weights"])))

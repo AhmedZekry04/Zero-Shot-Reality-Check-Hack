@@ -1,6 +1,6 @@
 import unittest
 
-from infra.paired_report import compare
+from infra.paired_report import compare, compare_environments
 
 
 class PairedReportTest(unittest.TestCase):
@@ -29,6 +29,15 @@ class PairedReportTest(unittest.TestCase):
                      self.rows[1:] + [{**self.rows[0], "error": "no weights"}]):
             with self.subTest(), self.assertRaises(ValueError):
                 self.report(rows)
+
+    def test_multi_setting_matrix(self):
+        rows = self.rows + [{**r, "env": "ZS_EXPERIMENT=1"} for r in self.rows]
+        args = (["bolt"], [9000, 9001], "pure", "trained")
+        results = compare_environments(rows, *args)["environments"]
+        self.assertEqual(set(results), {"", "ZS_EXPERIMENT=1"})
+        self.assertEqual(results[""], results["ZS_EXPERIMENT=1"])
+        with self.assertRaises(ValueError):
+            compare_environments(rows[1:], *args)
 
 
 if __name__ == "__main__":
