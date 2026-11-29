@@ -37,6 +37,10 @@ HELD_PAUSE = float(__import__("os").environ.get("ZS_PERC_HELD_PAUSE", "0.03"))  
 HELD_TILT = __import__("os").environ.get("ZS_PERC_HELD_TILT", "1") != "0"  # also straighten the held bolt
 HELD_SETTLE = int(__import__("os").environ.get("ZS_PERC_HELD_SETTLE", "3"))
 HELD_MIN_SCORE = float(__import__("os").environ.get("ZS_PERC_HELD_MIN", "0.3"))
+# The head clamp fixes the bolt in the hand; the wrist-camera tip estimate of a hanging M30 (tip near the image edge)
+# jumped 15 -> 5 -> 3.5 mm between looks and re-aimed the tip onto the washer rim (c_bolt30_on_washer 9748:
+# 9.1 pts; with the re-aim off 77.2). ZS_HELD_HEAD=0: head-gripped bolts keep the grasp-time offset.
+HELD_HEAD = __import__("os").environ.get("ZS_HELD_HEAD", "1") == "1"  # 0 rejected: c_bolt30_on_washer 30 -> 22 of 32
 # Distrust a straightening turn above this many degrees (0 = off): 4 of 5328 logged readings were ~173 deg (tip and
 # head keypoints swapped), all at carry yaws the in-hand model rarely saw; every other reading was under 15 deg.
 HELD_TILT_MAX = float(__import__("os").environ.get("ZS_HELD_TILT_MAX", "0") or 0)
@@ -674,6 +678,63 @@ def _episode_switches(task_id):
         pass
     from . import fixture_pose  # and the pre-V2 fixture fit (v12 had neither the chamfer nor the finger mask)
     fixture_pose.set_v2(not special)
+
+def _straighten_segments(self, obs, step, part, offset, rotation):
+    """At most three 5-degree turns, with a fresh learned pose after each turn."""
+    from . import perc_net
+
+    for index in range(3):
+        joints = obs["proprio"]["joint_pos"]
+        tip, head, scores = perc_net.held_points(_wrist_rgb(obs), joints)
+        palm, actual_rotation, _ = palm_kinematics(joints)
+        span = float(np.linalg.norm(head - tip))
+        centre = (head + tip) / 2
+        _, length, height, _ = BOLT_DIMS[part.part.part_id]
+        valid = (np.isfinite(np.r_[tip, head, scores]).all()
+                 and min(scores) >= HELD_MIN_SCORE
+                 and abs(span - (length + height) / 1000) <= .015
+                 and np.linalg.norm(centre - (palm - offset)) <= .045)
+        angle = float(np.arccos(np.clip((head - tip)[2] / max(span, 1e-9), -1, 1)))
+        if index == 0 and (not valid or angle <= np.radians(5)):
+            offset, rotation = self._held_offset(obs, step, part, offset, rotation)
+            return obs, offset, rotation
+        if not valid or angle <= np.radians(2):
+            break
+        if HELD_TILT_MAX and angle > np.radians(HELD_TILT_MAX):
+            break
+        axis = (head - tip) / span
+        full = axis_turn(axis, UP, actual_rotation @ CLOSING_LOCAL)
+        rotvec = Rotation.from_matrix(full).as_rotvec()
+        turn = Rotation.from_rotvec(rotvec * min(1., np.radians(5) / angle)).as_matrix()
+        # Rotate the palm about the measured tip, keeping that point fixed in space.
+        target = tip + turn @ (palm - tip)
+        rotation = turn @ actual_rotation
+        offset = turn @ (palm - centre)
+        obs = yield _Move(target, rotation, 0., tolerance=.003)
+        obs = yield _Move(target, rotation, 0., hold=HELD_SETTLE)
+    return obs, offset, rotation
+
+
+# ZS_CONTACT_SLOW=1: the moves that push or tip a part over (lay-down of a leaning bolt, tip of a standing bolt, nut
+# tip-over) run at the pre-v20 speed caps. At the v20 caps a lay-down flung the bolt ~30 cm (bolt_and_nut_to_fixture
+# 9001: missing_after_lay_down; the old caps placed it). Every other move keeps the fast caps.
+CONTACT_SLOW = __import__("os").environ.get("ZS_CONTACT_SLOW", "1") == "1"
+_SLOW_CAPS = {"LINEAR_STEP": 0.015, "ANGULAR_STEP": 0.045, "JOINT_STEP": 0.025, "FLANGE_SPEED_CAP": 0.40,
+              "J6_STEP": 0.0, "J45_STEP": 0.0}
+
+
+def _slow(gen):
+    """Run the move generator `gen` with the pre-v20 speed caps (ZS_CONTACT_SLOW), restoring them afterwards."""
+    if not CONTACT_SLOW:
+        return (yield from gen)
+    g = globals()
+    saved = {k: g[k] for k in _SLOW_CAPS}
+    g.update(_SLOW_CAPS)
+    try:
+        return (yield from gen)
+    finally:
+        g.update(saved)
+
 
 class AssemblyPlanner(CameraPlanner):
     def __init__(self, perception):
@@ -1320,7 +1381,7 @@ class AssemblyPlanner(CameraPlanner):
                     PERC_LAY_TRAY and step.target_seat_id == "tray" and step.pose != "standing")):
                 predicted = None
                 try:
-                    obs = yield from self._lay_down(obs, lean[0], lean[1])
+                    obs = yield from _slow(self._lay_down(obs, lean[0], lean[1]))
                     if (LAY_PREDICT and part is not None and part.part.part_id in BOLT_DIMS
                             and BOLT_DIMS[part.part.part_id][0] >= 24 and step.target_seat_id.startswith("bore")):
                         dia, length, head_h, _ = BOLT_DIMS[part.part.part_id]
@@ -1366,7 +1427,7 @@ class AssemblyPlanner(CameraPlanner):
                         and step.target_seat_id.startswith("bore") and part.part.part_id in BOLT_DIMS):
                     expected = np.asarray(part.part.position, float)[:2]
                     try:
-                        obs = yield from self._tip_bolt(obs, part)
+                        obs = yield from _slow(self._tip_bolt(obs, part))
                         if SURVEY:
                             obs = yield from self._survey(obs, self._survey_point)
                         learned = self.perception.coarse(self._frames(obs), obs["proprio"]["joint_pos"])
@@ -1392,7 +1453,7 @@ class AssemblyPlanner(CameraPlanner):
                 for push in range(2):
                     expected = np.asarray(part.part.position, float)[:2]
                     try:
-                        obs = yield from self._tip_bolt(obs, part)
+                        obs = yield from _slow(self._tip_bolt(obs, part))
                         if SURVEY:
                             obs = yield from self._survey(obs, self._survey_point)
                         learned = self.perception.coarse(self._frames(obs), obs["proprio"]["joint_pos"])
@@ -1423,8 +1484,8 @@ class AssemblyPlanner(CameraPlanner):
                 for push in range(2 if PERC else TIP_TRIES):
                     expected = np.asarray(part.part.position, float)[:2]
                     try:
-                        obs = yield from self._tip_over(obs, part, flip_height=bool(push and TIP_H_RETRY), fast=(
-                            TIP_FAST == "all" or (TIP_FAST == "tray" and step.target_seat_id == "tray")) and SURVEY)
+                        obs = yield from _slow(self._tip_over(obs, part, flip_height=bool(push and TIP_H_RETRY), fast=(
+                            TIP_FAST == "all" or (TIP_FAST == "tray" and step.target_seat_id == "tray")) and SURVEY))
                         if SURVEY:
                             point = (np.clip(expected + [0.086, 0.0], [0.62, -0.55], [0.80, -0.15]) if PERC
                                      else self._survey_point)
@@ -1705,6 +1766,7 @@ class AssemblyPlanner(CameraPlanner):
         axis = _axis(part)
         head_grip = (HEAD_GRIP and part.part.kind == "bolt" and step.target_seat_id.startswith("bore")
                      and part.part.size_mm >= HEAD_GRIP_MIN)
+        perc_held = PERC_HELD and (HELD_HEAD or not head_grip)  # ZS_HELD_HEAD=0: no in-hand re-aim for a head grip
         stack = part.part.kind == "bolt" and (bool(step.on_part_id) or (
             NEAR_HEAD and step.target_seat_id.startswith("bore") and part.part.size_mm <= 24))
         grasp = grasp_target(step.part_id, np.asarray(part.part.position), axis, _flats_reference(reference, part),
@@ -1821,7 +1883,7 @@ class AssemblyPlanner(CameraPlanner):
             best = min(pool, key=turn_angle)
         if CARRY_SIM and (CARRY_SIM_KINDS != "bore" or (
                 part.part.kind == "bolt" and step.target_seat_id.startswith("bore") and not step.on_part_id)):
-            bore_bolt = PERC_HELD and part.part.kind == "bolt" and step.target_seat_id.startswith("bore")
+            bore_bolt = perc_held and part.part.kind == "bolt" and step.target_seat_id.startswith("bore")
             shank_m = BOLT_DIMS.get(part.part.part_id, (0, 0, 0, 0))[1] / 1000 if part.part.kind == "bolt" else 0.0
             pause_up = (max(HELD_PAUSE, shank_m + HELD_MOUTH_CLEAR) if HELD_ABOVE_MOUTH else HELD_PAUSE) + 0.002
             replays = []
@@ -1909,7 +1971,7 @@ class AssemblyPlanner(CameraPlanner):
                       f"p={observed.probability:.2f} shift_mm={1000 * shift:.1f} accepted={accepted}", flush=True)
             if accepted:
                 offset = palm - observed.part.position
-        if PERC_HELD and step.target_seat_id.startswith("bore") and part.part.kind == "bolt":
+        if perc_held and step.target_seat_id.startswith("bore") and part.part.kind == "bolt":
             offset = self._held_offset(obs, step, part, offset)
         fixture = self._refine_fixture(step, part, frames, joints, obs["proprio"].get("gripper"))
         survey_fixture = self.perception.fixture
@@ -1962,7 +2024,7 @@ class AssemblyPlanner(CameraPlanner):
         if part.part.kind == "nut" and step.target_seat_id.startswith("hex"):
             lower[:2] += NUT_BIAS  # measured on 59 releases: nuts arrive ~(-4.2, -1.2) mm off (perspective on their walls)
         shank = BOLT_DIMS.get(part.part.part_id, (0, 0, 0, 0))[1] / 1000 if part.part.kind == "bolt" else 0.0
-        if PERC_HELD and part.part.kind == "bolt" and step.target_seat_id.startswith("bore"):
+        if perc_held and part.part.kind == "bolt" and step.target_seat_id.startswith("bore"):
             # stop just above the hole mouth, let the hanging bolt settle, re-measure it in the hand, then insert
             pause = max(HELD_PAUSE, shank + HELD_MOUTH_CLEAR) if HELD_ABOVE_MOUTH else HELD_PAUSE
             obs = yield _Move(lower + pause * UP, rotation, 0.0, tolerance=0.004)
@@ -1970,7 +2032,10 @@ class AssemblyPlanner(CameraPlanner):
                               hold=HELD_SETTLE + (J45_SETTLE if J45_STEP > JOINT_STEP else 0))
             self._probe(obs, "pause")
             if HELD_TILT:
-                offset, rotation = self._held_offset(obs, step, part, offset, rotation)
+                if step.part_id == "bolt_m16x50" and step.target_seat_id == "bore_m16" and not step.on_part_id:
+                    obs, offset, rotation = yield from _straighten_segments(self, obs, step, part, offset, rotation)
+                else:
+                    offset, rotation = self._held_offset(obs, step, part, offset, rotation)
                 lower = center + offset + release_clearance * UP
                 obs = yield _Move(lower + pause * UP, rotation, 0.0, tolerance=0.004)
                 obs = yield _Move(lower + pause * UP, rotation, 0.0, hold=HELD_SETTLE)
@@ -1996,7 +2061,7 @@ class AssemblyPlanner(CameraPlanner):
             lower = lower + (shank - DROP_DEPTH) * UP  # let go with the tip DROP_DEPTH into the bore
         hex_nut = part.part.kind == "nut" and step.target_seat_id.startswith("hex")
         if SERVO and step.target_seat_id.startswith(("bore", "hex")) and part.part.kind in SERVO_KINDS:
-            if part.part.kind == "bolt" and PERC_HELD:
+            if part.part.kind == "bolt" and perc_held:
                 rise = max(HELD_PAUSE, shank + HELD_MOUTH_CLEAR) if HELD_ABOVE_MOUTH else HELD_PAUSE
                 if DROP_TIP is not None and not step.on_part_id:
                     rise -= DROP_TIP + 0.00064 * part.part.size_mm
