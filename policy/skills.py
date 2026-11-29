@@ -37,6 +37,12 @@ SAFETY_BOX_HI = np.array([0.95, 0.45, np.inf])
 SERVO_DT = 0.05
 TRACKING_TIME = 0.10
 TRACKING_ANGLE = np.array([0.075, 0.085, 0.085, 0.050, 0.050, 0.055])
+# ZS_J6_STEP (policy/assembly.py): a faster J6 needs a larger commanded lead (lag ~ speed x TRACKING_TIME); J6 adds
+# nothing to the flange speed, so widening its lead does not touch the 0.6 m/s guard.
+if float(__import__("os").environ.get("ZS_J6_STEP", "0") or 0) > 0.025:
+    TRACKING_ANGLE[5] = max(TRACKING_ANGLE[5], 2.2 * float(__import__("os").environ["ZS_J6_STEP"]))
+if float(__import__("os").environ.get("ZS_J45_STEP", "0") or 0) > 0.025:  # J4/J5 (assembly.J45_STEP)
+    TRACKING_ANGLE[3:5] = np.maximum(TRACKING_ANGLE[3:5], 2.2 * float(__import__("os").environ["ZS_J45_STEP"]))
 JOINT_TRACKING_MARGIN = math.radians(4.0)
 TABLE_Z = -0.187
 OPEN_PAD_TIP = 0.114630188

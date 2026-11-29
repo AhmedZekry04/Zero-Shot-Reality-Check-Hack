@@ -69,6 +69,7 @@ STALL_STILL = int(os.environ.get("ZS_STALL_STILL", "3"))  # consecutive /act cal
 STILL_M = float(os.environ.get("ZS_STILL_MM", "0.8")) / 1000  # palm motion per /act call below which it counts as still
 BLOCKED_DOWN = os.environ.get("ZS_BLOCKED_DOWN", "1") != "0"
 LEAD_CAP = float(os.environ.get("ZS_LEAD_CAP", "0"))  # rad; >0 caps commanded-vs-measured lead while in contact
+TRACE = os.environ.get("ZS_TRACE", "0") == "1"  # evaluation only: per-call waypoint trace
 RESYNC = os.environ.get("ZS_RESYNC", "0") != "0"  # after a stall, pull the commanded target back (off: cost 3 completions in A/B, no force or stop gain)  # a descent stopped by contact is a stall at any depth
 
 
@@ -190,6 +191,10 @@ class CameraPlanner:
             elapsed = step - self.started
             near = (np.linalg.norm(wp.position - palm) < wp.tolerance
                     and np.linalg.norm(wp.rotation - rotation) < 0.18)
+            if TRACE:  # evaluation only: one line per /act call (palm error, rotation error, joints, commanded lead)
+                print(f"[diag] trace s={step} e={elapsed} h={wp.hold} err_mm={1000 * np.linalg.norm(wp.position - palm):.0f} "
+                      f"rot={np.linalg.norm(wp.rotation - rotation):.2f} q={np.round(joints, 2).tolist()} "
+                      f"lead={np.round(self.commanded - joints, 3).tolist()}", flush=True)
             # Stall: contact (part, table, seat) can stop the palm short of the target; accept where it rests
             # instead of timing out into a permanent hold.
             moved = np.linalg.norm(palm - getattr(self, "_last_palm", palm))

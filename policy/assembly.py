@@ -17,8 +17,9 @@ from .pose_estimator import frame_triplet
 from .scene_perception import PartPose, ScenePerception
 from .skills import (
     CLOSING_LOCAL, DOWN, J1_RANGE, J3_RANGE, TABLE_Z, UP, MotionLimiter, arm_box_margin, arm_box_path_margin,
+    arm_box_points,
     OPEN_PAD_TIP, axis_turn, grasp_target, palm_down_rotation,
-    ROBOT_HOME_Q, limit_joint_step, palm_kinematics, yaw,
+    JOINT_LIMITS, ROBOT_HOME_Q, limit_joint_step, palm_kinematics, yaw,
 )
 from .topdown import BOLTS as BOLT_DIMS, NUTS as NUT_DIMS, assign_bolts, inventory as topdown_inventory, leaning as topdown_leaning, merge as topdown_merge, standing_base
 
@@ -36,6 +37,9 @@ HELD_PAUSE = float(__import__("os").environ.get("ZS_PERC_HELD_PAUSE", "0.03"))  
 HELD_TILT = __import__("os").environ.get("ZS_PERC_HELD_TILT", "1") != "0"  # also straighten the held bolt
 HELD_SETTLE = int(__import__("os").environ.get("ZS_PERC_HELD_SETTLE", "6"))
 HELD_MIN_SCORE = float(__import__("os").environ.get("ZS_PERC_HELD_MIN", "0.3"))
+# Distrust a straightening turn above this many degrees (0 = off): 4 of 5328 logged readings were ~173 deg (tip and
+# head keypoints swapped), all at carry yaws the in-hand model rarely saw; every other reading was under 15 deg.
+HELD_TILT_MAX = float(__import__("os").environ.get("ZS_HELD_TILT_MAX", "20") or 0)
 PERC_LAY_TRAY = PERC and __import__("os").environ.get("ZS_PERC_LAY_TRAY", "1") != "0"  # lay leaning bolts down for the tray too
 DIAG = __import__("os").environ.get("ZS_DIAG", "0") == "1"  # evaluation-only logging
 CARRIED_REFINE = __import__("os").environ.get("ZS_CARRIED_REFINE", "1") != "0"
@@ -68,6 +72,12 @@ TIP_TRIES = int(__import__("os").environ.get("ZS_TIP_TRIES", "1"))  # a second p
 NEAR_HEAD = __import__("os").environ.get("ZS_NEAR_HEAD", "1") != "0"  # hole insertions: grasp near the head (less tilt)
 LAY_DOWN = __import__("os").environ.get("ZS_LAY_DOWN", "1") != "0"  # lay leaning bolts down before hole insertions
 LAY_BACKOFF = float(__import__("os").environ.get("ZS_LAY_BACKOFF", "0.16"))  # clear of the face and its base when it topples
+# After the lay-down, skip the re-survey (~60-75 steps, plus ~50 back to the pick) for M24/M30: they always topple the
+# same way, lying head-away with the centre 0.66 x (shank + head) back from the set-down point (647 logged lay-downs:
+# per-size spread ~5 mm). The pre-grasp hover re-measures them anyway (_refine_topdown, 3 cm gate). M16s can stay
+# standing (LAY_TIP), so they keep the survey.
+LAY_PREDICT = __import__("os").environ.get("ZS_LAY_PREDICT", "0") == "1"
+LAY_LAND_FRAC = float(__import__("os").environ.get("ZS_LAY_LAND_FRAC", "0.66"))
 STANDING_SUPPORT = __import__("os").environ.get("ZS_STANDING_SUPPORT", "1") != "0"  # washer-on-bolt: the support stands
 WASHER_BIAS = np.array([0.0007, 0.0025]) * float(__import__("os").environ.get("ZS_WASHER_BIAS", "1"))
 HEAD_GRIP = __import__("os").environ.get("ZS_HEAD_GRIP", "1") != "0"  # hole insertions: clamp the hex head
@@ -85,6 +95,31 @@ LINEAR_STEP, ANGULAR_STEP, JOINT_STEP = (float(__import__("os").environ.get("ZS_
 # wrist joints (J4-J6) move the flange little: their own step limit lets big wrist turns (bolt reorientation) finish
 # sooner without raising the shoulder/elbow limit that guards the 0.6 m/s flange stop; default = JOINT_STEP (off)
 WRIST_STEP = float(__import__("os").environ.get("ZS_WRIST_STEP", "0") or 0)
+# J6 alone: it spins the tool about the flange axis, so it adds nothing to the flange speed (the 0.6 m/s stop) and swings
+# no link; bolt carries whose head points away from the robot owe a ~180 deg J6 roll (~125 steps at 0.025 rad/step).
+# 0 = off (JOINT_STEP). The guard's J6 tracking lead is widened to match (skills.TRACKING_ANGLE).
+J6_STEP = float(__import__("os").environ.get("ZS_J6_STEP", "0.05") or 0)
+# J4/J5 likewise (they swing the tool about the wrist, ~0.12-0.17 m from the flange: 0.04 rad/step ~ 0.15 m/s). The old
+# ZS_WRIST_STEP raised the follower's limit but the guard's J4/J5 tracking lead (0.05 rad) still capped them at ~0.025.
+J45_STEP = float(__import__("os").environ.get("ZS_J45_STEP", "0") or 0)
+# Carry yaw by a kinematic replay of the controller: the static IK margin (_pose_margin) can pass a yaw whose actual
+# Cartesian path ends on another wrist branch at the J3 limit / a box plane, where the guard freezes the arm (hover or
+# pause stalls 8-15 mm off, the bolt is released beside the bore or the waypoint times out). Replay _command_delta from
+# the commanded joints through raised -> hover -> (pause) -> placement for every free yaw, keep the yaws whose worst
+# margin along that path clears CARRY_SIM_FLOOR, and take the one with the fewest steps. 0 = off.
+# "safe": keep the max-static-margin yaw unless its replay is unsafe; "fast": the fewest replayed steps among safe yaws.
+CARRY_SIM = {"1": "fast"}.get(__import__("os").environ.get("ZS_CARRY_SIM", "fast"),
+                              __import__("os").environ.get("ZS_CARRY_SIM", "fast"))
+CARRY_SIM = CARRY_SIM if CARRY_SIM in ("safe", "fast") else ""
+# which carries use it: "all", or "bore" (bolts into holes only, where it was A/B'd first)
+CARRY_SIM_KINDS = __import__("os").environ.get("ZS_CARRY_SIM_KINDS", "bore")
+# The guard does not know the fixture: a yaw whose path drops wrist 1 below the block top + this (m above the table)
+# ends with the forearm on the block (pause stall at J4 ~ +1.5, J5 ~ +2.5; 10 of 47 baseline failures, 97 with "fast")
+CARRY_SIM_WRIST_Z = float(__import__("os").environ.get("ZS_CARRY_SIM_WRIST_Z", "0.175"))
+CARRY_SIM_FLOOR = float(__import__("os").environ.get("ZS_CARRY_SIM_FLOOR", "0.04"))
+# ... and, when another plan step follows (STEP_RESET then returns the palm to the HOME survey pose), count that return
+# in the replay too, so the yaw that leaves the wrist wound up (~110 steps back) loses to one that does not.
+CARRY_SIM_RESET = __import__("os").environ.get("ZS_CARRY_SIM_RESET", "0") == "1"
 CARRY_MINROT = __import__("os").environ.get("ZS_CARRY_MINROT", "tray")  # "tray": lying tray placements; "all"; "0": off
 CARRY_MARGIN = float(__import__("os").environ.get("ZS_CARRY_MARGIN", "0.06"))
 # Bore bolts, after the expert's insertion: measure/straighten the held bolt with its tip still above the bore
@@ -116,7 +151,7 @@ SERVO_ZHINT = __import__("os").environ.get("ZS_SERVO_ZHINT", "1") == "1"
 # Residual placement offset per seat, fixture frame (metres), measured from ground truth with the servo on
 # ("hex_m24:0:0.0008" = nuts end 0.8 mm +y of the M24 pocket); entries separated by "/". Empty: off.
 SEAT_BIAS = {e.split(":")[0]: (float(e.split(":")[1]), float(e.split(":")[2]))
-             for e in __import__("os").environ.get("ZS_SEAT_BIAS", "hex_m24:0:0.0008").split("/") if e.count(":") == 2}
+             for e in __import__("os").environ.get("ZS_SEAT_BIAS", "hex_m24:0:0.0008/washer@bore_m16:-0.00067:-0.0015").split("/") if e.count(":") == 2}
 SERVO_KINDS = tuple(__import__("re").split(r"[,+]", __import__("os").environ.get("ZS_SERVO_KINDS", "nut")))  # washers: release bias holds
 SERVO_SEAT = __import__("os").environ.get("ZS_SERVO_SEAT", "planner")  # seat reference: planner's fixture estimate or the image
 SERVO_BAND_FRACTION = float(__import__("os").environ.get("ZS_SERVO_BAND", "0.6"))  # re-aim above this x ideal band
@@ -130,6 +165,8 @@ LEAN_TRAY_MAX_MM = int(__import__("os").environ.get("ZS_LEAN_TRAY_MAX_MM", "70")
 # Nuts into hex pockets: ease the fingers open a little before the full release, as the expert does ("ease open the
 # gripper before releasing a large nut"). Opening fully at once kicked the M24 nut onto the pocket rim (tilted
 # 10-12 deg, 3 mm high) in ~1 of 3 ordered two-nut episodes.
+# Bolts into holes: the same eased release as nuts (fingers open a little first, so the shank is not kicked sideways)
+BOLT_EASE = __import__("os").environ.get("ZS_BOLT_EASE", "0") == "1"
 HEX_EASE = __import__("os").environ.get("ZS_HEX_EASE", "1") == "1"
 ORDER_WORDS = re.compile(r"\b(then|before|after|afterwards|first(?:ly)?|secondly|followed|once|next(?!\s+to\b)|when|whenever|lastly|finally)\b|(?:^|\s)[12][.)]\s", re.I)
 FLAT_HEIGHT = {"nut_m24": 0.01075, "nut_m30": 0.0128, "nut_m36": 0.0155, "washer_m33": 0.003}
@@ -268,6 +305,66 @@ def _ik(q0, position, rotation, iterations=150):
     return q, float(np.linalg.norm(err))
 
 
+# ZS_J6_KINDS: "bore" (default) = the faster J6 only while a bolt goes into a hole (and the reset move right after one);
+# every other step keeps v14's J6 limit and guard lead exactly. "all" = everywhere.
+J6_KINDS = __import__("os").environ.get("ZS_J6_KINDS", "bore")
+_J6_GATE = {"on": J6_KINDS == "all"}
+
+
+def _set_j6(on):
+    from . import skills as _skills
+    on = bool(on) or J6_KINDS == "all"
+    _J6_GATE["on"] = on
+    _skills.TRACKING_ANGLE[5] = max(0.055, 2.2 * J6_STEP) if (on and J6_STEP > 0.025) else 0.055
+
+
+def _step_limit():
+    """Per-joint step limit of the waypoint follower (rad per 50 ms step)."""
+    limit = JOINT_STEP if WRIST_STEP <= JOINT_STEP else np.array([JOINT_STEP] * 3 + [WRIST_STEP] * 3)
+    if J6_STEP > JOINT_STEP or J45_STEP > JOINT_STEP:
+        limit = np.broadcast_to(np.asarray(limit, float), (6,)).copy()
+        if J6_STEP > JOINT_STEP and _J6_GATE["on"]:
+            limit[5] = J6_STEP
+        if J45_STEP > JOINT_STEP:
+            limit[3:5] = J45_STEP
+    return limit
+
+
+def _config_margin(q):
+    """Safety margin of one configuration in _pose_margin's units (m; J1/J3 range in rad x 0.3)."""
+    joint_margin = min(q[0] - J1_RANGE[0], J1_RANGE[1] - q[0], q[2] - J3_RANGE[0], J3_RANGE[1] - q[2]) * 0.3
+    return min(joint_margin, arm_box_margin(q))
+
+
+def _replay_margin(q):
+    """_config_margin plus the height of wrist 1 above CARRY_SIM_WRIST_Z (the fixture block the guard ignores)."""
+    return min(_config_margin(q), float(arm_box_points(q)[3][2]) - (TABLE_Z + CARRY_SIM_WRIST_Z))
+
+
+def _sim_moves(q0, moves, max_steps=300):
+    """Kinematic replay of AssemblyPlanner._command_delta (the commanded joints) through `moves` [(position,
+    rotation)]: (steps, worst _config_margin on the way, final joints); steps None if a move does not converge."""
+    q, steps, worst, limit = np.array(q0, float), 0, np.inf, _step_limit()
+    for position, rotation in moves:
+        for n in range(max_steps + 1):
+            p, r, jac = palm_kinematics(q)
+            linear = position - p
+            if np.linalg.norm(linear) < 0.009 and np.linalg.norm(rotation - r) < 0.18:
+                break
+            if n == max_steps:
+                return None, min(worst, _replay_margin(q)), q
+            angular = Rotation.from_matrix(rotation @ r.T).as_rotvec()
+            linear = linear * min(0.5, LINEAR_STEP / max(np.linalg.norm(linear), 1e-9))
+            angular = angular * min(0.5, ANGULAR_STEP / max(np.linalg.norm(angular), 1e-9))
+            delta = jac.T @ np.linalg.solve(jac @ jac.T + 1e-4 * np.eye(6), np.r_[linear, angular])
+            q = np.clip(q + limit_joint_step(delta, limit), -JOINT_LIMITS, JOINT_LIMITS)
+            steps += 1
+            if steps % 4 == 0:
+                worst = min(worst, _replay_margin(q))
+        worst = min(worst, _replay_margin(q))
+    return steps, worst, q
+
+
 def _pose_margin(q0, poses):
     """Worst safety margin (m, or rad scaled) reaching `poses` in sequence from q0; -inf if unreachable/unsafe."""
     worst, q = np.inf, np.array(q0, float)
@@ -383,7 +480,7 @@ def _destination(step, item, seats, support, fixture, grasp_axis):
 # M30 nut became the precision limit). Every other task keeps the v13 behaviour. ZS_PUBLIC_V12=0 turns this off.
 PUBLIC_V12 = __import__("os").environ.get("ZS_PUBLIC_V12", "1") == "1"
 _PUBLIC_V12_SWITCHES = {"SERVO": False, "HEX_EASE": False, "TIP_H_RETRY": 0.0, "TIP_RESIZE": False, "TIP_RECENTER": False,
-                        "STEP_RESET": False}
+                        "STEP_RESET": False, "CARRY_SIM": "", "J6_STEP": 0.0, "HELD_TILT_MAX": 0.0}
 _DEFAULT_SWITCHES = {}
 
 
@@ -417,8 +514,7 @@ class AssemblyPlanner(CameraPlanner):
         angular *= min(0.5, ANGULAR_STEP / max(np.linalg.norm(angular), 1e-9))
         delta = jacobian.T @ np.linalg.solve(jacobian @ jacobian.T + 1e-4 * np.eye(6),
                                             np.r_[linear, angular])
-        limit = JOINT_STEP if WRIST_STEP <= JOINT_STEP else np.array([JOINT_STEP] * 3 + [WRIST_STEP] * 3)
-        return limit_joint_step(delta, limit)
+        return limit_joint_step(delta, _step_limit())
 
     def _stop(self, reason):
         if self.stop_reason is None:
@@ -772,6 +868,8 @@ class AssemblyPlanner(CameraPlanner):
             turn = axis_turn(axis, UP, rotation @ CLOSING_LOCAL)
             if DIAG:
                 print(f"[diag] held tilt_deg={np.degrees(np.arccos(np.clip(axis[2], -1, 1))):.1f}", flush=True)
+            if HELD_TILT_MAX and np.degrees(np.arccos(np.clip(axis[2], -1, 1))) > HELD_TILT_MAX:
+                return offset, rotation  # tip and head swapped (a ~170 deg reading): not a tilt to straighten
             return turn @ (palm - centre), turn @ rotation
         new = palm - centre
         new[:2] = palm[:2] - tip[:2]  # the tip is what has to enter the hole: align it, not the (tilted) centre
@@ -900,7 +998,13 @@ class AssemblyPlanner(CameraPlanner):
             steps = [s for s in steps if not insertion(s)] + [s for s in steps if insertion(s)]
         prior, placed = {}, {}
         first_seen = {k: np.asarray(p.part.position, float) for k, p in current.items()}
+        _set_j6(False)
         for index, step in enumerate(steps):
+            self._more_steps = index < len(steps) - 1
+            bolt_bore = step.part_id.startswith("bolt") and step.target_seat_id.startswith("bore") and not step.on_part_id
+            prev_bolt_bore = index > 0 and steps[index - 1].part_id.startswith("bolt") and \
+                steps[index - 1].target_seat_id.startswith("bore") and not steps[index - 1].on_part_id
+            _set_j6(bolt_bore or prev_bolt_bore)  # the reset after an insertion is J6-bound too
             if STEP_RESET and index and SURVEY:
                 # a held-bolt insertion leaves the palm horizontal on a flipped wrist branch; the next top-down approach
                 # (a nut out at x ~0.87, the next bolt) then never converges (waypoint_timeout, rot_err ~1.7-2).
@@ -911,6 +1015,7 @@ class AssemblyPlanner(CameraPlanner):
                         obs = yield from self._survey(obs, self._survey_point)
                     except WaypointTimeout:
                         self._note("step_reset_timeout")
+            _set_j6(bolt_bore)
             joints = obs["proprio"]["joint_pos"]
             if index and NO_RESURVEY and PERC and step.part_id in current and step.part_id not in placed:
                 pass  # keep the inventory: the close-range re-measure at the grasp corrects small shifts
@@ -990,16 +1095,26 @@ class AssemblyPlanner(CameraPlanner):
                     continue
             if LAY_DOWN and lean is not None and (step.target_seat_id.startswith("bore") or (
                     PERC_LAY_TRAY and step.target_seat_id == "tray" and step.pose != "standing")):
+                predicted = None
                 try:
                     obs = yield from self._lay_down(obs, lean[0], lean[1])
-                    if SURVEY:
-                        obs = yield from self._survey(obs, self._survey_point)
-                    learned = self.perception.coarse(self._frames(obs), obs["proprio"]["joint_pos"])
-                    measured = _topdown_poses(obs, None) if (SURVEY and TOPDOWN) else {}
-                    current = _usable(_combine(learned, measured).values())
+                    if (LAY_PREDICT and part is not None and part.part.part_id in BOLT_DIMS
+                            and BOLT_DIMS[part.part.part_id][0] >= 24 and step.target_seat_id.startswith("bore")):
+                        dia, length, head_h, _ = BOLT_DIMS[part.part.part_id]
+                        away = np.array([lean[1][0], lean[1][1], 0.0])
+                        away /= max(np.linalg.norm(away), 1e-9)
+                        xy = np.asarray(lean[0], float)[:2] + (LAY_BACKOFF - LAY_LAND_FRAC * (length + head_h) / 1000) * away[:2]
+                        predicted = replace(part, axis=away, part=replace(
+                            part.part, position=(float(xy[0]), float(xy[1]), TABLE_Z + dia / 2000)))
+                    else:
+                        if SURVEY:
+                            obs = yield from self._survey(obs, self._survey_point)
+                        learned = self.perception.coarse(self._frames(obs), obs["proprio"]["joint_pos"])
+                        measured = _topdown_poses(obs, None) if (SURVEY and TOPDOWN) else {}
+                        current = _usable(_combine(learned, measured).values())
                 except WaypointTimeout:
                     self._note("lay_down_timeout")
-                part = current.get(step.part_id)
+                part = predicted or current.get(step.part_id)
                 if DIAG and part is not None:
                     print(f"[diag] after lay_down pos={np.round(part.part.position, 3).tolist()} "
                           f"axis={None if part.axis is None else np.round(part.axis, 2).tolist()}", flush=True)
@@ -1286,6 +1401,37 @@ class AssemblyPlanner(CameraPlanner):
             def turn_angle(option):
                 return float(np.linalg.norm(Rotation.from_matrix(option[2] @ carried_rotation.T).as_rotvec()))
             best = min((o for o in options if o[0] >= CARRY_MARGIN), key=turn_angle)
+        if CARRY_SIM and (CARRY_SIM_KINDS != "bore" or (
+                part.part.kind == "bolt" and step.target_seat_id.startswith("bore") and not step.on_part_id)):
+            bore_bolt = PERC_HELD and part.part.kind == "bolt" and step.target_seat_id.startswith("bore")
+            shank_m = BOLT_DIMS.get(part.part.part_id, (0, 0, 0, 0))[1] / 1000 if part.part.kind == "bolt" else 0.0
+            pause_up = (max(HELD_PAUSE, shank_m + HELD_MOUTH_CLEAR) if HELD_ABOVE_MOUTH else HELD_PAUSE) + 0.002
+            replays = []
+            for option in options:
+                margin, off, rot, hov = option
+                up = palm + 0.055 * UP
+                up[2] = max(up[2], hov[2])
+                moves = [(up, carried_rotation), (hov, rot)]
+                if bore_bolt:
+                    moves.append((center + off + pause_up * UP, rot))
+                moves.append((center + off + 0.01 * UP, rot))
+                if CARRY_SIM_RESET and STEP_RESET and SURVEY and getattr(self, "_more_steps", False) \
+                        and float(rot[:, 2] @ DOWN) < 0.87:  # the next step starts with the survey-pose reset
+                    survey = np.array([*self._survey_point, TABLE_Z + SURVEY_HEIGHT])
+                    moves += [(center + off + 0.11 * UP, rot), (survey, palm_kinematics(ROBOT_HOME_Q)[1])]
+                n, worst, _ = _sim_moves(self.commanded, moves)
+                replays.append((n, min(margin, worst), option))
+            safe = [x for x in replays if x[0] is not None and x[1] >= CARRY_SIM_FLOOR]
+            if CARRY_SIM == "safe" and any(x[2] is best for x in safe):
+                pass  # the static choice replays safely: keep it (the in-hand models saw these yaws)
+            elif CARRY_SIM == "safe" and safe:
+                best = max(safe, key=lambda x: x[2][0])[2]  # the safe yaw with the largest static margin
+            elif safe:
+                best = min(safe, key=lambda x: (x[0], -x[1]))[2]
+            # nothing clears the floor: keep the static choice (a replayed "least bad" yaw hit the front plane: stop)
+            if DIAG:
+                print(f"[diag] carry sim " + " ".join(f"{n}/{m:.3f}" for n, m, _ in replays)
+                      + f" pick={[x[2] is best for x in replays].index(True)}", flush=True)
         _, offset, rotation, hover = best
         if DIAG:
             print(f"[diag] carry yaw options={len(candidates)} best_margin={best[0]:.3f}", flush=True)
@@ -1331,7 +1477,8 @@ class AssemblyPlanner(CameraPlanner):
                 self._note("unresolved_destination")
                 return obs, None, None, None
             center, _, seat_yaw = updated
-            bias = SEAT_BIAS.get(step.target_seat_id) if part.part.kind == "nut" else None
+            bias = SEAT_BIAS.get(f"{part.part.kind}@{step.target_seat_id}") or (
+                SEAT_BIAS.get(step.target_seat_id) if part.part.kind == "nut" else None)
             if bias is not None:  # measured residual of the seat model (fixture frame, m): aim the other way
                 center = np.array(center, float)
                 center[:2] -= yaw(fixture[2])[:2, :2] @ np.asarray(bias, float)
@@ -1396,7 +1543,8 @@ class AssemblyPlanner(CameraPlanner):
                 obs = yield _Move(lower, rotation, 0.0, tolerance=SERVO_TOL, speed=SERVO_SPEED)
                 obs = yield _Move(lower, rotation, 0.0, hold=SERVO_SETTLE)
         obs = yield _Move(lower, rotation, 0.0, tolerance=0.005)
-        if HEX_EASE and hex_nut:
+        if (HEX_EASE and hex_nut) or (BOLT_EASE and part.part.kind == "bolt"
+                                       and step.target_seat_id.startswith("bore")):
             obs = yield _Move(lower, rotation, min(1.0, float(obs["proprio"]["gripper"]) + 0.04), hold=4)
         if DIAG:
             p_now = palm_kinematics(obs["proprio"]["joint_pos"])[0]
