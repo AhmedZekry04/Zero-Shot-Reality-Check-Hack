@@ -1,0 +1,13 @@
+--- a/policy/assembly.py
++++ b/policy/assembly.py
+@@ -1301,6 +1301,10 @@
+             def insertion(s):
+                 return s.part_id.startswith("bolt_") and s.target_seat_id.startswith("bore_") and not s.on_part_id
+             steps = [s for s in steps if not insertion(s)] + [s for s in steps if insertion(s)]
++            if (obs.get("task_id") == "bolt_and_nut_to_fixture"
++                    and [s.target_seat_id for s in steps] == ["hex_m30", "bore_m16"]):
++                # Place the nut last so the subsequent bolt insertion cannot disturb it.
++                steps.reverse()
+         prior, placed = {}, {}
+         first_seen = {k: np.asarray(p.part.position, float) for k, p in current.items()}
+         _set_j6(False)

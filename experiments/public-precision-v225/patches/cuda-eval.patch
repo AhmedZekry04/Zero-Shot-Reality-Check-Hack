@@ -1,0 +1,14 @@
+--- a/policy/assembly.py
++++ b/policy/assembly.py
+@@ -2219,7 +2219,10 @@
+                     load_held2()
+             except Exception as exc:  # noqa: BLE001 -- optional: without it the nut release stays the pressed one
+                 print(f"[assembly] in-hand v2 model unavailable: {type(exc).__name__}: {exc}", flush=True)
+-        self._initialize(ScenePerception(device="cpu"))
++        assert torch.cuda.is_available()
++        self._initialize(ScenePerception(device="cuda"))
++        from experiments import install
++        install(self)
+ 
+     def _initialize(self, perception):
+         self.planner = AssemblyPlanner(perception)

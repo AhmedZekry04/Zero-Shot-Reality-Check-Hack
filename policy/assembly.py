@@ -658,10 +658,9 @@ def _destination(step, item, seats, support, fixture, grasp_axis):
 # path: judged runs are deterministic, and v12 scored 82.02 there while the nut servo + eased release scored 77.18 (the
 # M30 nut became the precision limit). Every other task keeps the v13 behaviour. ZS_PUBLIC_V12=0 turns this off.
 PUBLIC_V12 = __import__("os").environ.get("ZS_PUBLIC_V12", "1") == "1"
-PUBLIC_FINE_SLOW = __import__("os").environ.get("ZS_PUBLIC_FINE_SLOW", "1") == "1"
-_PUBLIC_V12_SWITCHES = {"FINE_SLOW": PUBLIC_FINE_SLOW, "SERVO": False, "HEX_EASE": False, "TIP_H_RETRY": 0.0, "TIP_RESIZE": False, "TIP_RECENTER": False,
+_PUBLIC_V12_SWITCHES = {"SERVO": False, "HEX_EASE": False, "TIP_H_RETRY": 0.0, "TIP_RESIZE": False, "TIP_RECENTER": False,
                         "STEP_RESET": False, "CARRY_SIM": "", "J6_STEP": 0.0, "HELD_TILT_MAX": 0.0,
-                        "DROP_TIP": None, "CARRY_RETRY": False, "STAND_TIP": False, "RECOVER": False, "LAY_FIND": False,
+                        "DROP_TIP": -0.010, "DROP_TIP_SIZES": {}, "CARRY_RETRY": False, "STAND_TIP": False, "RECOVER": False, "LAY_FIND": False,
                         "OPEN_CHECK": False, "DROP_TIP_WASHER": None, "HEAD_DROP": 0.0, "REFINE_GATE": 0.0}
 _DEFAULT_SWITCHES = {}
 
@@ -724,7 +723,14 @@ SEGMENT_STRAIGHTEN = __import__("os").environ.get("ZS_SEGMENT_STRAIGHTEN", "1") 
 STAND_SLOW = __import__("os").environ.get("ZS_STAND_SLOW", "0") == "1"
 NUT_SLOW = __import__("os").environ.get("ZS_NUT_SLOW", "0") == "1"
 FINE_SLOW = __import__("os").environ.get("ZS_FINE_SLOW", "0") == "1"
-SUPPORT_SLOW = __import__("os").environ.get("ZS_SUPPORT_SLOW", "1") == "1"  # part-onto-part steps (no seat) at the pre-v20 caps
+SUPPORT_SLOW = __import__("os").environ.get("ZS_SUPPORT_SLOW", "1") == "1"
+# ZS_DROP_HOME=<m>: bolts into holes let go with the tip this far above its seated depth (per size) instead of at
+# DROP_TIP; the ~20-70 mm free fall from DROP_TIP knocks the bolt off-axis. 0 = off. The descent stalls on contact.
+DROP_HOME = float(__import__("os").environ.get("ZS_DROP_HOME", "0") or 0)
+# ZS_DROP_TIP_SIZES: per-bolt-size release tip depth (m, below the top face), overriding DROP_TIP. Sweep, 6 bolt tasks x
+# 32 seeds: -0.038 beat -0.030 on M16/M24 (c_hole_m24 78.7 -> 87.0, h_bolt_and_nut 72.7 -> 78.4); M30 best at -0.030.
+DROP_TIP_SIZES = {int(k): float(v) for k, v in (e.split(":") for e in __import__("os").environ.get(
+    "ZS_DROP_TIP_SIZES", "16:-0.038,24:-0.038,30:-0.030").split(",") if ":" in e)}  # part-onto-part steps (no seat) at the pre-v20 caps
 # ZS_CENTER=1: peg-in-hole centring. With the bolt tip inside the bore (DROP_TIP pose) and the gripper still closed,
 # probe +-x and +-y with slow moves that stop when the shank meets the bore wall; release at the midpoints. This
 # measures the true bore axis relative to the held bolt, removing the fixture, in-hand and control errors that let
@@ -2115,7 +2121,10 @@ class AssemblyPlanner(CameraPlanner):
         elif (DROP_TIP is not None and part.part.kind == "bolt" and step.target_seat_id.startswith("bore")
                 and not step.on_part_id):
             # at `lower` the tip is at top face - head height (+ the 2 mm release clearance): raise it to DROP_TIP
-            lower = lower + (DROP_TIP + 0.00064 * part.part.size_mm) * UP
+            tip = DROP_TIP_SIZES.get(int(part.part.size_mm), DROP_TIP)
+            if DROP_HOME and part.part.part_id in BOLT_DIMS:  # per size: let go DROP_HOME above the seated depth
+                tip = -BOLT_DIMS[part.part.part_id][1] / 1000 + DROP_HOME
+            lower = lower + (tip + 0.00064 * part.part.size_mm) * UP
         elif (DROP_DEPTH and part.part.kind == "bolt" and step.target_seat_id.startswith("bore") and not step.on_part_id
                 and shank > DROP_DEPTH):  # not through a washer: dropping onto it lost 2/16 bolt_on_washer
             lower = lower + (shank - DROP_DEPTH) * UP  # let go with the tip DROP_DEPTH into the bore

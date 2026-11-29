@@ -1,0 +1,11 @@
+--- a/policy/assembly.py
++++ b/policy/assembly.py
+@@ -660,7 +660,7 @@
+ PUBLIC_V12 = __import__("os").environ.get("ZS_PUBLIC_V12", "1") == "1"
+ _PUBLIC_V12_SWITCHES = {"SERVO": False, "HEX_EASE": False, "TIP_H_RETRY": 0.0, "TIP_RESIZE": False, "TIP_RECENTER": False,
+                         "STEP_RESET": False, "CARRY_SIM": "", "J6_STEP": 0.0, "HELD_TILT_MAX": 0.0,
+-                        "DROP_TIP": None, "CARRY_RETRY": False, "STAND_TIP": False, "RECOVER": False, "LAY_FIND": False,
++                        "DROP_TIP": -0.010, "DROP_TIP_SIZES": {}, "CARRY_RETRY": False, "STAND_TIP": False, "RECOVER": False, "LAY_FIND": False,
+                         "OPEN_CHECK": False, "DROP_TIP_WASHER": None, "HEAD_DROP": 0.0, "REFINE_GATE": 0.0}
+ _DEFAULT_SWITCHES = {}
+ 

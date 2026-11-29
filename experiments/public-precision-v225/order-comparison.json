@@ -1,0 +1,41 @@
+{
+  "nut_last": {
+    "pairs": 16,
+    "common_successes": 10,
+    "metrics": {
+      "baseline": {
+        "score": 64.72,
+        "successes": 12,
+        "common_Q": 0.7062,
+        "common_steps": 434.1,
+        "common_median_mm": {
+          "nut_m30 position": 1.15,
+          "bolt_m16x50 position": 1.0
+        }
+      },
+      "nut_last": {
+        "score": 63.064,
+        "successes": 12,
+        "common_Q": 0.6678,
+        "common_steps": 476.1,
+        "common_median_mm": {
+          "nut_m30 position": 1.3,
+          "bolt_m16x50 position": 1.2
+        }
+      }
+    },
+    "delta": -1.656,
+    "delta_ci95": [
+      -19.871,
+      15.95
+    ],
+    "gained": [
+      11804,
+      11806
+    ],
+    "lost": [
+      11808,
+      11813
+    ]
+  }
+}

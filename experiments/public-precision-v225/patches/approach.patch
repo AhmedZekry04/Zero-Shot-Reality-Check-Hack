@@ -1,0 +1,14 @@
+--- a/policy/assembly.py
++++ b/policy/assembly.py
+@@ -2129,6 +2129,11 @@
+                 and shank > DROP_DEPTH):  # not through a washer: dropping onto it lost 2/16 bolt_on_washer
+             lower = lower + (shank - DROP_DEPTH) * UP  # let go with the tip DROP_DEPTH into the bore
+         hex_nut = part.part.kind == "nut" and step.target_seat_id.startswith("hex")
++        if (PUBLIC_V12 and obs.get("task_id") == "bolt_and_nut_to_fixture"
++                and step.target_seat_id == "hex_m30" and part.part.part_id == "nut_m30"):
++            # Align above the pocket before the final descent. Keep the original pressed release.
++            mouth = lower + (0.015 + POCKET_DEPTH["hex_m30"] + 0.003) * UP
++            obs = yield _Move(mouth, rotation, 0.0, tolerance=0.0015)
+         if SERVO and step.target_seat_id.startswith(("bore", "hex")) and part.part.kind in SERVO_KINDS:
+             if part.part.kind == "bolt" and perc_held:
+                 rise = max(HELD_PAUSE, shank + HELD_MOUTH_CLEAR) if HELD_ABOVE_MOUTH else HELD_PAUSE
