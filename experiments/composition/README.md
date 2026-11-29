@@ -1,4 +1,4 @@
-# Frozen selector transfer to v22.1
+# Frozen selector transfer to v22.3
 
 The submission manifest still names `policy.assembly:Policy`. The two alternatives are for comparison, not production defaults.
 
@@ -8,7 +8,7 @@ The submission manifest still names `policy.assembly:Policy`. The two alternativ
 | `rule` | `policy.grounded:RulePolicy` | None; threshold on goal-image crop differences |
 | `learned` | `policy.grounded:Policy` | `grounding/source.safetensors` (SHA-256 `99a6256ac04d226bc259693f516b2b75954ca17d8af3554b99716522ce6fd17c`) |
 
-All arms use the v22.1 motion code and the [same perception snapshot](https://huggingface.co/Dyst0/zero-shot-rc-perception/tree/4c3ec10da45221edd914dddee27243423cf53e50). The rule and learned policies share the same text constraints; only the appearance score and confidence cutoffs differ. The learned weights predict whether a part moved between the initial scene and the goal, not which trajectory to execute.
+All arms use the v22.3 motion code and the [same perception snapshot](https://huggingface.co/Dyst0/zero-shot-rc-perception/tree/4c3ec10da45221edd914dddee27243423cf53e50). The rule and learned policies share the same text constraints; only the appearance score and confidence cutoffs differ. The learned weights predict whether a part moved between the initial scene and the goal, not which trajectory to execute.
 
 ## Reproduce the paired test
 
@@ -20,9 +20,9 @@ mkdir -p runs
 for mode in enforce measure; do
   RC_SAFETY_STOP=$mode modal run -m experiments.composition.evaluate \
     --split transfer --start 24500 --seeds 4 --arms pure,rule,learned \
-    --out "runs/v221-$mode.jsonl" || exit 1
-  python3 -m experiments.composition.report "runs/v221-$mode.jsonl" \
-    --split transfer --start 24500 --seeds 4 > "runs/v221-$mode-summary.json" || exit 1
+    --out "runs/v223-$mode.jsonl" || exit 1
+  python3 -m experiments.composition.report "runs/v223-$mode.jsonl" \
+    --split transfer --start 24500 --seeds 4 > "runs/v223-$mode-summary.json" || exit 1
 done
 ```
 
@@ -32,11 +32,11 @@ The 40 starts per arm contain two public controls and eight team-authored tasks 
 
 ## Separate safety follow-up: tray alignment
 
-The `aligned` arm uses pure v22.1 (no selector) and only enables its existing `TRAY_ALIGN` switch in the evaluator. It prefers closing the fingers along the tray's long side when carrying a nut or washer. The pilot used public CPU starts 22901 and 24600–24603; the GPU gate below uses neither. It includes both public controls and four team-authored compositions. A safety improvement here is not a submission score prediction.
+The `aligned` arm uses pure v22.3 (no selector) and only enables its existing `TRAY_ALIGN` switch in the evaluator. It prefers closing the fingers along the tray's long side when carrying a nut or washer. The v22.1 pilot used public CPU starts 22901 and 24600–24603; the GPU gate below uses neither. It includes both public controls and four team-authored compositions. A safety improvement here is not a submission score prediction.
 
 ```sh
 RC_SAFETY_STOP=enforce modal run -m experiments.composition.evaluate \
-  --split alignment --start 24800 --seeds 8 --arms pure,aligned --out runs/v221-alignment.jsonl
-python3 -m experiments.composition.report runs/v221-alignment.jsonl \
+  --split alignment --start 24800 --seeds 8 --arms pure,aligned --out runs/v223-alignment.jsonl
+python3 -m experiments.composition.report runs/v223-alignment.jsonl \
   --split alignment --start 24800 --seeds 8
 ```

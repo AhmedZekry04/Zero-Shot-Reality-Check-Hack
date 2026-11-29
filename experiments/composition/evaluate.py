@@ -27,11 +27,11 @@ image = (modal.Image.from_registry(IMAGE).dockerfile_commands("ENTRYPOINT []")
                "PYTHONPATH": "/submission:/opt/rc-eval", "RC_WEIGHTS_DIR": "/artifacts/v171/pure/weights"})
          .add_local_dir(ENGINE / "rc_engine", "/opt/rc-eval/rc_engine", ignore=["**/__pycache__"])
          .add_local_dir(ROOT, "/submission", ignore=[".git", "runs", "**/__pycache__", "weights"]))
-BASE = "173c50aea1f9561dd56285744c78b309537f8bb7"
+BASE = "ab7b0306e385c6bed990dbf2ae44159b96706557"
 WORKERS = int(os.environ.get("RC_WORKERS", "12"))
 if not 1 <= WORKERS <= 12:
     raise ValueError("RC_WORKERS must be 1–12")
-app = modal.App(os.environ.get("RC_APP", "devin-v221-composition"), image=image)
+app = modal.App(os.environ.get("RC_APP", "devin-v223-composition"), image=image)
 artifacts = modal.Volume.from_name("zeroshot-eval-artifacts")
 
 
@@ -47,8 +47,8 @@ def verify(assembly_file, weights, learned):
             tree.update(p.relative_to(engine).as_posix().encode() + b"\0" + digest(p))
     if tree.hexdigest() != ENGINE_DIGEST:
         raise ValueError("not the pinned engine and assets")
-    if digest(Path(assembly_file)).hex() != "8f20b2d77fdd968ee20f1fd235d849c5e7a683c7a92f73347cc3462bae492af2":
-        raise ValueError("not the pinned v22.1 controller with the plan hook")
+    if digest(Path(assembly_file)).hex() != "6d181d9628c9bd48c034f38dcdda65ab7429407419cd7eebce81e66a65b82c64":
+        raise ValueError("not the pinned v22.3 controller with the plan hook")
     root = Path(weights)
     h = hashlib.sha256()
     for p in sorted(root.rglob("*")):
