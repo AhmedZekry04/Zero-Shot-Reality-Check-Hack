@@ -1,63 +1,27 @@
-# Reality Check policy starter
+# Team Zero-Shot · Reality Check
 
-Copy this folder into a new public GitHub repository; it becomes your policy
-project. Rules and limits are in [`contestants/RULES.md`](../contestants/RULES.md),
-the full submission guide in [`contestants/SUBMIT.md`](../contestants/SUBMIT.md)
-and the HTTP contract in [`docs/api.md`](../docs/api.md).
+A UR12e has a bolt, a nut and two destinations. “The nut must wait for the bolt” and “the bolt must wait for the nut” describe the same finished bench, but require different actions. **Guarded v22.3**, the default on `main`, uses cameras to find the parts, language to order the placements, and scripted skills to move the arm.
 
-Judging runs your policy in the published image with no internet access. Use its installed packages
-or permissible pure-Python code included in your repository; requirements files do not install new
-dependencies. Load all model files from the mounted `/weights` snapshot. See the
-[image package list](../contestants/KNOWN-ISSUES.md#packages) and
-[submission guide](../contestants/SUBMIT.md#import-paths-working-directory-and-the-sandbox).
+**[Run the policy](docs/GUIDE.md#run-the-policy) · [Watch both demonstrations](docs/GUIDE.md#watch-the-order-change) · [Build on it](docs/GUIDE.md#build-on-it) · [See the evidence](docs/GUIDE.md#what-the-tests-establish)**
 
-## The path
-
-1. **Edit `policy/example.py`.** `load()` reads your model from `/weights`
-   (your Hugging Face snapshot, mounted read-only); `act(obs)` returns one
-   action per control step. `manifest.json` names the class:
-   `"entry_point": "policy.example:ExamplePolicy"`.
-2. **Upload your weights** to your own public, ungated Hugging Face model repo (safetensors
-   recommended; no archives). Gated repos cannot be submitted. Upload pretrained weights even when unchanged.
-   Everything `load()` reads goes in that one repo; the
-   repo root is `/weights` and several models go in subfolders (`/weights/<subfolder>`,
-   [your model](../contestants/SUBMIT.md#your-model)). Every judged run downloads the
-   pinned commit again, so keep the repo public and the commit intact until results
-   are final. To try the
-   flow before you have a model, `python3 scripts/make_example_weights.py OUT_DIR`
-   writes a checkpoint the example loads (standard library only; no torch needed);
-   practice runs it with `--weights-dir OUT_DIR` and no `--model`.
-3. **Test locally.** `python3 scripts/selftest.py --weights DIR` (your model snapshot) must end with
-   `ALL PASS`: it runs your `load()` and `act()` on a real step-0 observation. `CONTRACT ONLY: …`
-   means they did not run here, and says why and what to do; `FAILED: …` names the first failed check.
-   Optional: run your real model on the public tasks with the practice tool
-   ([PRACTICE.md](../contestants/PRACTICE.md)).
-4. **Push and submit.** Push to public GitHub, then submit the repository URL,
-   a branch, tag or commit, and the model link in the dashboard
-   ([SUBMIT.md, Steps](../contestants/SUBMIT.md#steps)).
-
-Never commit weights; `.gitignore` already excludes common checkpoint files.
-
-## What is in here
-
-| Path | What it is |
+| Bolt first | Nut first |
 |---|---|
-| `policy/example.py` | The policy you edit: a tiny linear model loaded from `/weights/model.safetensors` |
-| `manifest.json` | `contract`, `schema_version` and `entry_point`. The model link you submit in the dashboard selects the model |
-| `scripts/selftest.py` | Checks the manifest, your entry point and the HTTP contract; never downloads a model |
-| `scripts/make_example_weights.py` | Writes the example checkpoint |
-| `scripts/sample_obs/` | The six step-0 current and goal JPEGs the self-test sends to your `act()` |
-| `rc_sdk/` | Serves `/healthz`, `/readyz` and `/act` around your `Policy` class. Keep it; judging uses the image's own copy |
-| `examples/` | Optional alternatives, below |
+| [![Bolt-first simulation preview](docs/demos/bolt-first.gif)](docs/demos/bolt-first.mp4?raw=true) | [![Nut-first simulation preview](docs/demos/nut-first.gif)](docs/demos/nut-first.mp4?raw=true) |
+| [Full MP4](docs/demos/bolt-first.mp4?raw=true) · [Run record](docs/demos/bolt-first.json) | [Full MP4](docs/demos/nut-first.mp4?raw=true) · [Run record](docs/demos/nut-first.json) |
 
-## Optional
+Both clips use the same initial physics state. The previews are accelerated; the full videos show camera observations at simulation time. These are **team-authored simulations**, not hidden tasks or real-arm footage.
 
-- **Serve HTTP yourself.** Set `entry_point` to a program (`"serve.py"`) that
-  listens on `0.0.0.0:$RC_POLICY_PORT` and implements the contract. Copy both
-  files of `examples/server_fastapi/` or `examples/server_stdlib/` to the
-  repository root. The self-test starts both examples and checks them.
-- **LeRobot SmolVLA.** `examples/smolvla/smolvla.py` wraps `lerobot/smolvla_base`.
-  Copy it to `policy/` and set `entry_point` to
-  `policy.smolvla:ExamplePolicy`.
+## Start here
 
-The examples show the contract; they are not score baselines.
+| If you want to… | Open |
+|---|---|
+| Run the released policy offline | [Weights, Docker and self-test](docs/GUIDE.md#run-the-policy). The release adapter is separate from Git; the perception snapshot alone is not enough. |
+| Understand a decision | [Walk through one instruction](docs/GUIDE.md#from-instruction-to-motion), then read [clause repair](policy/repair.py) and the [order gate](policy/precedence.py). |
+| Change motion or perception | [Assembly controller](policy/assembly.py), [motion skills](policy/skills.py), [inventory models](policy/perc_net.py). |
+| Extend or retrain the order model | [Training recipe](docs/GUIDE.md#train-a-new-order-adapter), [data generator](training/order/data.py), [tests](tests/). |
+| Recreate the videos | [Replay commands](docs/GUIDE.md#record-a-replay), [task definitions](docs/demos/packs/order.json), [recorder](tools/record_demo.py). |
+| Explore the original starter | [Server and VLA examples](examples/), [BC training](tools/train_bc.py), [scripted expert](tools/expert.py), [SDK](rc_sdk/). These are not the default policy. |
+
+On the final **32 matched proxy starts**, the guarded policy completed **28** under judge settings versus **20** for pure v22.3; with force stops enforced, it completed **23** versus **16**. It still triggered six strict stops. [Full comparison and limitations](docs/GUIDE.md#what-the-tests-establish).
+
+`main` is the contributor release. The [tested policy source](https://github.com/AhmedZekry04/Zero-Shot-Reality-Check-Hack/commit/8c37e3701435ebea01f9c42fc2b65ffffc8e4410) and [pure v22.3](https://github.com/AhmedZekry04/Zero-Shot-Reality-Check-Hack/commit/ab7b0306e385c6bed990dbf2ae44159b96706557) are pinned separately. Publishing here is not a competition submission.

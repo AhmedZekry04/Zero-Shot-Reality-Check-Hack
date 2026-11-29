@@ -1,0 +1,17 @@
+{
+  "task": "pf_fasteners_1",
+  "seed": 33272,
+  "initial_state": "942b77858a26e9391d6450c2ccd3abcebb89704e98b7be899ffdf653838b5c6d",
+  "instruction": "Fit the bolt in the matching hole and seat the nut in its matching pocket. The bolt must wait for the nut.",
+  "entry_point": "policy.precedence:Guarded",
+  "steps": 397,
+  "end": "success",
+  "score": 78.83156152340763,
+  "act_seconds": 4.694258834948414,
+  "safety": "enforce",
+  "peaks": {
+    "tcp_force_n": 96.6318047662119,
+    "momentum_kg_m_s": 5.4290628179336355,
+    "power_w": 44.59510340714109
+  }
+}

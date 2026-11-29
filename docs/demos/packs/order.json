@@ -1,0 +1,149 @@
+{
+  "pack": "guarded-fastener-order-demo",
+  "tasks": [
+    {
+      "task_id": "pf_fasteners_0",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [
+        {
+          "id": "piece0",
+          "part": "bolt_m24x70",
+          "spawn": {
+            "xy": [
+              0.7,
+              -0.23
+            ],
+            "jitter": [
+              0.018,
+              0.018
+            ],
+            "yaw_jitter_deg": 100,
+            "pose": {
+              "lying": 6,
+              "leaning": 2,
+              "standing": 2
+            }
+          }
+        },
+        {
+          "id": "piece1",
+          "part": "nut_m36",
+          "spawn": {
+            "xy": [
+              0.86,
+              -0.1
+            ],
+            "jitter": [
+              0.018,
+              0.018
+            ],
+            "yaw_jitter_deg": 100,
+            "pose": {
+              "lying": 7,
+              "on_edge": 3
+            }
+          }
+        }
+      ],
+      "goals": [
+        {
+          "part": "piece0",
+          "seat": "bore_m24"
+        },
+        {
+          "part": "piece1",
+          "seat": "hex_m36"
+        }
+      ],
+      "ordered": true,
+      "spawn_swap": true,
+      "instructions": [
+        "Fit the bolt in the matching hole; seat the nut in its matching pocket. Between the two placements, do the bolt one ahead of the nut one.",
+        "Fit the bolt in the matching hole and seat the nut in its matching pocket. The nut must wait for the bolt.",
+        "Fit the bolt in the matching hole. Also, seat the nut in its matching pocket. Start with the bolt, not the nut."
+      ],
+      "decoys": [],
+      "clutter": [
+        {
+          "part": "washer_m12"
+        },
+        {
+          "part": "nut_m16"
+        }
+      ]
+    },
+    {
+      "task_id": "pf_fasteners_1",
+      "kind": "tabletop",
+      "visibility": "public",
+      "parts": [
+        {
+          "id": "piece0",
+          "part": "bolt_m24x70",
+          "spawn": {
+            "xy": [
+              0.7,
+              -0.23
+            ],
+            "jitter": [
+              0.018,
+              0.018
+            ],
+            "yaw_jitter_deg": 100,
+            "pose": {
+              "lying": 6,
+              "leaning": 2,
+              "standing": 2
+            }
+          }
+        },
+        {
+          "id": "piece1",
+          "part": "nut_m36",
+          "spawn": {
+            "xy": [
+              0.86,
+              -0.1
+            ],
+            "jitter": [
+              0.018,
+              0.018
+            ],
+            "yaw_jitter_deg": 100,
+            "pose": {
+              "lying": 7,
+              "on_edge": 3
+            }
+          }
+        }
+      ],
+      "goals": [
+        {
+          "part": "piece1",
+          "seat": "hex_m36"
+        },
+        {
+          "part": "piece0",
+          "seat": "bore_m24"
+        }
+      ],
+      "ordered": true,
+      "spawn_swap": true,
+      "instructions": [
+        "Fit the bolt in the matching hole; seat the nut in its matching pocket. Between the two placements, do the nut one ahead of the bolt one.",
+        "Fit the bolt in the matching hole and seat the nut in its matching pocket. The bolt must wait for the nut.",
+        "Fit the bolt in the matching hole. Also, seat the nut in its matching pocket. Start with the nut, not the bolt."
+      ],
+      "decoys": [],
+      "clutter": [
+        {
+          "part": "washer_m12"
+        },
+        {
+          "part": "nut_m16"
+        }
+      ]
+    }
+  ]
+}
