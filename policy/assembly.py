@@ -743,6 +743,19 @@ class AssemblyPlanner(CameraPlanner):
     def _plan(self, *args, **kwargs):
         return parse_instruction(*args, **kwargs)
 
+    def _priority(self, text, parsed, scheduled):
+        return scheduled
+
+    def _schedule(self, obs, steps):
+        public_unordered = obs.get("task_id") == "bolt_and_nut_to_fixture"
+        unordered = public_unordered or (not TEXT_ORDER and not ORDER_WORDS.search(obs["instruction"]))
+        scheduled = steps
+        if unordered and len(steps) > 1:
+            def insertion(s):
+                return s.part_id.startswith("bolt_") and s.target_seat_id.startswith("bore_") and not s.on_part_id
+            scheduled = [s for s in steps if not insertion(s)] + [s for s in steps if insertion(s)]
+        return scheduled if public_unordered else self._priority(obs["instruction"], steps, scheduled)
+
     def __init__(self, perception):
         super().__init__(None)
         self.perception = perception
@@ -1273,14 +1286,7 @@ class AssemblyPlanner(CameraPlanner):
         if not steps:
             self._stop("no_reliable_plan")
             return
-        # Keep the instruction's order: an ordered task need not use an order word. Only the public task documented as
-        # unordered gets its bolt insertions moved last.
-        unordered = obs.get("task_id") == "bolt_and_nut_to_fixture" or (
-            not TEXT_ORDER and not ORDER_WORDS.search(obs["instruction"]))
-        if unordered and len(steps) > 1:
-            def insertion(s):
-                return s.part_id.startswith("bolt_") and s.target_seat_id.startswith("bore_") and not s.on_part_id
-            steps = [s for s in steps if not insertion(s)] + [s for s in steps if insertion(s)]
+        steps = self._schedule(obs, steps)
         prior, placed = {}, {}
         first_seen = {k: np.asarray(p.part.position, float) for k, p in current.items()}
         _set_j6(False)
