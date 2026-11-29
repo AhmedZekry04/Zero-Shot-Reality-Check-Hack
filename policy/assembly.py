@@ -59,16 +59,19 @@ TIP_H_RETRY = float(__import__("os").environ.get("ZS_TIP_H_RETRY", "0.92"))  # >
 TIP_RESIZE = __import__("os").environ.get("ZS_TIP_RESIZE", "1") == "1"  # a tipped nut's flat reading picks its pocket
 EXPLICIT_SIZE = re.compile(r"\bm\s?\d{2}\b|\d+\s?mm\b", re.I)
 STAND_CLEAR = __import__("os").environ.get("ZS_STAND_CLEAR", "1") == "1"  # keep a low palm off the fixture block
-CARRY_RETRY = __import__("os").environ.get("ZS_CARRY_RETRY", "0") == "1"  # a stalled carry hover retries the next yaw
+CARRY_RETRY = __import__("os").environ.get("ZS_CARRY_RETRY", "1") == "1"  # a stalled carry hover retries the next yaw
 # The episode ends the moment every goal is met, so a plan that has run out while the episode goes on left something
 # unplaced. ZS_RECOVER=1: re-survey and redo the bolt-into-hole steps whose bolt now lies on the bench (released beside
 # the hole and toppled off the block, lost after a lay-down, dropped by a timed-out carry), while at most
 # ZS_RECOVER_BY steps have been used (a regrasp + insertion takes ~350-450 of the 1200).
-RECOVER = __import__("os").environ.get("ZS_RECOVER", "0") == "1"
+RECOVER = __import__("os").environ.get("ZS_RECOVER", "1") == "1"
 # A bolt standing on its head that goes into a hole: a top grasp would have to turn it 180 deg (no carry yaw is safe:
 # waypoint_timeout or a carry exception, c_hole_* 9402/9414 every size and profile). ZS_STAND_TIP=1: push it over
 # first (_tip_bolt, as after a lay-down) and take it as a lying bolt.
-STAND_TIP = __import__("os").environ.get("ZS_STAND_TIP", "0") == "1"
+STAND_TIP = __import__("os").environ.get("ZS_STAND_TIP", "1") == "1"
+# A leaning bolt laid down but not found by the survey after it (missing_after_lay_down, e.g. M30 laid at x ~0.45):
+# ZS_LAY_FIND=1 takes the nearest bolt to the predicted landing, else the predicted pose itself.
+LAY_FIND = __import__("os").environ.get("ZS_LAY_FIND", "0") == "1"
 RECOVER_BY = int(__import__("os").environ.get("ZS_RECOVER_BY", "780"))
 STEP_RESET = __import__("os").environ.get("ZS_STEP_RESET", "1") == "1"  # palm back to survey pose between steps if tilted
 NEAR_BENCH = __import__("os").environ.get("ZS_NEAR_BENCH", "1") == "1"  # survey keeps parts at x 0.36-0.48 (WORKSPACE drops them)
@@ -512,7 +515,7 @@ def _destination(step, item, seats, support, fixture, grasp_axis):
 PUBLIC_V12 = __import__("os").environ.get("ZS_PUBLIC_V12", "1") == "1"
 _PUBLIC_V12_SWITCHES = {"SERVO": False, "HEX_EASE": False, "TIP_H_RETRY": 0.0, "TIP_RESIZE": False, "TIP_RECENTER": False,
                         "STEP_RESET": False, "CARRY_SIM": "", "J6_STEP": 0.0, "HELD_TILT_MAX": 0.0,
-                        "DROP_TIP": None, "CARRY_RETRY": False, "STAND_TIP": False, "RECOVER": False}
+                        "DROP_TIP": None, "CARRY_RETRY": False, "STAND_TIP": False, "RECOVER": False, "LAY_FIND": False}
 _DEFAULT_SWITCHES = {}
 
 
@@ -1167,7 +1170,27 @@ class AssemblyPlanner(CameraPlanner):
                         current = _usable(_combine(learned, measured).values())
                 except WaypointTimeout:
                     self._note("lay_down_timeout")
+                before = part
                 part = predicted or current.get(step.part_id)
+                if (LAY_FIND and part is None and before is not None and before.part.part_id in BOLT_DIMS
+                        and step.target_seat_id.startswith("bore")):
+                    # not seen from the survey view (a bolt laid down at x ~0.45 is at the edge of it): the landing is
+                    # predictable to ~3 mm (head + (backoff - 0.66 length) along `away`); the pre-grasp hover re-measures
+                    dia, length, head_h, _ = BOLT_DIMS[before.part.part_id]
+                    away = np.array([lean[1][0], lean[1][1], 0.0])
+                    away /= max(np.linalg.norm(away), 1e-9)
+                    xy = np.asarray(lean[0], float)[:2] + (LAY_BACKOFF - LAY_LAND_FRAC * (length + head_h) / 1000) * away[:2]
+                    near = [(np.linalg.norm(np.asarray(p.part.position, float)[:2] - xy), p) for k, p in current.items()
+                            if k.startswith("bolt_") and k not in placed]
+                    near = [n for n in near if n[0] < 0.05]
+                    if near:
+                        p = min(near, key=lambda n: n[0])[1]
+                        part = replace(p, part=replace(p.part, part_id=step.part_id))
+                    else:
+                        part = replace(before, axis=away, part=replace(
+                            before.part, position=(float(xy[0]), float(xy[1]), TABLE_Z + dia / 2000)))
+                    print(f"[zs] lay_find {'nearest' if near else 'predicted'} at={np.round(part.part.position, 3).tolist()}",
+                          flush=True)
                 if DIAG and part is not None:
                     print(f"[diag] after lay_down pos={np.round(part.part.position, 3).tolist()} "
                           f"axis={None if part.axis is None else np.round(part.axis, 2).tolist()}", flush=True)
@@ -1408,6 +1431,10 @@ class AssemblyPlanner(CameraPlanner):
                     try:
                         obs, center, retry_part, reason = yield from self._try_step(obs, step, part, None, seats, attempt)
                     except (OSError, KeyError, ValueError, WaypointTimeout):
+                        if DIAG:
+                            import traceback
+                            print("[diag] recover exception " + traceback.format_exc()[-900:].replace("\n", " | "),
+                                  flush=True)
                         try:
                             obs = yield from self._abandon(obs)
                         except WaypointTimeout:
@@ -1591,7 +1618,7 @@ class AssemblyPlanner(CameraPlanner):
                 (x[2] for x in replays if not any(x[2] is y[2] for y in safe)), key=lambda o: -o[0])
             if DIAG:
                 print(f"[diag] carry sim " + " ".join(f"{n}/{m:.3f}" for n, m, _ in replays)
-                      + f" pick={[x[2] is best for x in replays].index(True)}", flush=True)
+                      + f" pick={next((i for i, x in enumerate(replays) if x[2] is best), -1)}", flush=True)
         else:
             ranking = sorted(options, key=lambda o: -o[0])
         _, offset, rotation, hover = best
