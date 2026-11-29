@@ -100,7 +100,7 @@ def evaluate_rep(task, seed, entry, weights, max_steps=1200, env=""):
             load_packs(mock_dir, catalog)
         except Exception as exc:  # public tasks still run
             print(f"[harness] mock pack not loaded: {exc}", file=sys.stderr)
-    out = {"task": task, "seed": seed, "entry": entry, "env": env, "weights": weights}
+    out = {"task": task, "seed": seed, "entry": entry, "env": env, "weights": weights, "max_steps": max_steps}
     try:
         import torch
         out["gpu"] = torch.cuda.get_device_name(0)

@@ -6,7 +6,7 @@ from infra.paired_report import compare
 class PairedReportTest(unittest.TestCase):
     def setUp(self):
         self.rows = [
-            dict(task="bolt", seed=s, weights=arm, entry="policy:Policy", gpu="L4", env="",
+            dict(task="bolt", seed=s, weights=arm, entry="policy:Policy", gpu="L4", env="", max_steps=1200,
                  success=ok, quality=.9 if ok else None, steps=200 if ok else 1200,
                  score=90 if ok else 2, end_reason="success" if ok else "step_limit")
             for s in (9000, 9001) for arm in ("pure", "trained") for ok in [s == 9000 or arm == "trained"]
@@ -23,6 +23,8 @@ class PairedReportTest(unittest.TestCase):
 
     def test_invalid_matrix(self):
         for rows in (self.rows[1:], self.rows + self.rows[:1],
+                     self.rows[1:] + [{**self.rows[0], "max_steps": 600}],
+                     self.rows[1:] + [{k: v for k, v in self.rows[0].items() if k != "max_steps"}],
                      self.rows[1:] + [{**self.rows[0], "gpu": "T4"}],
                      self.rows[1:] + [{**self.rows[0], "error": "no weights"}]):
             with self.subTest(), self.assertRaises(ValueError):

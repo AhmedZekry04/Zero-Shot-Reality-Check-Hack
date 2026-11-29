@@ -22,7 +22,9 @@ def compare(rows, tasks, seeds, pure, candidate):
             raise ValueError(f"invalid repetition: {k}")
         if r["success"] != (r["end_reason"] == "success"):
             raise ValueError(f"inconsistent end reason: {k}")
-        configs.add((r["entry"], r["env"], r["gpu"]))
+        if type(r.get("max_steps")) is not int or r["max_steps"] <= 0:
+            raise ValueError(f"missing or invalid step budget: {k}")
+        configs.add((r["entry"], r["env"], r["gpu"], r["max_steps"]))
         pairs[k] = r
     if (missing := expected - pairs.keys()) or len(configs) != 1:
         raise ValueError(f"{len(missing)} missing runs; configurations: {configs}")
@@ -70,7 +72,7 @@ if __name__ == "__main__":
     report = compare(rows, args.tasks.split(","), range(args.seeds[0], args.seeds[1] + 1), args.pure, args.candidate)
     if args.csv:
         with open(args.csv, "w", newline="") as f:
-            writer = csv.DictWriter(f, ["task", "seed", "weights", "gpu", "success", "score", "quality", "steps",
+            writer = csv.DictWriter(f, ["task", "seed", "weights", "gpu", "max_steps", "success", "score", "quality", "steps",
                                         "end_reason"], extrasaction="ignore")
             writer.writeheader()
             writer.writerows(sorted(rows, key=lambda r: (r["task"], r["seed"], r["weights"])))
