@@ -21,7 +21,8 @@ CHUNK = 16
 SIZE = 224
 MAX_STEP = 0.05
 GOAL_KEYS = tuple(f"observation.images.goal_{cam}" for cam in CAMS)
-HEAVY = ("_then_", "washer_on_bolt")
+HEAVY = ("_then_", "washer_on_bolt", "bore_m30", "hex_m30", "m16b_bore")
+WEAK = ("m24n_hex_m24", "nut_bolt_then_tray", "small_bolt_then_nut")
 
 
 def square(image):
@@ -158,7 +159,7 @@ def frame_weights(index, split):
     for name in set(index["variant"]):
         mask = (variant == name) & (w > 0)
         if mask.any():
-            w[mask] = (1.5 if any(h in name for h in HEAVY) else 1.0) / mask.sum()
+            w[mask] = (2.0 if any(h in name for h in WEAK) else 1.5 if any(h in name for h in HEAVY) else 1.0) / mask.sum()
     return w / w.sum()
 
 
