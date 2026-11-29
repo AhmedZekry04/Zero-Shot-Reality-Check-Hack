@@ -370,22 +370,55 @@ The corrected no-oracle policy completed **22/24** runs (91.7%; mean score 90.12
 | 9118 | 87.89 / yes (491) | — | 104.71 / yes (153) | — |
 | 9119 | 103.37 / yes (168) | — | 103.45 / yes (167) | — |
 
+Per-repetition policy `/act` latency and total time:
+
+| Seed | p95 (ms) | Total (s) |
+|---:|---:|---:|
+| 9000 | 9.4 | 3.638 |
+| 9001 | 134.3 | 2.883 |
+| 9002 | 6.2 | 6.038 |
+| 9003 | 88.7 | 1.826 |
+| 9100 | 6.3 | 2.526 |
+| 9101 | 17.4 | 2.803 |
+| 9102 | 10.8 | 3.181 |
+| 9103 | 151.6 | 3.621 |
+| 9104 | 10.8 | 4.451 |
+| 9105 | 163.6 | 3.093 |
+| 9106 | 6.6 | 5.682 |
+| 9107 | 8.7 | 3.723 |
+| 9108 | 4.5 | 2.548 |
+| 9109 | 6.9 | 2.862 |
+| 9110 | 8.4 | 3.041 |
+| 9111 | 88.3 | 1.873 |
+| 9112 | 9.2 | 3.103 |
+| 9113 | 156.0 | 3.092 |
+| 9114 | 11.0 | 3.119 |
+| 9115 | 8.8 | 3.566 |
+| 9116 | 8.9 | 3.831 |
+| 9117 | 145.7 | 2.791 |
+| 9118 | 8.7 | 4.093 |
+| 9119 | 13.8 | 3.928 |
+
 Across 8,089 policy calls, cumulative `/act` time was 81.31 s; mean per-run p95 latency was 45.2 ms (maximum per-run p95 163.6 ms). Each repetition stayed within the 90 s cumulative act budget. Four local v13 workers evaluated six seeds each; the maximum worker wall time was 970.23 s, and summed worker wall time was 3,137.01 s. The expert comparison was reused from the identical-seed v13 run (27.99 s). No Modal resources or external compute charges were used for this evaluation.
 
 Per-run result and evaluator-only diagnostic artifacts are under `/home/ubuntu/perception-v1-evidence/milestone2/oracle_debug/full-perception-24/worker-{0,1,2,3}/policy-run/result.json`, `diagnostics.jsonl`, `bolt_to_tray.policy.log`, and `engine.log`. The same-seed expert rows are in `/home/ubuntu/perception-v1-evidence/milestone2/bolt_to_tray_policy_vs_expert.json`. The diagnostic stream remained evaluator-side; no oracle fields were enabled for this full-perception run.
 
 ### Conditional evaluations
 
-Because the full-perception completion rate exceeded 50%, the policy and expert were also run on the same 24 seeds for `bolt_and_nut_to_fixture` and all six mock-pack tasks. The privileged expert results completed in 245.91 s:
+Because the full-perception `bolt_to_tray` completion rate exceeded 50%, the policy and privileged expert were also run on the same 24 seeds (9100–9119 + 9000–9003) for `bolt_and_nut_to_fixture` and all six mock-pack tasks. All seven policy runs finished using local v13 Docker workers; all expert runs finished in 245.91 s.
 
-| Task | Expert completion | Mean score |
-|---|---:|---:|
-| `bolt_and_nut_to_fixture` | 11/24 | 39.34 |
-| `mock_m24_hole_decoy` | 18/24 | 64.30 |
-| `mock_m36_then_m24` | 24/24 | 80.41 |
-| `mock_washer_over_hole` | 24/24 | 99.74 |
-| `mock_washer_on_standing_bolt` | 24/24 | 89.18 |
-| `mock_bolt_on_washer` | 9/24 | 30.13 |
-| `mock_bolt_standing_tray` | 24/24 | 90.79 |
+| Task | Policy completion / mean score | Expert completion / mean score | Policy failure stage counts | Mean episode p95 / max p95 | Policy wall |
+|---|---:|---:|---|---:|---:|
+| `bolt_and_nut_to_fixture` | 0/24 / 0.44 | 11/24 / 39.34 | no_grasp 24 | 11.96 / 15.30 ms | 15,989 s |
+| `mock_m24_hole_decoy` | 0/24 / 0.93 | 18/24 / 64.30 | no_grasp 15; dropped 9 | 12.28 / 15.20 ms | 15,810 s |
+| `mock_m36_then_m24` | 0/24 / 1.39 | 24/24 / 80.41 | no_grasp 22; protocol_error 2 | 28.08 / 373.30 ms | 14,622 s |
+| `mock_washer_over_hole` | 0/24 / 3.21 | 24/24 / 99.74 | dropped 24 | 12.52 / 15.40 ms | 15,588 s |
+| `mock_washer_on_standing_bolt` | 0/24 / 0.00 | 24/24 / 89.18 | no_grasp 24 | 12.52 / 15.30 ms | 15,603 s |
+| `mock_bolt_on_washer` | 0/24 / 1.26 | 9/24 / 30.13 | no_grasp 24 | 12.15 / 14.30 ms | 15,838 s |
+| `mock_bolt_standing_tray` | 23/24 / 86.39 | 24/24 / 90.79 | dropped 1; complete 23 | 17.58 / 20.40 ms | 5,510 s |
 
-The expert per-seed results are in `/home/ubuntu/perception-v1-evidence/milestone2/conditional/expert-results.json`. The first policy launch attempt for mock tasks omitted `--task-packs` and the engine rejected those task IDs as unknown; the runner was corrected to load `/submission/infra/mock_tasks`, and the six mock runs were restarted. The corrected policy evaluation workers and their result/log artifacts are under `/home/ubuntu/perception-v1-evidence/milestone2/conditional/`; per-task scores and diagnostics will be appended after these runs complete.
+Across the conditional pack, the policy completed 23/168 episodes versus 134/168 for the expert. Target-level diagnostics show the failure modes more precisely: `bolt_and_nut_to_fixture` grasped and picked up 7 target-parts, then dropped all 7; `mock_m24_hole_decoy` grasped/picked up 9 and dropped all 9; `mock_m36_then_m24` had 24 target grasps, 22 pickups and 21 drops, with no placements; `mock_washer_over_hole` grasped/picked up and then dropped all 24 washers; `mock_washer_on_standing_bolt` did not grasp any washer; `mock_bolt_on_washer` grasped/picked up and then dropped the bolt in all 24 episodes; and `mock_bolt_standing_tray` placed 23 of 24 bolts. The two `mock_m36_then_m24` protocol errors occurred at seeds 9107 and 9112 after 102 and 98 steps; they were not further diagnosed. All other listed episodes ended at the 1,200-step cap.
+
+Episodes generally used 1,200 `/act` calls; exceptions were the two early `mock_m36_then_m24` protocol errors (98/102 calls) and the completed `mock_bolt_standing_tray` episodes. Average per-run p95 is the mean of episode p95 values. The longest local policy worker wall time was 15,989 s (about 4.44 h). No Modal app was used, so no Modal charge was incurred; local host compute cost was not separately measured. The mock runs' first launch attempt omitted `--task-packs`, and the engine rejected the mock task IDs as unknown. The runner was corrected to load `/submission/infra/mock_tasks`, and all six mock tasks then finished their 24-seed evaluations.
+
+Per-seed expert results are in `/home/ubuntu/perception-v1-evidence/milestone2/conditional/expert-results.json`. Policy `result.json`, `diagnostics.jsonl`, policy logs, and engine logs are under `/home/ubuntu/perception-v1-evidence/milestone2/conditional/<task>/policy-run/`. All conditional Docker workers exited after completion.
