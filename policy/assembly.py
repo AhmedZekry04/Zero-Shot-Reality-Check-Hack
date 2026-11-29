@@ -719,6 +719,8 @@ def _straighten_segments(self, obs, step, part, offset, rotation):
 # tip-over) run at the pre-v20 speed caps. At the v20 caps a lay-down flung the bolt ~30 cm (bolt_and_nut_to_fixture
 # 9001: missing_after_lay_down; the old caps placed it). Every other move keeps the fast caps.
 CONTACT_SLOW = __import__("os").environ.get("ZS_CONTACT_SLOW", "1") == "1"
+SEGMENT_STRAIGHTEN = __import__("os").environ.get("ZS_SEGMENT_STRAIGHTEN", "1") == "1"
+STAND_SLOW = __import__("os").environ.get("ZS_STAND_SLOW", "0") == "1"  # standing placements at the pre-v20 caps  # FranksBranch M16 straightening
 EMPTY_BOLT_GRIP = float(__import__("os").environ.get("ZS_EMPTY_BOLT_GRIP", "0.2"))  # a held bolt shank reads >= 0.5
 _SLOW_CAPS = {"LINEAR_STEP": 0.015, "ANGULAR_STEP": 0.045, "JOINT_STEP": 0.025, "FLANGE_SPEED_CAP": 0.40,
               "J6_STEP": 0.0, "J45_STEP": 0.0}
@@ -1577,7 +1579,8 @@ class AssemblyPlanner(CameraPlanner):
             failed = False
             for attempt in range(4):
                 try:
-                    obs, center, retry_part, reason = yield from self._try_step(obs, step, part, support, seats, attempt)
+                    obs, center, retry_part, reason = yield from (_slow(self._try_step(obs, step, part, support, seats, attempt))
+                                                                     if (step.pose and STAND_SLOW) else self._try_step(obs, step, part, support, seats, attempt))
                 except (OSError, KeyError, ValueError) as exc:
                     if DIAG:
                         import traceback
@@ -1660,7 +1663,8 @@ class AssemblyPlanner(CameraPlanner):
                 _set_j6(J6_KINDS != "tray")
                 for attempt in range(3):
                     try:
-                        obs, center, retry_part, reason = yield from self._try_step(obs, step, part, None, seats, attempt)
+                        obs, center, retry_part, reason = yield from (_slow(self._try_step(obs, step, part, None, seats, attempt))
+                                                                         if (step.pose and STAND_SLOW) else self._try_step(obs, step, part, None, seats, attempt))
                     except (OSError, KeyError, ValueError, WaypointTimeout):
                         if DIAG:
                             import traceback
@@ -1848,7 +1852,8 @@ class AssemblyPlanner(CameraPlanner):
         finally:
             if saved_caps:
                 globals().update(saved_caps)
-        if obs["proprio"]["gripper"] <= (EMPTY_BOLT_GRIP if part.part.kind == "bolt" else 0.02):
+        if obs["proprio"]["gripper"] <= (EMPTY_BOLT_GRIP if (part.part.kind == "bolt" and step.target_seat_id.startswith("bore"))
+                                          else 0.02):  # bore bolts only: a standing-tray grasp reads lower (false empty)
             return obs, None, part, "empty_grasp"
         if bore_bolt:
             self._probe(obs, "lifted")
@@ -2043,7 +2048,7 @@ class AssemblyPlanner(CameraPlanner):
                               hold=HELD_SETTLE + (J45_SETTLE if J45_STEP > JOINT_STEP else 0))
             self._probe(obs, "pause")
             if HELD_TILT:
-                if step.part_id == "bolt_m16x50" and step.target_seat_id == "bore_m16" and not step.on_part_id:
+                if SEGMENT_STRAIGHTEN and step.part_id == "bolt_m16x50" and step.target_seat_id == "bore_m16" and not step.on_part_id:
                     obs, offset, rotation = yield from _straighten_segments(self, obs, step, part, offset, rotation)
                 else:
                     offset, rotation = self._held_offset(obs, step, part, offset, rotation)
