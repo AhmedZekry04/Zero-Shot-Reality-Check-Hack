@@ -48,6 +48,8 @@ CONFIRM = {
                           ["Put the larger nut in the tray.", "Move the M36 nut to the tray."]),
 }
 
+ALIGN_GATE = (*CONTROLS, "g_bolt_then_washer_tray", "c_two_nuts_pocket_tray", "c_tray_then_pocket", "c_larger_nut_tray")
+
 
 def pack():
     tasks = []

@@ -2,7 +2,7 @@ from itertools import product
 from unittest import TestCase
 
 from .report import report
-from .suite import CONFIRM
+from .suite import ALIGN_GATE, CONFIRM
 
 
 class TestReport(TestCase):
@@ -29,3 +29,9 @@ class TestReport(TestCase):
         for rows in (self.rows[1:], self.rows + self.rows[:1]):
             with self.assertRaises(ValueError):
                 report(rows, 4, 1, "confirm")
+
+    def test_alignment_gate_requires_strict_pairs(self):
+        rows = [dict(self.rows[0], task=t, arm=a, safety="enforce") for t, a in product(ALIGN_GATE, ("pure", "aligned"))]
+        self.assertEqual(set(report(rows, 4, 1, "alignment")["pairs"]), {"pure:aligned"})
+        with self.assertRaises(ValueError):
+            report([dict(r, safety="measure") for r in rows], 4, 1, "alignment")

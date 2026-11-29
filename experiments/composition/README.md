@@ -29,3 +29,14 @@ done
 `enforce` ends episodes that cross the optional force/momentum/power limits. `measure` is the documented judging mode for these limits. Neither changes the controller or the engine's always-on guards. Do not pool the two matrices. Source the score from **all** starts; quality and steps are conditional on completion. Timing covers instrumented `act` calls, not HTTP round trips.
 
 The 40 starts per arm contain two public controls and eight team-authored tasks on four seeds. They do not identify the official hidden tasks. Outcome differences can arise even with identical parsed plans. Evaluate paired plan fixes/breaks and compare **against the fixed rule**, not just pure, before attributing gains to learning. An unchanged wrong plan is an unresolved case, not necessarily a false confidence-threshold abstention.
+
+## Separate safety follow-up: tray alignment
+
+The `aligned` arm uses pure v22.1 (no selector) and only enables its existing `TRAY_ALIGN` switch in the evaluator. It prefers closing the fingers along the tray's long side when carrying a nut or washer. The pilot used public CPU starts 22901 and 24600–24603; the GPU gate below uses neither. It includes both public controls and four team-authored compositions. A safety improvement here is not a submission score prediction.
+
+```sh
+RC_SAFETY_STOP=enforce modal run -m experiments.composition.evaluate \
+  --split alignment --start 24800 --seeds 8 --arms pure,aligned --out runs/v221-alignment.jsonl
+python3 -m experiments.composition.report runs/v221-alignment.jsonl \
+  --split alignment --start 24800 --seeds 8
+```
