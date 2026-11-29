@@ -1,6 +1,6 @@
 # SmolVLA — Team Zero-Shot
 
-**Recommended private candidate: candidate-v3 (training seed 2028).** The [enforced tie-break and pooled analysis](#candidate-v2-versus-v3-enforced-tie-break) did not distinguish the candidates on points; v3 had fewer protective stops. Keep candidate-v2 as a fallback. Neither policy completed a benchmark repetition.
+**Recommended private candidate: candidate-v3 (training seed 2028).** The [enforced tie-break](#candidate-v2-versus-v3-enforced-tie-break) favored v3 on stops, and no [final-round challenger](#final-improvement-screen) passed the gate. See the [submission handoff](#submission-handoff-team-approval-required). Keep candidate-v2 as a fallback. Neither policy completed a benchmark repetition.
 
 ## Baseline protocol
 
@@ -615,6 +615,43 @@ Both checkpoints ran the official scorer on previously unused seeds **9200–920
 The paired percentile bootstrap used 100,000 draws, resampling matched scene seeds with replacement and keeping all eight tasks and both candidates together within each seed. The pooled bootstrap preserves the three sets' 4/4/8 seed counts. Pooled means weight repetitions equally within each task (the 64-rep set contributes half), then weight public 25% and mock 75%. The fresh weighted difference (v3 − v2) was **−0.011021**, 95% CI **[−0.081146, +0.055654]**; the pooled difference was **+0.000667**, 95% CI **[−0.060777, +0.063868]**. The earlier set differences were −0.041105 [−0.220195, +0.137984] on 9000–9003 and +0.065813 [−0.014197, +0.162863] on 9100–9103. These intervals quantify variability across paired scenes, not across fresh model fits; the pooled comparison also includes the set that selected seed 2028.
 
 **Recommend candidate-v3 for fewer stops, not a proven points advantage:** 20/128 versus 35/128 pooled, and 10/64 versus 20/64 on the fresh set. Neither candidate completed a task. The two fresh receipts and bootstrap output are preserved in `~/smolvla-abs-shared-audit/` as `candidate-v{2,3}-enforced-9200-9207-r1.json` and `candidate-v2-v3-pooled-r1.json`.
+
+## Final improvement screen
+
+Both weight soups averaged the specified final fits uniformly in FP32 before casting back to the saved dtype. The three-way soup used seeds 2026/2027/2028; the pair used 2026/2028. The source snapshots matched on config and processor files. Both soup policies passed offline self-test.
+
+The original 2028 fit did not save intermediates. A replay of the pinned recipe on A100-SXM4-80GB saved steps 1,750 and 2,625 under a separate tag; **all final model tensors matched the original v3 exactly**, enabling the two recovered snapshots to be screened. Existing weights and packages were not overwritten.
+
+| Official 9200–9207 screen | Public | Mock | Estimated weighted proxy | TCP-force stops | Completions |
+|---|---:|---:|---:|---:|---:|
+| Candidate-v3 (prior tie-break) | 0.072825 | 0.115522 | **0.104848** | 10/64 | 0/64 |
+| Three-fit soup | 0.000000 | 0.009878 | 0.007408 | 17/64 | 0/64 |
+| v2 + 2028 soup | 0.000000 | 0.088193 | 0.066145 | 19/64 | 0/64 |
+| Recovered 2028, step 1,750 | 0.081921 | 0.020488 | 0.035847 | **5/64** | 0/64 |
+| Recovered 2028, step 2,625 | 0.000000 | 0.028115 | 0.021086 | 38/64 | 0/64 |
+
+All new runs used the official scorer in `oparaugunna`; every receipt reported enforced stops, prefix 8, and 8 tasks × 8 repetitions. The screen required strictly fewer stops and no weighted-point loss against v3. Step 1,750 halved stops but lost 0.069001 weighted points; the other variants lost points and increased stops. **No variant qualified**, so 9300–9307 remains unused, no confirmation CI was computed, and candidate-v4 was not packaged. Keep candidate-v3. Four screens used 15,011 GPU worker-seconds; replay training took 553.4 s (about $0.55 estimated training-container compute). The screen receipts, replay receipt, and summary `candidate-v3-weight-soup-screen-summary-r1.json` are in `~/smolvla-abs-shared-audit/`.
+
+## Submission handoff (team approval required)
+
+- **Private package:** `oparaugunna` → `smolvla-ur12e-models-1795877809:/candidate-v3`. Download a read-only copy from the personal Modal workspace. Verify `package.json` checksums and retain the receipts and `selftest.log` privately. Candidate-v2 is the preserved fallback.
+- **Public starter repo, only after approval:** use the package's `repo/` as the root of a clean, starter-layout GitHub repository. Keep `manifest.json`, `smolvla/{policy,safety,data}.py`, `scripts/` and `rc_sdk/` in place. Do not publish the research branch, weights, benchmark receipts or local credentials. The manifest is `{"contract":"v0","schema_version":3,"entry_point":"smolvla.policy:UR12eSmolVLA"}`.
+- **Public weights, only after approval:** check redistribution licenses for the pinned pretrained model and tokenizer, include license and attribution files, and use one public, ungated Hugging Face model repo. Upload the **contents** of `weights/` at the Hub repo root (not a nested `weights/` folder). This includes `model.safetensors`, `config.json`, `inference.json`, both processors and stats, and the tokenizer/VLM assets. Judging mounts that exact snapshot read-only at `/weights`.
+
+```sh
+# PACKAGE: absolute path to the downloaded private package.
+cd "$PACKAGE/repo"
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python3 scripts/selftest.py --weights "$PACKAGE/weights"
+
+# Approval-only publication; authenticate interactively with the HF CLI.
+hf auth login
+hf upload "$HF_MODEL_ID" "$PACKAGE/weights" .
+# Use the full, approved Hub commit SHA returned by the upload.
+hf download "$HF_MODEL_ID" --revision "$HF_SHA" --local-dir /path/to/verified-snapshot
+HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python3 scripts/selftest.py --weights /path/to/verified-snapshot
+```
+
+Both self-tests must end in `ALL PASS` in the published policy environment with no judged-time installs. Keep the approved public code commit and Hub SHA pinned and accessible until results are final; only the team should enter those revisions in EngineExchange. **Risks:** no demonstrated benchmark completions, residual TCP-force stops, sensitivity to both fit and scene seeds, a weighted mock proxy rather than a hidden leaderboard score, and no real-arm validation. Self-test checks offline load and action contract, not task success or contact safety in the real world.
 
 ## Research references
 
