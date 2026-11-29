@@ -23,6 +23,7 @@ MAX_STEP = 0.05
 GOAL_KEYS = tuple(f"observation.images.goal_{cam}" for cam in CAMS)
 HEAVY = ("_then_", "washer_on_bolt", "bore_m30", "hex_m30", "m16b_bore")
 WEAK = ("m24n_hex_m24", "nut_bolt_then_tray", "small_bolt_then_nut")
+POSE_WEIGHT = {"leaning": 2.0, "standing": 1.5, "on_edge": 1.5}
 
 
 def square(image):
@@ -146,8 +147,11 @@ def index_cache(cache, goals_dir, limit=0, workers=48):
         tasks_table = pq.read_table(f"{cache}/../merged/meta/tasks.parquet").to_pandas()
         tasks = {int(v): k for k, v in zip(tasks_table.index, tasks_table["task_index"])} \
             if "task_index" in tasks_table else dict(enumerate(tasks_table.index))
+    poses = json.loads(Path(cache, "poses.json").read_text()) if Path(cache, "poses.json").is_file() else {}
+    pose_factor = np.array([max([POSE_WEIGHT.get(p.split(":")[1], 1.0) for p in poses.get(str(e), [])] or [1.0])
+                            for e in ids])
     return {
-        "ids": ids, "variant": [variant_of[e] for e in ids], "goal_row": np.array([goal_rows[e] for e in ids]),
+        "ids": ids, "variant": [variant_of[e] for e in ids], "pose_factor": pose_factor, "goal_row": np.array([goal_rows[e] for e in ids]),
         "state": np.concatenate([r["observation_state"] for r in rows]).astype(np.float32),
         "clean": np.concatenate([r["action_clean_delta"] for r in rows]).astype(np.float32),
         "task": np.concatenate([r["task_index"] for r in rows]).astype(np.int64),
@@ -162,7 +166,9 @@ def frame_weights(index, split):
     for name in set(index["variant"]):
         mask = (variant == name) & (w > 0)
         if mask.any():
-            w[mask] = (2.0 if any(h in name for h in WEAK) else 1.5 if any(h in name for h in HEAVY) else 1.0) / mask.sum()
+            share = 2.0 if any(h in name for h in WEAK) else 1.5 if any(h in name for h in HEAVY) else 1.0
+            pose = index["pose_factor"][index["episode"][mask]]
+            w[mask] = share * pose / pose.sum()
     return w / w.sum()
 
 
