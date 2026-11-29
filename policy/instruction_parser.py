@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from math import dist
+import os
 import re
 
 Point = tuple[float, float, float]
@@ -14,6 +15,9 @@ _STEMS = ("pick up", "put", "place", "drop", "move", "set", "carry", "insert", "
           "thread", "stack", "mount", "sit", "plug", "load", "grab", "lift", "nest", "deposit", "store", "press", "rest",
           "align", "slot", "guide", "stick", "settle", "relocate", "stow", "pop", "slip", "install", "locate", "feed",
           "pass", "hang", "tuck", "shift", "keep", "screw", "arrange", "orient", "sink", "tidy", "clear", "lodge")
+
+
+STAY_OTHER = __import__("os").environ.get("ZS_STAY_OTHER", "1") == "1"
 
 
 def _inflect(stem):
@@ -38,6 +42,9 @@ _CLAUSE_BREAK = re.compile(
     r"|\bsubsequently\b|\bas well as\b|\band(?=\s+(?:also\s+)?(?:[a-z'-]+\s+)?(?:the|a|an|both|each|all|its|their)\b)"
     r"|,(?=\s*(?:the\s+)?(?:m\d+\s+)?(?:bolt|nut|washer|screw|ring)s?\b)"
     r"|,(?=\s*(?:and\s+)?(?:second(?:ly)?|third(?:ly)?|finally|lastly)\b)"
+    # "Seat the nut in its pocket, put the smaller bolt into the M16 hole, then ...": a comma before a placement verb
+    # and its noun phrase starts a clause (else the middle step of a three-part list is swallowed by the first)
+    + (rf"|,(?=\s*{_VERB}\s+(?:the|a|an|both|each|its|their)\b)" if os.environ.get("ZS_COMMA_VERB", "1") == "1" else "")
 )
 # descriptive names for a part when no kind noun is used (applied to the noun phrase only)
 _DESCRIPTORS = (
@@ -497,7 +504,9 @@ def parse_instruction(
     clauses = list(_clauses(instruction))
     used = set()
     for verb, subject, context, kind, _, stay in clauses:
-        if stay is True and kind:
+        # "leave the other bolt where it is": "other" is relative to the part being moved, which isn't resolved yet, so
+        # it would reserve every bolt; such a part stays put anyway (only the named moves are planned)
+        if stay is True and kind and not (STAY_OTHER and re.search(r"\b(?:other|others|remaining|rest)\b", subject)):
             used.update(p.part_id for p in _referents(subject, context, kind, current, tray, seats))
     steps: list[PlanStep] = []
     previous = None  # (kind, seat kind or "tray", own?) of the last resolved clause

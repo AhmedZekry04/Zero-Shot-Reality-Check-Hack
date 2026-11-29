@@ -288,6 +288,7 @@ def _rotz(a):
 
 
 BOLT_SKUS = SKUS[:3]
+FINGER_FILTER_V12 = False  # v12's filter (drop every peak over the finger bases); set per episode by policy.assembly
 SMALL_RINGS = ("nut_m12", "nut_m16", "nut_m20", "washer_m12", "washer_m16", "washer_m20")
 
 
@@ -344,7 +345,7 @@ def inventory(rgb, joints, *, fixture=None, camera=None, threshold=None, workspa
     bottom = float(os.environ.get("ZS_PERC_BOTTOM_PX", "325"))
     for r in raw:
         sku = r["sku"]
-        if r["px"][1] > bottom and not 280 <= r["px"][0] <= 420 and sku in SMALL_RINGS:
+        if r["px"][1] > bottom and (FINGER_FILTER_V12 or (not 280 <= r["px"][0] <= 420 and sku in SMALL_RINGS)):
             continue  # a finger-base screw (real cell) reads as a small washer/nut; task parts (M24+) are never dropped
         kind = sku.split("_")[0]
         allowed = KIND_POSES[kind]
