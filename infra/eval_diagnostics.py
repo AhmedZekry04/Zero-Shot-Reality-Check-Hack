@@ -193,6 +193,7 @@ def oracle_snapshot(env, seed):
         "seats": seat_data,
         "seated_poses": seated_poses,
         "goals": goals,
+        "ordered": bool(env.task.ordered),
         "engine_target_q": env.target.tolist(),
         "engine_measured_q": env.data.qpos[:6].tolist(),
     }

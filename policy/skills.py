@@ -127,6 +127,7 @@ class PerceivedWorld:
         instruction: str = "",
         ordered: bool = False,
         seat_poses: Mapping[str, Any] | None = None,
+        goal_poses: Mapping[str, Any] | None = None,
         nut_flat_normals: Mapping[str, Any] | None = None,
         goal_check=None,
     ):
@@ -139,6 +140,7 @@ class PerceivedWorld:
         self.measured_q = np.asarray(joint_pos, dtype=float).copy()
         self.target = self.measured_q.copy()
         self._seat_poses = dict(seat_poses or {})
+        self._goal_poses = dict(goal_poses or {})
         self._nut_flat_normals = dict(nut_flat_normals or {})
         self.nut_flat_normals = self._nut_flat_normals
         self._goal_check = goal_check
@@ -175,6 +177,12 @@ class PerceivedWorld:
         return self._bolts[name]
 
     def seat_pose(self, goal, slot=0, slots=1):
+        name = goal.get("part") if isinstance(goal, Mapping) else getattr(goal, "part", None)
+        if name in self._goal_poses:
+            pose = self._goal_poses[name]
+            if callable(pose):
+                return pose(goal, slot, slots)
+            return np.asarray(pose[0], dtype=float), np.asarray(pose[1], dtype=float)
         key = goal.get("seat") if isinstance(goal, Mapping) else getattr(goal, "seat", None)
         pose = self._seat_poses.get(key)
         if pose is None:
@@ -221,6 +229,7 @@ class SkillController:
         self.ikd = mujoco.MjData(self.m)
         self.jacp, self.jacr = np.zeros((3, self.m.nv)), np.zeros((3, self.m.nv))
         self.done = False
+        self.active_part = None
         self.setp = self.fk(self.executor.target_q)[0]
         self.pad_tip = self.pad_tip_offset()
         self.c_loc = self.closing_axis_local()
@@ -287,7 +296,7 @@ class SkillController:
            max_steps=180, label="", *, transit=False):
         """Move the palm site to (xy, z) or hold still for `hold` steps."""
         wp = np.array([xy[0], xy[1], z])
-        still, done, n = 0, 0, 0
+        still, done, n, stalled_steps = 0, 0, 0, 0
         last = self.palm()[0]
         while not self.done:
             delta = wp - self.setp
@@ -305,9 +314,19 @@ class SkillController:
             last = pos
             at_setp = dist <= vstep
             if hold:
-                done += 1
-                if done >= hold:
-                    break
+                if at_setp and np.linalg.norm(pos - wp) < tol:
+                    done += 1
+                    if done >= hold:
+                        break
+                else:
+                    done = 0
+                    if (getattr(self.executor, "stall_from_q", False)
+                            and at_setp and feedback.stalled):
+                        stalled_steps += 1
+                        if stalled_steps >= 8:
+                            return False
+                    else:
+                        stalled_steps = 0
             else:
                 stalled = (feedback.stalled if getattr(self.executor, "stall_from_q", False)
                            else still >= 8)
@@ -321,6 +340,7 @@ class SkillController:
             print(f"    {label:14s} step {getattr(self.executor, 'steps', 0):4d} "
                   f"palm_err {np.linalg.norm(self.palm()[0] - wp):.3f} "
                   f"grip {getattr(self.executor, 'gripper', 0.0):.2f}", flush=True)
+        return np.linalg.norm(self.palm()[0] - wp) < tol
 
     def grasp_target(self, name, *, near_head=False):
         part = self.env.part_geometry(name)
@@ -488,30 +508,53 @@ class SkillController:
                 yield from self.reobserve(1, grip=0.0)
                 seat_pos, seat_quat = self.env.seat_pose(goal)
             offset = self.palm()[0][2] - self.env.part_pose(name)[0][2]
-        yield from self.go(seat_pos[:2], seat_pos[2] + offset + 0.03, r_c, 0.0, vmax=0.2, label="lower")
+        lower_z = seat_pos[2] + offset + 0.03
+        yield from self.go(seat_pos[:2], lower_z, r_c, 0.0, vmax=0.2, label="lower")
+        if np.linalg.norm(self.palm()[0] - np.array([*seat_pos[:2], lower_z])) > 0.01:
+            self.done = True
+            return False
         yield from self.go(seat_pos[:2], self.palm()[0][2], r_c, 1.0, hold=12, label="release")
         yield from self.go(seat_pos[:2], high, r_c, 1.0, label="retreat")
 
     def place_hex(self, name, goal):
         seat_pos, seat_quat = self.env.seat_pose(goal)
-        r_seat = np.zeros(9)
-        mujoco.mju_quat2Mat(r_seat, seat_quat)
         n_body = self.nut_flat_normal_body(name)
-        pos_now, rot_now = self.env.part_pose(name)
-        n_now, n_seat = rot_now @ n_body, r_seat.reshape(3, 3) @ n_body
-        dyaw = wrap(math.atan2(n_seat[1], n_seat[0]) - math.atan2(n_now[1], n_now[0]), math.pi / 3)
-        palm_now, r_now = self.palm()
-        r_c = rz(dyaw) @ r_now
+
+        def align_to_seat(quaternion):
+            r_seat = np.zeros(9)
+            mujoco.mju_quat2Mat(r_seat, quaternion)
+            _, rot_now = self.env.part_pose(name)
+            n_now = rot_now @ n_body
+            n_seat = r_seat.reshape(3, 3) @ n_body
+            dyaw = wrap(math.atan2(n_seat[1], n_seat[0])
+                        - math.atan2(n_now[1], n_now[0]), math.pi / 3)
+            return rz(dyaw) @ self.palm()[1]
+
+        palm_now, _ = self.palm()
+        r_c = align_to_seat(seat_quat)
+        pos_now = self.env.part_pose(name)[0]
         offset = palm_now[2] - pos_now[2]
         high = TABLE_Z + 0.32
         yield from self.go(seat_pos[:2], high, r_c, 0.0, label="carry", transit=True)
         yield from self.go(seat_pos[:2], seat_pos[2] + offset + 0.04, r_c, 0.0, vmax=0.2,
                            label="above pocket")
         if getattr(self.executor, "reobserve_enabled", False):
+            previous_xy = seat_pos[:2].copy()
             yield from self.reobserve(2, grip=0.0)
             seat_pos, seat_quat = self.env.seat_pose(goal)
+            r_c = align_to_seat(seat_quat)
+            if np.linalg.norm(seat_pos[:2] - previous_xy) > 0.003:
+                yield from self.go(seat_pos[:2], seat_pos[2] + offset + 0.10, r_c, 0.0,
+                                   label="re-hover pocket", transit=True)
+                yield from self.reobserve(1, grip=0.0)
+                seat_pos, seat_quat = self.env.seat_pose(goal)
+                r_c = align_to_seat(seat_quat)
         yield from self.go(seat_pos[:2], seat_pos[2] + offset + 0.004, r_c, 0.0, vmax=0.05,
                            tol=0.004, label="lower")
+        lower_target = np.array([seat_pos[0], seat_pos[1], seat_pos[2] + offset + 0.004])
+        if np.linalg.norm(self.palm()[0] - lower_target) > 0.01:
+            self.done = True
+            return False
         yield from self.go(seat_pos[:2], self.palm()[0][2], r_c, 1.0, hold=12, label="release")
         yield from self.go(seat_pos[:2], high, r_c, 1.0, label="retreat")
 
@@ -606,15 +649,29 @@ class SkillController:
         yield from self.move_part(name, above, speed=0.22, transit=True)
         yield from self.move_part(name, above, speed=0.12, hold=8)
         if getattr(self.executor, "reobserve_enabled", False):
+            previous_xy = target[:2].copy()
             yield from self.reobserve(2, grip=0.0)
             target, _ = env.seat_pose(goal)
             above = target.copy()
             above[2] = env.bolt_points(goal.on)["tip"][2] + 0.025 if goal.on else target[2] + 0.06
+            if np.linalg.norm(target[:2] - previous_xy) > 0.002:
+                yield from self.move_part(name, above, speed=0.12, transit=True)
+                yield from self.reobserve(1, grip=0.0)
+                target, _ = env.seat_pose(goal)
+                above = target.copy()
+                above[2] = env.bolt_points(goal.on)["tip"][2] + 0.025 if goal.on else target[2] + 0.06
         if goal.on:
             engage = target.copy()
             engage[2] = above[2] - 0.042
             yield from self.move_part(name, engage, speed=0.035)
-        yield from self.move_part(name, target + 0.0005 * UP, speed=0.035, hold=60)
+        part_target = target + 0.0005 * UP
+        palm_now = self.palm()[0]
+        part_now = env.part_pose(name)[0]
+        palm_target = palm_now + part_target - part_now
+        yield from self.move_part(name, part_target, speed=0.035, hold=60)
+        if np.linalg.norm(self.palm()[0] - palm_target) > 0.01:
+            self.done = True
+            return False
         yield from self.release()
 
     def place_vertical_bolt(self, name, goal):
@@ -640,23 +697,40 @@ class SkillController:
                                   transit=not (standing or goal.on))
         yield from self.move_part(name, above, speed=0.11, hold=8)
         if getattr(self.executor, "reobserve_enabled", False):
+            previous_xy = target[:2].copy()
             yield from self.reobserve(2, grip=0.0)
             target, _ = env.seat_pose(goal, slot, slots)
             above = target + (0.08 if standing else env.part_geometry(name).length + 0.025) * UP
+            if np.linalg.norm(target[:2] - previous_xy) > 0.002:
+                yield from self.move_part(name, above, speed=0.12, transit=True)
+                yield from self.reobserve(1, grip=0.0)
+                target, _ = env.seat_pose(goal, slot, slots)
+                above = target + (0.08 if standing else env.part_geometry(name).length + 0.025) * UP
         if not standing:
             yield from self.move_part(name, target + (env.part_geometry(name).length - 0.014) * UP,
                                       speed=0.045)
-        yield from self.move_part(name, target + 0.001 * UP, speed=0.04, hold=65)
+        part_target = target + 0.001 * UP
+        palm_now = self.palm()[0]
+        part_now = env.part_pose(name)[0]
+        palm_target = palm_now + part_target - part_now
+        yield from self.move_part(name, part_target, speed=0.04, hold=65)
+        if np.linalg.norm(self.palm()[0] - palm_target) > 0.01:
+            self.done = True
+            return False
         yield from self.release()
+        return True
 
     def place_goal(self, name, goal, kind):
-        if goal.pose == "standing":
+        part = self.env.part_geometry(name)
+        if part.shape == "bolt" and goal.pose == "standing":
             yield from self.place_vertical_bolt(name, goal)
         elif goal.seat == "tray":
             yield from self.place_tray(name, goal)
         elif kind == "hex_pocket":
             yield from self.place_hex(name, goal)
-        elif self.env.part_geometry(name).shape == "washer":
+        elif part.shape == "nut":
+            yield from self.place_hex(name, goal)
+        elif part.shape == "washer":
             yield from self.place_washer(name, goal)
         else:
             yield from self.place_vertical_bolt(name, goal)
@@ -665,13 +739,12 @@ class SkillController:
         if self.done:
             return
         name = goal.part
+        self.active_part = name
         kind = self.env.seats[goal.seat].kind if goal.seat else ""
-        part = self.env.part_geometry(name)
-        near_head = kind == "hole_vertical" and part.shape == "bolt" and part.length <= 0.05
         for _ in range(2):
             if self.env.goal_ok(goal):
                 break
-            if not (yield from self.pick(name, near_head=near_head)):
+            if not (yield from self.pick(name)):
                 continue
             yield from self.place_goal(name, goal, kind)
             if self.done:

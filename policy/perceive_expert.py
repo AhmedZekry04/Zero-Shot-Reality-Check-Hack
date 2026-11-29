@@ -153,8 +153,8 @@ class PerceiveExpertPolicy(Policy):
         self.last_bolts = {}
         self.completed_checks = {}
         self._was_reobserving = False
-        self._refine_point_sum = None
-        self._refine_peak_sum = None
+        self._refine_point_samples = []
+        self._refine_peak_samples = []
         self._refine_count = 0
         self.target_sku = None
         self._debug_oracle_state = None
@@ -178,7 +178,8 @@ class PerceiveExpertPolicy(Policy):
         self.last_part_poses, self.last_bolts = {}, {}
         self.completed_checks = {}
         self._was_reobserving = False
-        self._refine_point_sum = self._refine_peak_sum = None
+        self._refine_point_samples = []
+        self._refine_peak_samples = []
         self._refine_count = 0
         self.target_sku = None
         self._debug_oracle_state = None
@@ -499,9 +500,21 @@ class PerceiveExpertPolicy(Policy):
         if mode == "fixture":
             self.last_fixture = tuple(float(x) for x in oracle["fixture_pose"])
             return
+        if mode == "oracle":
+            self.last_fixture = tuple(float(x) for x in oracle["fixture_pose"])
+            for sku, name in oracle["sku_to_name"].items():
+                truth = oracle["part_poses"][name]
+                self.last_part_poses[sku] = (
+                    np.asarray(truth["position"], dtype=np.float64),
+                    np.asarray(truth["rotation"], dtype=np.float64),
+                )
+                points = oracle["bolt_points"].get(name)
+                if points:
+                    self.last_bolts[sku] = {
+                        key: np.asarray(value, dtype=np.float64) for key, value in points.items()
+                    }
+            return
         if self.target_sku is None:
-            if mode == "oracle":
-                self.last_fixture = tuple(float(x) for x in oracle["fixture_pose"])
             return
         name = oracle["sku_to_name"].get(self.target_sku)
         if name is None:
@@ -587,6 +600,20 @@ class PerceiveExpertPolicy(Policy):
             "engine_target_q": oracle["engine_target_q"],
             "engine_measured_q": oracle["engine_measured_q"],
         }
+        if self.world is not None and step == 0:
+            record["goals"] = [
+                {"part": goal.part, "seat": goal.seat, "pose": goal.pose, "on": goal.on}
+                for goal in self.world.task.goals
+            ]
+            record["ordered"] = self.world.task.ordered
+            record["candidate_peaks"] = {
+                sku: {
+                    "current": float(np.max(self.current_peaks[:, self.keypoint_index[f"part:{sku}:center"]])),
+                    "goal": float(np.max(self.goal_peaks[:, self.keypoint_index[f"part:{sku}:center"]])),
+                }
+                for sku in self.part_geometry_data
+                if f"part:{sku}:center" in self.keypoint_index
+            }
         if self.target_sku in self._debug_perceived_part_poses:
             pos, rot = self._debug_perceived_part_poses[self.target_sku]
             record["perceived_part_pose"] = {"position": pos.tolist(), "rotation": rot.tolist()}
@@ -682,7 +709,8 @@ class PerceiveExpertPolicy(Policy):
             }
         predicted_goal = None
         if self.world is not None and self.world.task.goals:
-            goal = self.world.task.goals[0]
+            goal = next((item for item in self.world.task.goals if item.part == self.target_sku),
+                        self.world.task.goals[0])
             predicted_goal = {"seat": goal.seat, "pose": goal.pose}
         goal_truth = next((value for value in oracle["goals"] if value["part"] == self.target_sku), None)
         axis_error = None
@@ -744,15 +772,23 @@ class PerceiveExpertPolicy(Policy):
         else:
             points, peaks = self._infer(observation, "images", wrist_only=True)
             if self._was_reobserving:
-                if self._refine_point_sum is None:
-                    self._refine_point_sum = points[0].copy()
-                    self._refine_peak_sum = peaks[0].copy()
-                else:
-                    self._refine_point_sum += points[0]
-                    self._refine_peak_sum += peaks[0]
+                self._refine_point_samples.append(points[0].copy())
+                self._refine_peak_samples.append(peaks[0].copy())
                 self._refine_count += 1
-                self.current_points[0] = self._refine_point_sum / self._refine_count
-                self.current_peaks[0] = self._refine_peak_sum / self._refine_count
+                point_samples = np.stack(self._refine_point_samples)
+                peak_samples = np.stack(self._refine_peak_samples)
+                keypoint_ids = np.arange(peak_samples.shape[1])
+                best_ids = np.argmax(peak_samples, axis=0)
+                best_points = point_samples[best_ids, keypoint_ids]
+                residuals = np.linalg.norm(point_samples - best_points[None, :, :], axis=-1)
+                inliers = (peak_samples >= PEAK_THRESHOLD) & (residuals <= 8.0)
+                inliers[best_ids, keypoint_ids] = True
+                weights = peak_samples * inliers
+                weight_sum = np.maximum(weights.sum(axis=0), 1e-8)
+                self.current_points[0] = (
+                    (point_samples * weights[:, :, None]).sum(axis=0) / weight_sum[:, None])
+                self.current_peaks[0] = (
+                    (peak_samples * inliers).sum(axis=0) / np.maximum(inliers.sum(axis=0), 1))
         self.last_fixture = self._fixture_estimate(
             self.current_points, self.current_peaks, CAMERAS, poses)
         part_poses, bolts = self._part_estimates(
@@ -784,13 +820,22 @@ class PerceiveExpertPolicy(Policy):
         fixture = self._fixture_estimate(self.goal_points, self.goal_peaks, CAMERAS, poses)
         estimate = self._triangulate(f"part:{sku}:center", self.goal_points, self.goal_peaks,
                                      CAMERAS, poses)
+        shape = self.part_geometry_data[sku]["shape"]
+        instruction = instruction.lower()
+        tray_destination = re.search(r"\b(?:in|into|on)\s+(?:the\s+)?tray\b", instruction)
         if fixture is None or estimate is None:
-            words = instruction.lower()
-            return "tray" if "tray" in words else "bore_m30", "lying"
+            if tray_destination:
+                return "tray", "lying"
+            seat_prefix = "hex_" if shape == "nut" else "bore_"
+            matching = next((name for name in self.seat_geometry
+                             if name.startswith(seat_prefix)
+                             and name.split("_", 1)[1] in sku), None)
+            if matching:
+                return matching, "lying"
+            return ("hex_m30" if shape == "nut" else "bore_m30"), "lying"
         x, y, yaw = fixture
         c, s = math.cos(yaw), math.sin(yaw)
         local = np.array([[c, s], [-s, c]]) @ (estimate[:2] - np.array([x, y]))
-        instruction = instruction.lower()
         candidates = ["tray", *self.seat_geometry]
         centers = {"tray": np.asarray(self.fixture["tray"]["center_xy"], dtype=np.float64)}
         centers.update({name: np.asarray(seat["xy"], dtype=np.float64)
@@ -798,17 +843,25 @@ class PerceiveExpertPolicy(Policy):
         def goal_cost(name):
             distance = float(np.linalg.norm(local - centers[name]))
             kind = self.seat_geometry.get(name, {}).get("kind", "tray")
-            if "tray" in instruction and name != "tray":
+            if tray_destination and name != "tray":
                 distance += 0.03
-            if ("pocket" in instruction or "nut" in instruction) and kind != "hex_pocket":
+            if shape == "nut" and kind != "hex_pocket":
                 distance += 0.03
-            if ("hole" in instruction or "bore" in instruction) and kind != "bore":
+            if shape in {"bolt", "washer"} and ("hole" in instruction or "bore" in instruction) \
+                    and kind != "bore":
                 distance += 0.03
             return distance
 
-        seat = ("tray" if "tray" in instruction else min(candidates, key=goal_cost))
-        pose = "standing" if any(word in instruction for word in ("stand", "upright", "vertical")) else "lying"
-        if self.part_geometry_data[sku]["shape"] == "bolt":
+        seat = ("tray" if tray_destination else min(candidates, key=goal_cost))
+        if shape == "nut" and not tray_destination and \
+                re.search(r"\b(?:matching|pocket)\b", instruction):
+            size_match = re.search(r"_m(\d+)", sku)
+            matching = f"hex_m{size_match.group(1)}" if size_match else None
+            if matching in self.seat_geometry:
+                seat = matching
+        pose = ("standing" if shape == "bolt" and
+                any(word in instruction for word in ("stand", "upright", "vertical")) else "lying")
+        if shape == "bolt":
             head = self._triangulate(f"part:{sku}:head", self.goal_points, self.goal_peaks,
                                      CAMERAS, poses)
             tip = self._triangulate(f"part:{sku}:tip", self.goal_points, self.goal_peaks,
@@ -820,13 +873,8 @@ class PerceiveExpertPolicy(Policy):
         return seat, pose
 
     def _goal_candidates(self, observation):
-        instruction = str(observation.get("instruction", ""))
-        words = instruction.lower()
-        wanted_shape = next((shape for shape in ("bolt", "nut", "washer") if shape in words), None)
         candidates = []
         for sku, geometry in self.part_geometry_data.items():
-            if wanted_shape and geometry["shape"] != wanted_shape:
-                continue
             index = self.keypoint_index.get(f"part:{sku}:center")
             if index is None:
                 continue
@@ -846,24 +894,179 @@ class PerceiveExpertPolicy(Policy):
                 candidates.append((current_peak, sku))
         return candidates
 
+    def _instruction_goal_specs(self, instruction, candidates):
+        by_shape = {}
+        confidence = {sku: peak for peak, sku in candidates}
+        for sku in confidence:
+            by_shape.setdefault(self.part_geometry_data[sku]["shape"], []).append(sku)
+        goal_confidence = {
+            sku: float(np.max(self.goal_peaks[:, self.keypoint_index[f"part:{sku}:center"]]))
+            for sku in self.part_geometry_data
+            if f"part:{sku}:center" in self.keypoint_index
+        }
+
+        def goal_visible(options):
+            visible = [sku for sku in options
+                       if goal_confidence.get(sku, 0.0) >= PEAK_THRESHOLD]
+            return visible or options
+
+        specs, used = [], set()
+        pieces = re.split(r"(\b(?:then|before|after|next|and)\b|[;,.])", instruction.lower())
+        carry_action = False
+        connector = ""
+        action_words = re.compile(
+            r"\b(?:insert(?:ing)?|seat(?:ing)?|place|placing|put|putting|center(?:ing)?|"
+            r"slide|sliding|stand|lay|laying|position|positioning|set|setting)\b")
+        relation_words = re.compile(r"\b(?:through|down|onto|on|over|under|with|against)\b")
+        for piece in pieces:
+            if not piece or not piece.strip():
+                continue
+            if re.fullmatch(r"\s*(?:then|before|after|next|and|[;,.])\s*", piece):
+                connector = piece.strip()
+                if connector != "and":
+                    carry_action = False
+                continue
+            text = piece.strip()
+            actions = list(action_words.finditer(text))
+            if re.search(r"\b(?:leave|keep|avoid)\b", text):
+                carry_action = False
+                continue
+            if actions:
+                carry_action = True
+            if not carry_action:
+                continue
+            mentions = list(re.finditer(r"\b(bolt|nut|washer)\b", text))
+            for mention in mentions:
+                shape = mention.group(1)
+                prefix = text[:mention.start()]
+                last_relation = max((m.start() for m in relation_words.finditer(prefix)), default=-1)
+                last_action = max((m.end() for m in actions if m.end() <= mention.start()), default=-1)
+                if last_relation > last_action:
+                    continue
+                options = by_shape.get(shape, [])
+                if not options:
+                    continue
+                context_start = max(
+                    (m.end() for m in re.finditer(r"\b(?:then|before|after|next|and)\b", text[:mention.start()])),
+                    default=0,
+                )
+                context = text[context_start:mention.start()]
+                size = re.search(r"\bm\s*(\d{2,3})\b", context)
+                if size:
+                    sized = [sku for sku in options
+                             if re.search(rf"_m{int(size.group(1))}(?:x|$)", sku)]
+                    if sized:
+                        options = sized
+                    options = goal_visible(options)
+                elif re.search(r"\b(?:smaller|smallest|shorter|shortest)\b", context):
+                    options = goal_visible(options)
+                    shorter = bool(re.search(r"\b(?:shorter|shortest)\b", context))
+                    def measure(sku):
+                        if shorter:
+                            length = self.part_geometry_data[sku].get("length")
+                            match = re.search(r"_m\d+x(\d+)", sku)
+                            return float(length) if length is not None else (
+                                float(match.group(1)) if match else 0.0)
+                        match = re.search(r"_m(\d+)", sku)
+                        return float(match.group(1)) if match else 0.0
+                    best = min(measure(sku) for sku in options)
+                    options = [sku for sku in options if measure(sku) == best]
+                elif re.search(r"\b(?:larger|largest|bigger|biggest|longer|longest)\b", context):
+                    options = goal_visible(options)
+                    longer = bool(re.search(r"\b(?:longer|longest)\b", context))
+                    def measure(sku):
+                        if longer:
+                            length = self.part_geometry_data[sku].get("length")
+                            match = re.search(r"_m\d+x(\d+)", sku)
+                            return float(length) if length is not None else (
+                                float(match.group(1)) if match else 0.0)
+                        match = re.search(r"_m(\d+)", sku)
+                        return float(match.group(1)) if match else 0.0
+                    best = max(measure(sku) for sku in options)
+                    options = [sku for sku in options if measure(sku) == best]
+                elif re.search(r"\b(?:nearer|nearest|closer|closest)\b", text):
+                    options = goal_visible(options)
+                    tray = np.asarray(self.fixture["tray"]["center_xy"], dtype=np.float64)
+                    if self.last_fixture is not None:
+                        x, y, yaw = self.last_fixture
+                        c, s = math.cos(yaw), math.sin(yaw)
+                        tray = np.array([x, y]) + np.array([[c, -s], [s, c]]) @ tray
+                    def distance(sku):
+                        part = self.last_part_poses.get(sku)
+                        return (float(np.linalg.norm(np.asarray(part[0])[:2] - tray))
+                                if part is not None else float("inf"))
+                    options = [min(options, key=distance)]
+                else:
+                    options = goal_visible(options)
+                available = [sku for sku in options if sku not in used]
+                if not available:
+                    continue
+                sku = max(available, key=lambda item: confidence[item])
+                end = min((m.start() for m in re.finditer(
+                    r"\b(?:then|before|after|next|and)\b|[;,.]", text[mention.end():])),
+                    default=len(text) - mention.end()) + mention.end()
+                clause = text[:end]
+                support = None
+                for other in mentions:
+                    if other.start() <= mention.end():
+                        continue
+                    between = text[mention.end():other.start()]
+                    if not relation_words.search(between):
+                        continue
+                    support_options = by_shape.get(other.group(1), [])
+                    support_prefix = text[max(0, other.start() - 18):other.start()]
+                    support_size = re.search(r"\bm\s*(\d{2,3})\b", support_prefix)
+                    if support_size:
+                        support_options = [item for item in support_options
+                                           if re.search(rf"_m{int(support_size.group(1))}(?:x|$)", item)]
+                    support_options = goal_visible(support_options)
+                    support = support_options[0] if len(support_options) == 1 else None
+                    if support:
+                        break
+                if support is None and re.search(r"\b(?:through|onto|on|down)\s+it\b", clause):
+                    support = specs[-1][0] if specs else None
+                specs.append((sku, clause, support))
+                used.add(sku)
+        return specs
+
     def _make_world(self, observation):
         candidates = self._goal_candidates(observation)
-        if not candidates:
-            raise RuntimeError("no instruction-compatible part has confident keypoints")
-        _, sku = max(candidates)
-        self.target_sku = sku
-        self._apply_debug_oracle(observation)
-        goals_seat, pose = self._goal_target(sku, str(observation.get("instruction", "")))
-        goal_on = None
+        oracle_goals = None
         if self.debug_oracle and self.debug_ablation in {"oracle", "seat_assignment"}:
-            goal_truth = next(
-                (value for value in self._debug_oracle_state["goals"] if value["part"] == sku),
-                None,
-            )
-            if goal_truth is None:
-                raise RuntimeError(f"oracle has no goal assignment for SKU {sku!r}")
-            goals_seat, pose, goal_on = goal_truth["seat"], goal_truth["pose"], goal_truth["on"]
-        goal = SimpleNamespace(part=sku, seat=goals_seat, pose=pose, on=goal_on)
+            oracle_goals = self._debug_oracle_state["goals"]
+        if not candidates and oracle_goals is None:
+            raise RuntimeError("no instruction-compatible part has confident keypoints")
+        instruction = str(observation.get("instruction", ""))
+        specs = self._instruction_goal_specs(instruction, candidates)
+        if oracle_goals is not None:
+            specs = [(goal["part"], instruction,
+                      next((sku for sku, name in self._debug_oracle_state["sku_to_name"].items()
+                            if name == goal["on"]), None))
+                     for goal in oracle_goals]
+        if not specs:
+            _, sku = max(candidates)
+            specs = [(sku, instruction, None)]
+        self.target_sku = specs[0][0]
+        self._apply_debug_oracle(observation)
+        goals, goal_poses = [], {}
+        for sku, clause, support in specs:
+            seat, pose = self._goal_target(sku, clause)
+            goal = SimpleNamespace(part=sku, seat=seat, pose=pose, on=support)
+            if oracle_goals is not None:
+                truth = next(value for value in oracle_goals if value["part"] == sku)
+                goal.seat, goal.pose = truth["seat"], truth["pose"]
+                goal_poses[sku] = (
+                    np.asarray(self._debug_oracle_state["seated_poses"][sku]["position"], dtype=float),
+                    np.asarray(self._debug_oracle_state["seated_poses"][sku]["quaternion"], dtype=float),
+                )
+            elif support is not None:
+                estimate = self._triangulate(f"part:{sku}:center", self.goal_points, self.goal_peaks,
+                                             CAMERAS, self._camera_poses(HOME_Q, goal=True))
+                if estimate is not None:
+                    rotation = self.last_part_poses.get(sku, (None, np.eye(3)))[1]
+                    goal_poses[sku] = (estimate, rotation)
+                goal.seat = None
+            goals.append(goal)
         seat_poses = self._seat_poses()
         seat_specs = {name: SimpleNamespace(
             kind=("tray" if name == "tray" else
@@ -874,7 +1077,6 @@ class PerceiveExpertPolicy(Policy):
             seat_specs = {name: SimpleNamespace(**spec) for name, spec in self._debug_seats.items()}
         part_poses = {key: value for key, value in self.last_part_poses.items()}
         bolts = {key: value for key, value in self.last_bolts.items()}
-        goals = [goal]
         self.completed_checks = {}
 
         def goal_check(target):
@@ -885,12 +1087,16 @@ class PerceiveExpertPolicy(Policy):
         instruction = str(observation.get("instruction", ""))
         self.data.qpos[self.arm_qpos] = np.asarray(observation["proprio"]["joint_pos"], dtype=np.float64)
         mujoco.mj_forward(self.model, self.data)
+        ordered = bool(oracle_goals is not None and self._debug_oracle_state.get("ordered"))
+        ordered = ordered or any(goal.on for goal in goals) or bool(
+            re.search(r"\b(?:then|before|first|next)\b", instruction.lower()))
         self.world = PerceivedWorld(
             part_poses=part_poses, bolts=bolts, goals=goals, seats=seat_specs,
             fixture_pose=self.last_fixture, part_geometries=self.part_specs,
             model=self.model, data=self.data, tip=self.palm_site,
             joint_pos=observation["proprio"]["joint_pos"], instruction=instruction,
-            ordered=False, seat_poses=seat_poses, goal_check=goal_check,
+            ordered=ordered, seat_poses=seat_poses, goal_poses=goal_poses,
+            goal_check=goal_check,
         )
         self.executor = PolicyExecutor(observation["proprio"]["joint_pos"])
         self.controller = SkillController(self.world, self.executor)
@@ -910,15 +1116,15 @@ class PerceiveExpertPolicy(Policy):
             return self._trace_debug_action(obs, self._make_world(obs))
         if self.executor.reobserving:
             if not self._was_reobserving:
-                self._refine_point_sum = None
-                self._refine_peak_sum = None
+                self._refine_point_samples = []
+                self._refine_peak_samples = []
                 self._refine_count = 0
             self._was_reobserving = True
             self._update_perception(obs)
         else:
             self._was_reobserving = False
-            self._refine_point_sum = None
-            self._refine_peak_sum = None
+            self._refine_point_samples = []
+            self._refine_peak_samples = []
             self._refine_count = 0
             self.world.set_joint_state(obs["proprio"]["joint_pos"])
             if self.debug_oracle:
@@ -932,7 +1138,10 @@ class PerceiveExpertPolicy(Policy):
             action = self.skills.send(obs)
         except StopIteration:
             self.executor.done = True
-            action = {"type": "joint_delta", "values": [0.0] * 6, "gripper": 1.0}
+            action = {"type": "joint_delta", "values": [0.0] * 6,
+                      "gripper": self.executor.gripper}
+        if self.controller.active_part is not None:
+            self.target_sku = self.controller.active_part
         self._track_gripper_action(obs, action)
         return self._trace_debug_action(obs, action)
 

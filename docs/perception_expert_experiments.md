@@ -422,3 +422,62 @@ Across the conditional pack, the policy completed 23/168 episodes versus 134/168
 Episodes generally used 1,200 `/act` calls; exceptions were the two early `mock_m36_then_m24` protocol errors (98/102 calls) and the completed `mock_bolt_standing_tray` episodes. Average per-run p95 is the mean of episode p95 values. The longest local policy worker wall time was 15,989 s (about 4.44 h). No Modal app was used, so no Modal charge was incurred; local host compute cost was not separately measured. The mock runs' first launch attempt omitted `--task-packs`, and the engine rejected the mock task IDs as unknown. The runner was corrected to load `/submission/infra/mock_tasks`, and all six mock tasks then finished their 24-seed evaluations.
 
 Per-seed expert results are in `/home/ubuntu/perception-v1-evidence/milestone2/conditional/expert-results.json`. Policy `result.json`, `diagnostics.jsonl`, policy logs, and engine logs are under `/home/ubuntu/perception-v1-evidence/milestone2/conditional/<task>/policy-run/`. All conditional Docker workers exited after completion.
+
+### Milestone 3 triage and generic fixes
+
+Triage below refers to the pre-fix short runs (about four seeds per task where recorded). Target-level diagnostic buckets are used because an ordered task can be summarized as `no_grasp` when the first part was actually picked up and dropped before the second goal was attempted. Oracle sample counts were incomplete outside the rows where noted; these are diagnosis samples, not evaluation results.
+
+| Task | Oracle evidence | Full-perception triage | Main gap identified |
+|---|---|---|---|
+| `bolt_and_nut_to_fixture` | 0/4 completed. The first bolt was grasped and lifted, then dropped before placement; the ordered nut goal was not attempted. | 0/4 completed; first-part transport/placement failures prevented the nut goal. | Placement action/pose and failure to gate release on reaching the placement target. |
+| `mock_m24_hole_decoy` | Oracle result was not conclusive in the short sample. | Picked-up parts were dropped before placement in the observed traces. | Placement and placement-target reachability; not enough oracle evidence to isolate perception. |
+| `mock_m36_then_m24` | Oracle short runs were incomplete; the earlier `nut_m36`-through-bolt-skill path produced a protocol error. | The second nut was once assigned to the false `nut_m20 → hex_m30` candidate; goal-view confidence filtering corrected it to `nut_m24 → hex_m24`. | Generic goal-view candidate filtering and nut-to-hex skill dispatch. |
+| `mock_washer_over_hole` | 4/4 oracle samples completed. | The washer was grasped/lifted, but some traces ended without a successful placement (held at height or subsequently dropped). | Placement target and release sequencing. |
+| `mock_washer_on_standing_bolt` | One successful oracle sample was recorded; broader oracle coverage was incomplete. | Short runs failed to grasp the washer. | Grasp/pose estimation and generic washer-on-bolt goal handling. |
+| `mock_bolt_on_washer` | Oracle evidence was incomplete. | Bolt pickup was followed by a drop before placement in the observed traces. | Placement reachability and release sequencing. |
+| `mock_bolt_standing_tray` | No new oracle triage was needed for the tray regression. | 23/24 completed in the prior full-perception evaluation. | Existing tray behavior is the regression baseline. |
+
+The training-pack development runs on seeds 9300–9301 were also repeated after the precision changes. They did not improve completion: `train_stand_0` continued to drop its nut (while placing its bolt); `train_washer_hole_2` and `train_washer_bolt_2` dropped their carried parts; and `train_multi_nut_1` placed the first nut in one seed but dropped the other nut. The detailed per-target records are under `/home/ubuntu/perception-v1-evidence/milestone3/dev-training/` and `/home/ubuntu/perception-v1-evidence/milestone3/dev-training-postprecision/`.
+
+Changes in this worktree:
+
+| File | Change |
+|---|---|
+| `policy/perceive_expert.py` | Filter goal-view part candidates by keypoint peak confidence with fallback when none are visible; map matching-pocket nut instructions to the size-matched hex seat; reject low-confidence and spatially inconsistent wrist frames before averaging; preserve held-part pose from the measured palm transform; keep oracle/debug tracing gated by `RC_DEBUG_ORACLE`. |
+| `policy/skills.py` | Route nuts through hex placement even when a seat kind estimate is imperfect; remove the short-bolt near-head override so vertical-hole bolt grasp targets the mid-shank; count hold frames only after the commanded TCP pose is reached; for tray, nut-hex, washer, and vertical-bolt placement paths, abort without releasing when the placement pose remains unreachable. |
+| `infra/eval_diagnostics.py` | Keep evaluator-only per-target diagnostics and oracle metadata outside the policy input/action path. |
+
+The two M36 protocol seeds (9107 and 9112) were re-run for 250-step smoke tests after the generic nut/seat dispatch changes. Neither reproduced the protocol exception; neither capped test established task completion.
+
+A post-change oracle run on BNF seed 9100 verifies the placement-release guard: the bolt was grasped and lifted (max lift 0.2621 m), was retained through step 1200, and was not released, but the task did not complete and the nut was not attempted. The action trace shows why: the policy's target joint configuration produced a staged-model palm FK height of 0.0042 m while the measured palm remained at 0.1974 m, with 0.238 rad maximum target/measured joint error. The bolt remained at z≈0.284 m. Thus the guard prevents a high release/drop, but the bolt-insertion pose still needs a reachable palm-clearance solution; this is a remaining skill-planning failure, not evidence of perception success. Evidence is under `/home/ubuntu/perception-v1-evidence/milestone3/fix-smoke-bnf-hold-guard/oracle/bolt_and_nut_to_fixture/policy-run/`.
+
+The washer path has the same measured-palm reachability check before release, but the full-perception washer-on-standing-bolt evaluation still had 22 drops and one misplaced outcome. The guard therefore did not resolve the washer failure mode by itself.
+
+### Final full-perception measurement at cutoff
+
+Eight local workers in the v13 image started in parallel on seeds 9000–9003 and 9100–9119. The 08:30 UTC cutoff arrived before all workers finished. Three tasks wrote complete 24-seed summaries; five were stopped after their latest completed episode. The partial tasks did not flush aggregate `result.json` files, so their score means are not reported.
+
+| Task | Policy episodes completed | Policy mean score | Historical expert, full 24 seeds |
+|---|---:|---:|---:|
+| `bolt_to_tray` | 7/24 | 27.90 | 22/24; 95.60 |
+| `bolt_and_nut_to_fixture` | 0/21 | — | 11/24; 39.34 |
+| `mock_m24_hole_decoy` | 0/22 | — | 18/24; 64.30 |
+| `mock_m36_then_m24` | 0/24 | 3.63 | 24/24; 80.41 |
+| `mock_washer_over_hole` | 0/23 | — | 24/24; 99.74 |
+| `mock_washer_on_standing_bolt` | 1/24 | 3.98 | 24/24; 89.18 |
+| `mock_bolt_on_washer` | 0/21 | — | 9/24; 30.13 |
+| `mock_bolt_standing_tray` | 1/23 | — | 24/24; 90.79 |
+
+The expert figures are the existing historical comparator, not a rerun against the latest shared-skill edits. Policy full-task summaries:
+
+| Task | Failure buckets (24 episodes) |
+|---|---|
+| `bolt_to_tray` | 9 misplaced, 5 no grasp, 3 dropped, 7 completed |
+| `mock_m36_then_m24` | 16 dropped, 6 protocol errors, 1 no pickup, 1 misplaced |
+| `mock_washer_on_standing_bolt` | 22 dropped, 1 misplaced, 1 completed |
+
+The two earlier M36 smoke seeds 9107 and 9112 no longer reported protocol errors in this full run (both were classified as dropped). However, six other M36 seeds (9100, 9101, 9103–9106) did report protocol errors. Their traceback was not isolated before cutoff; the policy log shows successful HTTP responses and does not identify the underlying protocol exception.
+
+Complete summaries and per-seed evidence are under `/home/ubuntu/perception-v1-evidence/milestone3/final-v2-hold-guard/perception/`. The BNF, M24, washer-over-hole, bolt-on-washer, and standing-tray workers were stopped before producing their aggregate summaries; the per-step evaluator diagnostics and policy logs remain in their task directories. The three completed worker wall times were 17,084.8 s (`bolt_to_tray`), 16,832.4 s (`mock_m36_then_m24`), and 18,938.3 s (`mock_washer_on_standing_bolt`). This was local CPU work; no Modal app or charge was involved.
+
+The workers remained active and continued emitting completed-seed results until the cutoff; no individual run was identified as hung for more than 30 minutes and no rate limit occurred. Five remaining Docker workers were stopped at 08:35 UTC after the 08:30 cutoff (five minutes late while collecting the latest outputs); no v13 evaluation containers remain running. The partial result rows above are therefore explicitly incomplete and must not be treated as final 24-seed measurements.
