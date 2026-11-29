@@ -1,4 +1,4 @@
-"""Experimental goal-conditioned selector. The default manifest still loads pure v20."""
+"""Experimental goal-conditioned selector. The default manifest still loads the assembly policy."""
 from dataclasses import replace
 import os
 from pathlib import Path
