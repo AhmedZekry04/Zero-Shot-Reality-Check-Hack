@@ -257,12 +257,13 @@ class ScenePerception:
         fits = [f for f in fits if f is not None]
         return min(fits, key=lambda f: f[1])[0] if fits else None
 
-    def refine_fixture(self, frames, joints):
-        """Add a wrist silhouette to the fixed bench cameras while approaching a seat."""
+    def refine_fixture(self, frames, joints, gripper=None):
+        """Add a wrist silhouette to the fixed bench cameras while approaching a seat (gripper: opening, if known)."""
         if self.fixture is None:
             return None
         views = (1,) if os.environ.get("ZS_REFINE_WRIST", "1") == "1" else (0, 1, 2)
-        fitted = estimate_fixture(standard_frames(frames), self.rig(joints), prior=self.fixture, views=views)
+        fitted = estimate_fixture(standard_frames(frames), self.rig(joints), prior=self.fixture, views=views,
+                                  gripper=gripper)
         if fitted is None or np.linalg.norm(fitted[:2] - self.fixture[:2]) > 0.03:
             return self.fixture
         return fitted

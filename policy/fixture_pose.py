@@ -1,4 +1,5 @@
 """Estimate the seated fixture's x, y and yaw from its cyan outer silhouette."""
+from contextlib import contextmanager
 from itertools import product
 
 import cv2
@@ -31,6 +32,9 @@ CHAMFER = __import__("os").environ.get("ZS_FIX_CHAMFER", "1" if V2 else "0") == 
 # fixture the cyan outline follows the finger, not the fixture (~+0.5 mm fixture y in the survey fit). Drop both the
 # contour pixels and the model edge samples that fall on them (only for views taken with the gripper open).
 FINGERS = __import__("os").environ.get("ZS_FIX_FINGERS", "1" if V2 else "0") == "1"
+# The hover refine runs with the gripper closed on the carried part: mask the fingers at the current opening (engine
+# table, policy/finger_masks.py) and the space between them, where the part hangs.
+HOVER_FINGERS = __import__("os").environ.get("ZS_FIX_HOVER_FINGERS", "0") == "1"
 ITERS = int(__import__("os").environ.get("ZS_FIX_ITERS", "15" if V2 else "7"))  # correspondence rounds of the fit
 NFEV = int(__import__("os").environ.get("ZS_FIX_NFEV", "10"))  # least-squares evaluations per round
 # Open 2F-140 fingers in the 256x144 wrist image (engine segmentation render, identical at every arm pose).
@@ -58,6 +62,21 @@ def finger_mask():
 
 
 _FINGER_MASK = None
+
+
+def held_mask(gripper):
+    """Wrist-image pixels covered by the fingers at opening `gripper` (0 closed .. 1 open) and by a part held between
+    them: the convex hull of the two nearest tabulated openings' fingers, padded."""
+    from .finger_masks import masks
+    fractions, table = masks()
+    i = int(np.clip(np.searchsorted(fractions, gripper), 1, len(fractions) - 1))
+    union = (table[i - 1] | table[i]).astype(np.uint8)
+    points = cv2.findNonZero(union)
+    hull = np.zeros_like(union)
+    cv2.fillPoly(hull, [cv2.convexHull(points)], 1)
+    return cv2.dilate(hull, np.ones((2 * _FINGER_PAD + 1,) * 2, np.uint8)).astype(bool)
+
+
 _BOX_BASE = np.array(list(product((-0.125, -0.026), (-0.115, 0.115), (0., 0.022))))
 _BOX_CHAMFERED = np.array([*product((-0.026, 0.125), (-0.115, 0.115), (0., 0.113)),
                            *product((-0.024, 0.123), (-0.113, 0.113), (0.115,))])
@@ -74,6 +93,19 @@ def set_v2(on):
     _BOXES = [_BOX_BASE, _BOX_CHAMFERED if chamfer else _BOX_SHARP]
     FINGERS = _DEFAULTS["fingers"] if on else False
     ITERS = _DEFAULTS["iters"] if on else 7
+
+
+@contextmanager
+def v2_fit():
+    """The V2 fit (chamfered block, open-finger mask, 15 rounds) for the calls inside, whatever this episode's setting;
+    restores the episode's fit afterwards (ZS_FIX_V2_FAMILY: V2 for washer/through-washer steps only)."""
+    global _BOXES, FINGERS, ITERS
+    saved = _BOXES, FINGERS, ITERS
+    _BOXES, FINGERS, ITERS = [_BOX_BASE, _BOX_CHAMFERED], True, 15
+    try:
+        yield
+    finally:
+        _BOXES, FINGERS, ITERS = saved
 
 
 def _base(points, fixture):
@@ -131,10 +163,12 @@ def _silhouette(fixture, camera, occluder=None):
     return np.asarray(local).reshape(-1, 3), np.asarray(pixels).reshape(-1, 2)
 
 
-def estimate_fixture(images, cameras, *, prior=None, views=(0, 2), with_cost=False, open_gripper=False):
+def estimate_fixture(images, cameras, *, prior=None, views=(0, 2), with_cost=False, open_gripper=False, gripper=None):
     """Fit outer edges; return None if RGB provides too little support (with_cost: (pose, cost) or None).
-    open_gripper: the wrist view (1) was taken with the gripper open (its fingers are masked when FINGERS)."""
-    occluders = {1: finger_mask()} if open_gripper and FINGERS else {}
+    open_gripper: the wrist view (1) was taken with the gripper open (its fingers are masked when FINGERS);
+    gripper: else the opening while holding a part (fingers + part masked when HOVER_FINGERS)."""
+    occluders = {1: finger_mask()} if open_gripper and FINGERS else (
+        {1: held_mask(float(gripper))} if gripper is not None and HOVER_FINGERS else {})
     observed = [(i, tree) for i in views if (tree := _boundary(images[i], occluders.get(i))) is not None and tree.n]
     if not observed:
         return None

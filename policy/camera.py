@@ -89,6 +89,8 @@ class _Move:
     stall: int = 0  # min steps on this waypoint before a stall counts; 0 keeps STALL_ELAPSED
     settle: int = 0  # hold waypoints: may end after this many steps once the gripper reading stops changing (0 = off)
     still: float = 0.0  # palm motion per /act call (m) below which this waypoint counts the palm as still; 0 = STILL_M
+    ang: float = 0.0  # angular speed (rad per 50 ms step) for planners that use it; 0 keeps their default
+    rot_tol: float = 0.18  # rotation error (Frobenius) below which the waypoint counts as reached
 
 
 class CameraPlanner:
@@ -194,7 +196,7 @@ class CameraPlanner:
             wp = self.waypoint
             elapsed = step - self.started
             near = (np.linalg.norm(wp.position - palm) < wp.tolerance
-                    and np.linalg.norm(wp.rotation - rotation) < 0.18)
+                    and np.linalg.norm(wp.rotation - rotation) < getattr(wp, "rot_tol", 0.18))
             if TRACE:  # evaluation only: one line per /act call (palm error, rotation error, joints, commanded lead)
                 print(f"[diag] trace s={step} e={elapsed} h={wp.hold} err_mm={1000 * np.linalg.norm(wp.position - palm):.0f} "
                       f"rot={np.linalg.norm(wp.rotation - rotation):.2f} g={float(obs['proprio']['gripper']):.3f} "
