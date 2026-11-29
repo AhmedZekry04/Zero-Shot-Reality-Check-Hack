@@ -73,7 +73,9 @@ def rollout(task, seed, arm):
     from policy import assembly
     from unittest.mock import patch
 
-    assert arm in ("pure", "rule", "learned", "diagnostic")
+    assert arm in ("pure", "rule", "learned", "diagnostic", "aligned")
+    if arm == "aligned" and safety_stop_mode() != "enforce":
+        raise ValueError("alignment gate requires strict force stops")
     catalog = builtin_catalog()
     with tempfile.TemporaryDirectory() as d:
         Path(d, "suite.json").write_text(json.dumps(pack()))
@@ -84,12 +86,12 @@ def rollout(task, seed, arm):
     initial_state = env.state_hash()
     eid = ret["episode_id"]
     from policy import grounded
-    cls = {"pure": assembly.Policy, "diagnostic": grounded.RulePolicy, "rule": grounded.RulePolicy,
+    cls = {"pure": assembly.Policy, "aligned": assembly.Policy, "diagnostic": grounded.RulePolicy, "rule": grounded.RulePolicy,
            "learned": grounded.Policy}[arm]
     os.environ["RC_WEIGHTS_DIR"] = "/artifacts/" + ("v20/grounded-a/weights" if arm == "learned" else "v171/pure/weights")
     verify(assembly.__file__, os.environ["RC_WEIGHTS_DIR"], arm == "learned")
     p = cls()
-    planner_cls = assembly.AssemblyPlanner if arm == "pure" else grounded.GroundedPlanner
+    planner_cls = assembly.AssemblyPlanner if arm in ("pure", "aligned") else grounded.GroundedPlanner
     parse = assembly.AssemblyPlanner._plan if arm == "diagnostic" else planner_cls._plan
     log, parses, checks = io.StringIO(), [], []
     def observed_parse(planner, text, current, seats, *args, **kwargs):
@@ -113,6 +115,8 @@ def rollout(task, seed, arm):
     calls = []
     with contextlib.ExitStack() as stack:
         stack.enter_context(contextlib.redirect_stdout(log))
+        if arm == "aligned":
+            stack.enter_context(patch.object(assembly, "TRAY_ALIGN", True))
         stack.enter_context(patch.object(planner_cls, "_plan", observed_parse))
         stack.enter_context(patch.object(assembly.AssemblyPlanner, "_missed_placement",
                                          observe_check(assembly.AssemblyPlanner._missed_placement)))
@@ -146,12 +150,12 @@ def rollout(task, seed, arm):
 
 @app.local_entrypoint()
 def main(split: str, out: str, seeds: int = 4, arms: str = "pure", start: int = 22400):
-    from experiments.composition.suite import DISCOVERY, GATE, CONTROLS, CONFIRM
+    from experiments.composition.suite import DISCOVERY, GATE, CONTROLS, CONFIRM, ALIGN_GATE
     from itertools import product
     if modal.Workspace.from_context().hydrate().name != "ahmedzekry04":
         raise ValueError("incorrect workspace")
     sets = {"discovery": list(DISCOVERY), "gate": list(GATE) + list(CONTROLS), "confirm": list(CONFIRM),
-            "transfer": [*GATE, *CONTROLS, *CONFIRM]}
+            "transfer": [*GATE, *CONTROLS, *CONFIRM], "alignment": list(ALIGN_GATE)}
     jobs = list(product(sets[split], range(start, start + seeds), arms.split(",")))
     if Path(out).exists():
         raise ValueError("use new output")

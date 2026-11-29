@@ -1,17 +1,18 @@
 """Validate a complete closed-loop test matrix and bootstrap whole paired seeds."""
 from collections import Counter
-from itertools import product
+from itertools import combinations, product
 import json
 import random
 from statistics import mean
 
 import numpy as np
-from .suite import GATE, CONTROLS, CONFIRM
+from .suite import GATE, CONTROLS, CONFIRM, ALIGN_GATE
 
 
 def report(rows, start, seeds, split="gate"):
-    tasks = {"gate": [*GATE, *CONTROLS], "confirm": list(CONFIRM), "transfer": [*GATE, *CONTROLS, *CONFIRM]}[split]
-    arms = ("pure", "rule", "learned")
+    tasks = {"gate": [*GATE, *CONTROLS], "confirm": list(CONFIRM), "transfer": [*GATE, *CONTROLS, *CONFIRM],
+             "alignment": ALIGN_GATE}[split]
+    arms = ("pure", "aligned") if split == "alignment" else ("pure", "rule", "learned")
     seed_ids = range(start, start+seeds)
     expected = set(product(tasks, seed_ids, arms))
     lookup = {(r["task"], r["seed"], r["arm"]): r for r in rows}
@@ -21,6 +22,8 @@ def report(rows, start, seeds, split="gate"):
                for r in rows}
     if len(configs) != 1 or any(r["success"] != (r["end"] == "success") for r in rows):
         raise ValueError("configuration or termination mismatch")
+    if split == "alignment" and any(r.get("safety") != "enforce" for r in rows):
+        raise ValueError("alignment gate requires strict force stops")
     def correct(r):
         return (r["expected"] == r["planned"] if r["ordered"]
                 else sorted(r["expected"]) == sorted(r["planned"]))
@@ -61,7 +64,7 @@ def report(rows, start, seeds, split="gate"):
                     changed_but_wrong_plans=wrong_edits)
     return dict(arms={a: stats([r for r in rows if r["arm"]==a]) for a in arms},
                 tasks={t: {a: stats([lookup[t,s,a] for s in seed_ids]) for a in arms} for t in tasks},
-                pairs={f"{a}:{b}": compare(tasks,a,b) for a,b in [("pure","rule"),("pure","learned"),("rule","learned")]})
+                pairs={f"{a}:{b}": compare(tasks,a,b) for a,b in combinations(arms, 2)})
 
 
 if __name__ == "__main__":
@@ -70,7 +73,7 @@ if __name__ == "__main__":
     p.add_argument("files", nargs="+")
     p.add_argument("--start", required=True, type=int)
     p.add_argument("--seeds", required=True, type=int)
-    p.add_argument("--split", choices=["gate","confirm","transfer"], default="gate")
+    p.add_argument("--split", choices=["gate","confirm","transfer","alignment"], default="gate")
     a = p.parse_args()
     rows = []
     for f in a.files:
