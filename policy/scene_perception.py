@@ -247,9 +247,10 @@ class ScenePerception:
         the calibration accepts): the better of a free fit and one seeded by the current estimate; None if neither."""
         try:
             images, rig = standard_frames(frames), self.rig(joints)
-            fits = [estimate_fixture(images, rig, views=(1,), with_cost=True)]
+            fits = [estimate_fixture(images, rig, views=(1,), with_cost=True, open_gripper=True)]
             if self.fixture is not None:
-                fits.append(estimate_fixture(images, rig, prior=self.fixture, views=(1,), with_cost=True))
+                fits.append(estimate_fixture(images, rig, prior=self.fixture, views=(1,), with_cost=True,
+                                             open_gripper=True))
         except Exception as exc:  # noqa: BLE001 -- never lose the episode to a fit; keep the side-camera estimate
             print(f"[zs] wrist fixture fit failed: {type(exc).__name__}: {exc}", flush=True)
             return None
