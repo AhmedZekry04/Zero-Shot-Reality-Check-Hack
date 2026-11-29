@@ -18,6 +18,19 @@ separate policy container's network isolation, scratch reset, memory enforcement
 deadline. `policy_peak_rss_bytes` is policy-process CPU RSS; `sandbox_peak_gpu_mib` samples
 the whole GPU during evaluation (including the renderer). Neither is the official memory limit.
 
+## Submission manifest
+
+The repository default remains `manifest.json`. To package the perception-expert entry point for a
+submission, copy the schema-v3 manifest into the submission copy as `manifest.json`:
+
+```sh
+cp manifest.perceive_expert.json manifest.json
+```
+
+It selects `policy.perceive_expert:PerceiveExpertPolicy`. Keep the separate manifest in the source
+repository until the team is ready to change its default; the submitted model snapshot must contain
+all files under `perception/` and `kinematics/`.
+
 ## Modal
 
 From this repository, using the team profile and `RC_BUNDLE` (defaults to a sibling

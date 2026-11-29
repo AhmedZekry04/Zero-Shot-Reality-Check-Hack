@@ -23,7 +23,7 @@ ARM_JOINTS = (
 )
 
 
-def minimal_robot_xml(engine_root: Path) -> tuple[str, dict]:
+def minimal_robot_xml(engine_root: Path) -> tuple[str, dict, list[tuple[Path, Path]]]:
     sys.path.insert(0, str(engine_root))
     import mujoco
     from rc_engine.cell import BASE_Z
@@ -31,6 +31,21 @@ def minimal_robot_xml(engine_root: Path) -> tuple[str, dict]:
 
     spec = robot_spec()
     root = ET.fromstring(spec.to_xml())
+    assets_root = engine_root / "rc_engine" / "assets"
+    meshes = []
+    for mesh in spec.meshes:
+        if mesh.name == "wrist_mount":
+            source = Path(mesh.file)
+            folder = "wrist_mount"
+        elif mesh.name.startswith("gripper/"):
+            source = assets_root / "robotiq_2f140" / "assets" / mesh.file
+            folder = "robotiq_2f140"
+        else:
+            source = assets_root / "ur12e" / "assets" / mesh.file
+            folder = "ur12e"
+        if not source.is_file():
+            raise FileNotFoundError(f"robot mesh missing: {source}")
+        meshes.append((source, Path("kinematics") / "meshes" / folder / source.name))
     root.set("model", "ur12e_robotiq_2f140_kinematics")
     base_link = root.find(".//body[@name='base_link']")
     if base_link is None:
@@ -67,8 +82,9 @@ def minimal_robot_xml(engine_root: Path) -> tuple[str, dict]:
         "wrist_camera": WRIST_CAMERA,
         "base_position_world_m": [0.0, 0.0, BASE_Z],
         "fk_only": True,
+        "meshes": [str(destination) for _, destination in meshes],
     }
-    return xml, metadata
+    return xml, metadata, meshes
 
 
 def verify_fk(xml_path: Path, engine_root: Path, samples: int = 1000,
@@ -174,12 +190,26 @@ def build(output: Path, checkpoint: Path, engine_root: Path, samples: int) -> di
                  perception_dir / "fastener_manifest.json")
     camera_path = perception_dir / "camera_geometry.json"
     camera_path.write_text(json.dumps(camera_geometry(engine_root), indent=2))
-    xml, metadata = minimal_robot_xml(engine_root)
+    xml, metadata, meshes = minimal_robot_xml(engine_root)
+    for source, destination in meshes:
+        target = output / destination
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
     model_path = kinematics_dir / "robot.xml"
     model_path.write_text(xml)
     (kinematics_dir / "metadata.json").write_text(json.dumps(metadata, indent=2))
     fk = verify_fk(model_path, engine_root, samples=samples)
     (kinematics_dir / "fk_check.json").write_text(json.dumps(fk, indent=2))
+    (output / "README.md").write_text(
+        "# Private perception-expert model snapshot\n\n"
+        "This local snapshot is private team material. Do not publish or upload it to a public "
+        "model repository without authorization.\n\n"
+        "- `kinematics/`: FK-only UR12e, wrist-mount, and Robotiq model metadata, the 1,000-sample "
+        "FK check, and source meshes grouped by component. The runtime MJCF omits visual and "
+        "collision geoms; the meshes are included for package completeness and are not loaded by FK.\n"
+        "- `perception/`: keypoint checkpoint, camera calibration, fixture/part geometry, and "
+        "fastener metadata used by the policy.\n"
+    )
     return {"weights": str(output), "checkpoint": str(checkpoint), "camera_geometry": str(camera_path), "fk": fk}
 
 

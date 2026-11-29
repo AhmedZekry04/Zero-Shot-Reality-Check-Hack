@@ -1,4 +1,4 @@
-"""Generator-based manipulation skills shared by the privileged expert and policy."""
+"""Generator-based manipulation skills shared by the expert and policy."""
 from __future__ import annotations
 
 import math
@@ -67,45 +67,6 @@ class Executor(Protocol):
     @property
     def measured_q(self) -> np.ndarray: ...
     def send(self, dq: np.ndarray, grip: float, *, noisy: bool = False): ...
-
-
-class PrivilegedWorld:
-    """World-model adapter over the in-process engine environment."""
-
-    def __init__(self, env):
-        self.env = env
-        self.model, self.data, self.tip = env.model, env.data, env.tip
-        self.seats = env.seats
-
-    def __getattr__(self, name):
-        return getattr(self.env, name)
-
-    @property
-    def fixture_pose(self):
-        value = self.env.fixture_pose
-        return value() if callable(value) else value
-
-    def part_pose(self, name):
-        return self.env.part_pose(name)
-
-    def bolt_points(self, name):
-        return self.env.bolt_points(name)
-
-    def seat_pose(self, goal, slot=0, slots=1):
-        return self.env.seated_pose(goal, slot, slots)
-
-    def seated_pose(self, goal, slot=0, slots=1):
-        return self.seat_pose(goal, slot, slots)
-
-    def part_geometry(self, name):
-        return self.env.task.part(name).part
-
-    def goal_ok(self, goal):
-        return self.env._goal_ok(goal)
-
-    def palm(self):
-        d = self.env.data
-        return d.site_xpos[self.tip].copy(), d.site_xmat[self.tip].reshape(3, 3).copy()
 
 
 class PerceivedWorld:

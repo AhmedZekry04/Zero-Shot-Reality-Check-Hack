@@ -485,3 +485,46 @@ The workers remained active and continued emitting completed-seed results until 
 ## Branch status
 
 The milestone 3 code changes described above are on `devin/1795875799-perception-expert-m3-wip` and are not part of this branch. They regressed `bolt_to_tray` from 22/24 to 7/24, so the release candidate on this branch uses the milestone 2 policy.
+
+## Release candidate
+
+This branch remains on the milestone 2 policy. `manifest.perceive_expert.json` is schema v3 and names `policy.perceive_expert:PerceiveExpertPolicy`; the tracked `manifest.json` remains unchanged. For submission, copy the alternate manifest over `manifest.json` as described in `infra/README.md`. The test submission snapshot used that manifest without modifying the tracked default.
+
+`weights_stage/` was rebuilt with `tools/build_weights.py`; it is 59 MiB and includes a private model card, the FK-only kinematics MJCF and its meshes, and the perception checkpoint plus camera, fixture, fastener, and part geometry. The model card describes the folder contents and private status.
+
+The v13 judged-image self-test ran against the submission snapshot and the mounted `weights_stage` (`--weights /weights`):
+
+```text
+16 passed · 0 skipped · 0 notes
+ALL PASS
+```
+
+The network-isolated v13 check ran the engine and policy in one `--network none` container, connected only over loopback. `bolt_to_tray` seed 9000 completed successfully in 325 steps (score 93.8452); cumulative `/act` time was 2.429 s of the 90 s budget (p95 4.2 ms).
+
+The release-candidate regressions used the same seeds, 9100–9119 and 9000–9003, with one local v13 worker per task:
+
+### `bolt_to_tray`
+
+| Measure | Release candidate | Milestone 2 policy baseline | Historical expert |
+|---|---:|---:|---:|
+| Completion | 22/24 | 22/24 | 22/24 |
+| Mean score | 90.1558 | 90.1208 | 95.5976 |
+| Failure buckets | 9104, 9106: dropped at step limit | — | 9102 misplaced; 9114 dropped |
+| Maximum cumulative `/act` per repetition | 5.072 s / 90 s | — | — |
+| Total `/act` / calls | 63.418 s / 8,203 | — | — |
+
+### `mock_bolt_standing_tray`
+
+| Measure | Release candidate | Milestone 2 policy baseline | Historical expert |
+|---|---:|---:|---:|
+| Completion | 24/24 | 23/24 | 24/24 |
+| Mean score | 88.8611 | 86.39 | 90.79 |
+| Failure buckets | None | One incomplete episode | None |
+| Maximum cumulative `/act` per repetition | 3.162 s / 90 s | — | — |
+| Total `/act` / calls | 65.182 s / 8,200 | — | — |
+
+Per-seed results and evaluator diagnostics are preserved in `/home/ubuntu/perception-v1-evidence/milestone4-release-candidate/regressions/{btt,standing}/result.json`; policy and engine logs are alongside them. Neither regression exceeded the 90 s `/act` budget.
+
+The judged inference path now builds the non-pretrained ResNet-18 backbone locally rather than importing `torchvision` when loading the policy. This avoids the Triton import chain observed in the earlier runtime startup crash; checkpoint loading was strict, and the v13 heatmap output matched a `torchvision` reference exactly (maximum absolute difference 0.0).
+
+Known limitations: fixture-seat tasks (hex pocket, hole insertion, washers) are not yet solved by this policy. The mock pack is only 1/6 tasks, so this release-candidate regression is not evidence of hidden-task coverage.

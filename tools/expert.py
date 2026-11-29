@@ -9,7 +9,7 @@ import time
 import numpy as np
 from PIL import Image
 
-from policy.skills import MAXD, PrivilegedWorld, SkillController, StepFeedback
+from policy.skills import MAXD, SkillController, StepFeedback
 from rc_engine.schema import JointDelta
 from rc_engine.tasks import builtin_catalog
 
@@ -50,6 +50,45 @@ class ExpertExecutor:
         except EpisodeDone:
             done = True
         return StepFeedback(self.measured_q, done=done)
+
+
+class PrivilegedWorld:
+    """World-model adapter over the in-process engine environment."""
+
+    def __init__(self, env):
+        self.env = env
+        self.model, self.data, self.tip = env.model, env.data, env.tip
+        self.seats = env.seats
+
+    def __getattr__(self, name):
+        return getattr(self.env, name)
+
+    @property
+    def fixture_pose(self):
+        value = self.env.fixture_pose
+        return value() if callable(value) else value
+
+    def part_pose(self, name):
+        return self.env.part_pose(name)
+
+    def bolt_points(self, name):
+        return self.env.bolt_points(name)
+
+    def seat_pose(self, goal, slot=0, slots=1):
+        return self.env.seated_pose(goal, slot, slots)
+
+    def seated_pose(self, goal, slot=0, slots=1):
+        return self.seat_pose(goal, slot, slots)
+
+    def part_geometry(self, name):
+        return self.env.task.part(name).part
+
+    def goal_ok(self, goal):
+        return self.env._goal_ok(goal)
+
+    def palm(self):
+        d = self.env.data
+        return d.site_xpos[self.tip].copy(), d.site_xmat[self.tip].reshape(3, 3).copy()
 
 
 class Expert:

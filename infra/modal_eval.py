@@ -175,8 +175,7 @@ def freeze_collection(tag: str, data_tag: str, minimum: int) -> dict:
 
 
 def run_harness(repo: Path, weights: Path, task_arg: str, seed_arg: str, max_steps: int | None,
-                log_dir: Path, *, debug_oracle: bool = False,
-                debug_ablation: str = "oracle") -> dict:
+                log_dir: Path) -> dict:
     import os
     import subprocess
     import sys
@@ -225,8 +224,6 @@ def run_harness(repo: Path, weights: Path, task_arg: str, seed_arg: str, max_ste
     try:
         with (log_dir / "engine.log").open("w") as log:
             engine_env = {**os.environ, "RC_DIAGNOSTIC_FD": str(diagnostic_write_fd)}
-            if debug_oracle:
-                engine_env["RC_DEBUG_ORACLE"] = "1"
             engine = subprocess.Popen(
                 [sys.executable, "-m", "infra.diagnostic_engine", "--host", "127.0.0.1",
                  "--task-packs", str(PACK), "--tasks", ",".join(tasks)],
@@ -240,8 +237,6 @@ def run_harness(repo: Path, weights: Path, task_arg: str, seed_arg: str, max_ste
             try:
                 result = evaluate(
                     "http://127.0.0.1:8090", repo, weights, tasks, parse_seeds(seed_arg), log_dir, max_steps,
-                    debug_oracle=debug_oracle, debug_dir=log_dir / "oracle-debug",
-                    debug_ablation=debug_ablation,
                 )
             except BaseException:
                 for path in log_dir.glob("*.log"):

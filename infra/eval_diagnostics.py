@@ -138,76 +138,14 @@ def target_samples(env, pad_indices, start_heights):
     }
 
 
-def oracle_snapshot(env, seed):
-    parts = {}
-    bolts = {}
-    sku_to_name = {}
-    for task_part in env.task.parts:
-        name, part = task_part.name, task_part.part
-        position, rotation = env.part_pose(name)
-        sku_to_name[part.part_id] = name
-        parts[name] = {
-            "sku": part.part_id,
-            "position": position.tolist(),
-            "rotation": rotation.reshape(3, 3).tolist(),
-        }
-        if part.shape == "bolt":
-            bolts[name] = {key: value.tolist() for key, value in env.bolt_points(name).items()}
-    slots = env._tray_slots()
-    seated_poses = {}
-    goals = []
-    for goal in env.task.goals:
-        part = env.task.part(goal.part).part
-        position, quaternion = env.seated_pose(goal, *slots.get(goal.part, (0, 1)))
-        seated_poses[part.part_id] = {
-            "position": position.tolist(),
-            "quaternion": quaternion.tolist(),
-        }
-        goals.append({
-            "part": part.part_id,
-            "name": goal.part,
-            "seat": goal.seat,
-            "on": goal.on,
-            "pose": goal.pose,
-        })
-    fixture = env.fixture_pose
-    seat_data = {
-        name: {
-            "kind": seat.kind,
-            "xy": list(seat.xy),
-            "floor_z": float(seat.floor_z),
-            "top_z": float(seat.top_z),
-            "yaw": float(seat.yaw),
-            "flat_normal_yaw": float(seat.flat_normal_yaw),
-            "half": list(seat.half),
-        }
-        for name, seat in env.seats.items()
-    }
-    return {
-        "seed": int(seed),
-        "step": int(env.step_count),
-        "fixture_pose": [float(fixture.x), float(fixture.y), float(fixture.yaw)],
-        "part_poses": parts,
-        "bolt_points": bolts,
-        "sku_to_name": sku_to_name,
-        "seats": seat_data,
-        "seated_poses": seated_poses,
-        "goals": goals,
-        "engine_target_q": env.target.tolist(),
-        "engine_measured_q": env.data.qpos[:6].tolist(),
-    }
-
-
-def observe_engine(stream, serve, *, include_oracle=False):
+def observe_engine(stream, serve):
     from rc_engine.episode import EpisodeManager
     from rc_engine.tasks.tabletop import TabletopEnv
 
     reset = EpisodeManager.reset
-    episode_step = EpisodeManager.step
     step = TabletopEnv.step
     active = None
     episode_id = None
-    seed = None
     pads = {}
     heights = {}
 
@@ -216,13 +154,12 @@ def observe_engine(stream, serve, *, include_oracle=False):
                                 separators=(",", ":")) + "\n")
 
     def observed_reset(manager, body):
-        nonlocal active, episode_id, seed, pads, heights
+        nonlocal active, episode_id, pads, heights
         active = None
         result = reset(manager, body)
         env = manager.env
         if isinstance(env, TabletopEnv):
             episode_id = result["episode_id"]
-            seed = body["seed"]
             pads = {
                 env.model.geom("gripper/left_pad1").id: 1,
                 env.model.geom("gripper/right_pad1").id: 2,
@@ -233,20 +170,7 @@ def observe_engine(stream, serve, *, include_oracle=False):
             }
             active = env
             record(0, list(heights), None)
-            if include_oracle:
-                result = attach_oracle(manager, result)
         return result
-
-    def attach_oracle(manager, result):
-        payload = {
-            **result,
-            "observation": {
-                **result["observation"],
-                "_debug_oracle": oracle_snapshot(manager.env, seed),
-            },
-        }
-        manager.last_payload = payload
-        return payload
 
     def observed_step(env, action):
         result = step(env, action)
@@ -254,13 +178,6 @@ def observe_engine(stream, serve, *, include_oracle=False):
             record(env.step_count, target_samples(env, pads, heights), env.protective_stop)
         return result
 
-    def observed_episode_step(manager, body):
-        result = episode_step(manager, body)
-        if include_oracle and manager.env is active and isinstance(manager.env, TabletopEnv):
-            result = attach_oracle(manager, result)
-        return result
-
     with (patch.object(EpisodeManager, "reset", observed_reset),
-          patch.object(EpisodeManager, "step", observed_episode_step),
           patch.object(TabletopEnv, "step", observed_step)):
         serve()

@@ -11,7 +11,7 @@ from infra.eval_diagnostics import observe_engine
 def main():
     descriptor = int(os.environ.pop("RC_DIAGNOSTIC_FD"))
     with os.fdopen(descriptor, "w", buffering=1) as stream:
-        observe_engine(stream, serve, include_oracle=os.environ.get("RC_DEBUG_ORACLE") == "1")
+        observe_engine(stream, serve)
 
 
 if __name__ == "__main__":
