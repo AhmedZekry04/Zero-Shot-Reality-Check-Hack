@@ -1,5 +1,7 @@
 # SmolVLA — Team Zero-Shot
 
+**Recommended private candidate: candidate-v3 (training seed 2028).** The [enforced tie-break and pooled analysis](#candidate-v2-versus-v3-enforced-tie-break) did not distinguish the candidates on points; v3 had fewer protective stops. Keep candidate-v2 as a fallback. Neither policy completed a benchmark repetition.
+
 ## Baseline protocol
 
 - Branch: `devin/1795877809-smolvla` (PR base: `dev`).
@@ -592,6 +594,27 @@ All eight task receipts per run reported `safety_stop: enforce`. Seed 2028 beat 
 **Single data-mix fit.** All 12 added episodes completed under enforced collection, adding 5,170 frames. `a4979fc-synthetic-baseline-repro-mix-r1` trained on 51 episodes / 22,278 frames with seed 2026 and completed 3,500 updates in 372.9 s on A100 80 GB SXM (about **$0.37** estimated training-container compute). On the official enforced 9000–9003 comparison it scored **0.167151 public / 0.000000 mock / 0.041788 estimated weighted**, with **11 TCP-force stops** and **0/32 completions**. All points came from bolt-and-nut-to-fixture; the added examples did not improve the two targeted mock tasks. This augmentation did not beat v2 and was not evaluated on held-out seeds. Its one fit does not rule out benefits from broader matched-expert data.
 
 All new jobs used `oparaugunna`; the four benchmark runs consumed **8,770 A10 scoring-worker seconds**. The separate weights tags are the reproduction tag suffixed with `-seed2027` and `-seed2028`, plus the mix tag above, on `smolvla-ur12e-models-1795877809`. Benchmark receipts, collection outcomes, and fit receipts are preserved under `~/smolvla-abs-shared-audit/`. Candidate-v2 remains unchanged; no new package was published, submitted, or merged.
+
+## Candidate-v2 versus v3 enforced tie-break
+
+Seed 2028 was packaged separately as `smolvla-ur12e-models-1795877809:/candidate-v3` in `oparaugunna`, with the offline package self-test reporting `10 passed · 0 skipped · 0 notes`, `ALL PASS`. The package includes the inference code, checksums, prior receipts and a `weights/` directory mountable at `/weights`. Policy, safety and data module hashes matched the v2 package. The original v2 package was retained; nothing was published, submitted or merged.
+
+Both checkpoints ran the official scorer on previously unused seeds **9200–9207** (8 tasks × 8 repetitions each) with the unchanged production prefix-8 adapter. Every task receipt had `safety_stop: enforce`. The fresh rolls used neither training seeds nor the earlier comparison or held-out seeds.
+
+| Official set | Candidate | Public | Mock | Estimated weighted proxy | TCP-force stops | Completions |
+|---|---|---:|---:|---:|---:|---:|
+| 9000–9003 | v2 | 0.075857 | 0.207562 | 0.174636 | 8/32 | 0/32 |
+| 9000–9003 | v3 | 0.000000 | 0.178040 | 0.133530 | 6/32 | 0/32 |
+| 9100–9103 | v2 | 0.019967 | 0.091087 | 0.073307 | 7/32 | 0/32 |
+| 9100–9103 | v3 | 0.168290 | 0.129397 | 0.139120 | 4/32 | 0/32 |
+| 9200–9207 | v2 | 0.126519 | 0.112318 | 0.115868 | 20/64 | 0/64 |
+| 9200–9207 | v3 | 0.072825 | 0.115522 | 0.104848 | 10/64 | 0/64 |
+| Pooled | v2 | 0.087216 | 0.130821 | 0.119920 | 35/128 | 0/128 |
+| Pooled | v3 | 0.078485 | 0.134620 | 0.120587 | 20/128 | 0/128 |
+
+The paired percentile bootstrap used 100,000 draws, resampling matched scene seeds with replacement and keeping all eight tasks and both candidates together within each seed. The pooled bootstrap preserves the three sets' 4/4/8 seed counts. Pooled means weight repetitions equally within each task (the 64-rep set contributes half), then weight public 25% and mock 75%. The fresh weighted difference (v3 − v2) was **−0.011021**, 95% CI **[−0.081146, +0.055654]**; the pooled difference was **+0.000667**, 95% CI **[−0.060777, +0.063868]**. The earlier set differences were −0.041105 [−0.220195, +0.137984] on 9000–9003 and +0.065813 [−0.014197, +0.162863] on 9100–9103. These intervals quantify variability across paired scenes, not across fresh model fits; the pooled comparison also includes the set that selected seed 2028.
+
+**Recommend candidate-v3 for fewer stops, not a proven points advantage:** 20/128 versus 35/128 pooled, and 10/64 versus 20/64 on the fresh set. Neither candidate completed a task. The two fresh receipts and bootstrap output are preserved in `~/smolvla-abs-shared-audit/` as `candidate-v{2,3}-enforced-9200-9207-r1.json` and `candidate-v2-v3-pooled-r1.json`.
 
 ## Research references
 
