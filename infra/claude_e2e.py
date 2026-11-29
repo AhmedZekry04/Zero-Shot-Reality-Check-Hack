@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import hashlib
 
 import modal
 
@@ -71,6 +72,15 @@ def evaluate_rep(task, seed, entry, weights, max_steps=1200, env=""):
         del os.environ[key]
     os.environ["RC_WEIGHTS_DIR"] = f"/artifacts/{weights}" if weights else "/tmp/none"
     if weights.startswith("v171/"):
+        src = pathlib.Path("/submission")
+        digest = hashlib.sha256()
+        for file in sorted((src / "policy").rglob("*.py")):
+            digest.update(str(file.relative_to(src)).encode() + b"\0" + hashlib.sha256(file.read_bytes()).digest())
+        if digest.hexdigest() not in {
+                "4041aa582905f340917c0dd9c6c47c09ffea2908d7aa6f7dfe190c81b757a1ae",  # pure c228b47
+                "5a59dc0a91ddeaf1d7a01129dbde83cab9495ff1c0dedc6953483a0f0236b94f",  # optional release patch
+        }:
+            raise ValueError("v171 weights require the c228b47 policy tree (optionally with v171-direct-bore.patch)")
         for filename in ("perc/perc.safetensors", "perc_held/perc.safetensors", "perc_held2/perc.safetensors",
                          "pose.safetensors", "bench_calibration.safetensors"):
             if not pathlib.Path(os.environ["RC_WEIGHTS_DIR"], filename).is_file():

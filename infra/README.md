@@ -4,6 +4,8 @@ The policy base is `c228b47aa94b69be1c45f15733cd82c5831b1e62`. Place the complet
 `Dyst0/zero-shot-rc-perception@4c3ec10da45221edd914dddee27243423cf53e50` in
 `v171/pure/weights` on the `zeroshot-eval-artifacts` volume in the selected Modal workspace.
 Point `RC_ENGINE_DIR` at the **engine directory containing `rc_engine/`** from practice pack a4979fc.
+Use this experiment branch, or restore `policy/` from `c228b47` in a disposable
+checkout. The harness checks all v17.1 policy sources and refuses other revisions.
 The local machine needs the Modal client; the evaluation image provides runtime dependencies.
 
 ```sh
