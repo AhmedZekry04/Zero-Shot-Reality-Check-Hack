@@ -52,9 +52,16 @@ _DESCRIPTORS = (
 _GENERIC = re.compile(r"\b(?:fasteners?|parts?|pieces?|items?|components?|objects?|things?)\b")
 # a modifier after the noun that still picks the part: "with the larger diameter", "that is smaller", "of size M24"
 _POST = (r"^\s*,?\s*(?:(?:with|having)\s+(?:the\s+|a\s+)?(?:[\w-]+\s+){1,2}?(?:diameter|size|length|thread|shank|width"
-         r"|across[\s-]flats)\b(?!-)|(?:that|which)\s+(?:is|are|looks?)\s+(?:the\s+)?[\w-]+(?:\s+one)?(?:\s+of\s+the\s+\w+)?\b"
+         r"|across[\s-]flats)\b(?!-)|(?:that|which)\s+(?:is|are|looks?)\s+(?:not\s+)?(?:the\s+)?[\w-]+(?:\s+one)?(?:\s+of\s+the\s+\w+)?\b"
          r"|of\s+(?:size\s+)?m?\s*\d+(?:\s*mm)?\b|m\s*\d+(?:\s*x\s*\d+)?\b)")
 _NP_END = re.compile(r"\b(?:into|in|onto|on|to|over|inside|through|down|around|across|above|from|and)\b")
+_EXT = r"(?:larg|bigg|small|tini|long|short|wid|narrow|thinn|thick|heavi|light)est"
+# "neither the largest nor the smallest" / "not the smallest or the largest": the middle one
+_NEITHER = re.compile(rf"\b(?:neither|not)\s+(?:the\s+)?({_EXT})\s+(?:nor|or|and\s+not)\s+(?:the\s+)?({_EXT})\b")
+_NOT_EXT = re.compile(rf"\bnot\s+(?:the\s+)?({_EXT})\b")
+# "the smallest and the largest nuts" / "the M24 and the M36 nut": one noun phrase per part
+_COORD = re.compile(r"\b(?:both\s+)?(?:the\s+)?(m\d+(?:x\d+)?|[a-z]+(?:[\s-]sized)?)\s+and\s+(?:the\s+)?"
+                    r"(m\d+(?:x\d+)?|[a-z]+(?:[\s-]sized)?)\s+(bolt|nut|washer|screw)s?\b")
 _SENTENCE = re.compile(r"[.;!?]+(?=\s|$)|[.;!?]+(?=[a-z])")
 # "After X, Y" / "Once X, Y" / "Before Y, X" and "Y after X" / "Y once X" / "Y, but first X": execution order
 _LEAD_SUB = re.compile(r"^(after|once|when|whenever|as soon as|before)\s+(.+?)\s*,\s*(.+)$")
@@ -161,6 +168,31 @@ def _strip(clause):
         clause = stripped
 
 
+def _direction(word):
+    """Which part a modifier picks: a size, the middle, or the low/high end (None: not a size modifier)."""
+    size = re.fullmatch(r"m(\d+)(?:x\d+)?", word)
+    if size:
+        return int(size[1])
+    if _MID.fullmatch(word):
+        return "mid"
+    if _SMALL.fullmatch(word) or _SHORT.fullmatch(word):
+        return "low"
+    if _LARGE.fullmatch(word) or _LONG.fullmatch(word):
+        return "high"
+    return None
+
+
+def _split_coordination(text):
+    """"the smallest and the largest nuts" -> "the smallest nut and the largest nut" when the two modifiers pick
+    different parts; "the larger and heavier nut" (both the high end) stays one part."""
+    def one(match):
+        first, second = _direction(match[1]), _direction(match[2])
+        if first is None or second is None or first == second:
+            return match[0]
+        return f"the {match[1]} {match[3]} and the {match[2]} {match[3]}"
+    return _COORD.sub(one, text)
+
+
 def _ordered_pieces(sentence):
     """A sentence's placement clauses in execution order (subordinate "after/once/before" clauses moved)."""
     sentence = _strip(sentence)
@@ -183,7 +215,7 @@ def _ordered_pieces(sentence):
         word, rest = lead[1], sentence[len(lead[1]):]
         cuts = [m.start() for m in re.finditer(",", rest)]
         cut = next((c for c in cuts if re.match(rf"^\s*,\s*(?:{_VERB}|[a-z]+\s+(?:the|a|an|both|each|its)\b)",
-                                                 rest[c:]) and not re.match(r"^\s*,\s*(?:head|on|with|and|\w+ing|\w+ed)\b",
+                                                 rest[c:]) and not re.match(r"^\s*,\s*(?:head|on|with|and|(?!(?:bring|feed)\b)(?:\w+ing|\w+ed))\b",
                                                                             rest[c:])), cuts[0])
         sub, main = _ordered_pieces(rest[:cut]), _ordered_pieces(rest[cut + 1:])
         return main + sub if word == "before" else sub + main
@@ -234,6 +266,8 @@ def _clauses(instruction):
                                                                            "its", text)))
     text = re.sub(r"\s*(?:->|→|=>)\s*", " to ", text)
     text = re.sub(r"\b((?:bolt|nut|washer|screw|ring)s?)\s*:\s*", r"\1 to ", text)  # "Washer: tray."
+    text = _NEITHER.sub(lambda m: "middle-sized" if {_direction(m[1]), _direction(m[2])} == {"low", "high"} else m[0], text)
+    text = _split_coordination(text)
     text = text.replace(",", " , ")
     pieces = [_named(_strip(piece)) for sentence in _SENTENCE.split(text) for piece in _ordered_pieces(sentence)]
     for index, clause in enumerate(pieces):
@@ -346,6 +380,11 @@ def _referents(subject, context, kind, parts, tray, seats=()):
         return _best(pool, lambda p: min(abs(p.size_mm - d) for d in kit_cues)) if pool else []
     kit = [p for p in pool if p.size_mm in KIT_SIZES.get(kind, ())]
     pool = kit or pool
+    excluded = _NOT_EXT.search(subject)
+    if excluded and len({p.size_mm for p in pool}) > 1:  # "the nut that is not the largest"
+        extreme = _best(pool, lambda p: p.size_mm, largest=_direction(excluded[1]) == "high")
+        pool = [p for p in pool if p not in extreme]
+        subject = subject[:excluded.start()] + subject[excluded.end():]
     position = _NEAR_TRAY.search(context) or _FAR_TRAY.search(context)
     if position and not re.search(r"\b(?:into|in|onto|to|over|inside|through|on|for)\b", context[:position.start()]):
         where = _landmark(position, tray, seats or ([tray] if tray is not None else []))

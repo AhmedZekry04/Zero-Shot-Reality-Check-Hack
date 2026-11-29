@@ -29,6 +29,7 @@ WRIST_MOUNT = camera_frame([-1.0, 0.0, 0.0, 0.0, 0.92388, 0.38268])
 WRIST_OFFSET = np.array([0.0140, 0.1103, 0.0649]) - PALM_POSITION
 SIDE = np.stack((LEFT, RIGHT))
 POSITION_SCALE = 0.015
+CAL_CLIP = 4.0 if __import__("os").environ.get("ZS_CAL_WIDE", "1") == "1" else 2.0  # side-camera correction, in scale units
 ROTATION_SCALE = np.deg2rad(1.5)
 
 
@@ -52,7 +53,7 @@ def side_corrections(cameras):
 def calibrated_rig(joints, correction):
     rig = camera_rig(joints)
     for i in (0, 2):
-        row = np.clip(correction[i], -2, 2)
+        row = np.clip(correction[i], -CAL_CLIP, CAL_CLIP)
         rig[i, :3] += POSITION_SCALE * row[:3]
         vector = ROTATION_SCALE * row[3:]
         angle = np.linalg.norm(vector)

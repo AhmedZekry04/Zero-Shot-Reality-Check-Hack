@@ -12,6 +12,7 @@ from .side_calibration import SIZE
 from .skills import TABLE_Z, yaw
 
 NOMINAL = np.array([0.594, 0.009, -np.pi / 2])
+FIX_WIDE = __import__("os").environ.get("ZS_FIX_WIDE", "1") == "1"  # fixture yaw search over ±27° starts, ±36° bounds
 SEATS = (
     ("tray", "tray", None, (-0.0735, 0., 0.004)),
     ("bore_m16", "hole_vertical", 16, (0.0072, 0.0035, 0.115)),
@@ -77,8 +78,8 @@ def _silhouette(fixture, camera):
     return np.asarray(local).reshape(-1, 3), np.asarray(pixels).reshape(-1, 2)
 
 
-def estimate_fixture(images, cameras, *, prior=None, views=(0, 2)):
-    """Fit outer edges; return None if RGB provides too little support."""
+def estimate_fixture(images, cameras, *, prior=None, views=(0, 2), with_cost=False):
+    """Fit outer edges; return None if RGB provides too little support (with_cost: (pose, cost) or None)."""
     observed = [(i, tree) for i in views if (tree := _boundary(images[i])) is not None and tree.n]
     if not observed:
         return None
@@ -95,9 +96,11 @@ def estimate_fixture(images, cameras, *, prior=None, views=(0, 2)):
         return np.minimum(errors, 9).mean()
 
     centre = NOMINAL if prior is None else prior
-    starts = [centre + offset for offset in product((-0.03, 0, 0.03), (-0.03, 0, 0.03), (-0.16, 0, 0.16))]
+    yaws = (-0.48, -0.32, -0.16, 0, 0.16, 0.32, 0.48) if FIX_WIDE else (-0.16, 0, 0.16)
+    starts = [centre + offset for offset in product((-0.03, 0, 0.03), (-0.03, 0, 0.03), yaws)]
     pose = min(starts, key=cost) if prior is None else np.asarray(prior)
-    lo, hi = NOMINAL - [0.065, 0.065, 0.55], NOMINAL + [0.065, 0.065, 0.55]
+    span = 0.63 if FIX_WIDE else 0.55  # engine cap: ±35° fixture yaw
+    lo, hi = NOMINAL - [0.065, 0.065, span], NOMINAL + [0.065, 0.065, span]
     pose = np.clip(pose, lo, hi)
     for _ in range(7):
         pairs = [(i, points[d < 6], px[d < 6]) for i, points, px, d in matches(pose)]
@@ -112,4 +115,7 @@ def estimate_fixture(images, cameras, *, prior=None, views=(0, 2)):
         if np.linalg.norm(fit.x - pose) < 1e-5:
             break
         pose = fit.x
-    return pose if cost(pose) < 3.5 else None
+    final = cost(pose)
+    if with_cost:
+        return (pose, final) if final < 3.5 else None
+    return pose if final < 3.5 else None

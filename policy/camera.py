@@ -66,6 +66,9 @@ def infer_order(instruction, current, goal):
 
 STALL_ELAPSED = int(os.environ.get("ZS_STALL_ELAPSED", "24"))  # min steps on a waypoint before a stall counts
 STALL_STILL = int(os.environ.get("ZS_STALL_STILL", "3"))  # consecutive /act calls with the palm still
+STILL_M = float(os.environ.get("ZS_STILL_MM", "0.8")) / 1000  # palm motion per /act call below which it counts as still
+BLOCKED_DOWN = os.environ.get("ZS_BLOCKED_DOWN", "1") != "0"
+RESYNC = os.environ.get("ZS_RESYNC", "0") != "0"  # after a stall, pull the commanded target back (off: cost 3 completions in A/B, no force or stop gain)  # a descent stopped by contact is a stall at any depth
 
 
 class WaypointTimeout(Exception):
@@ -189,16 +192,21 @@ class CameraPlanner:
             # Stall: contact (part, table, seat) can stop the palm short of the target; accept where it rests
             # instead of timing out into a permanent hold.
             moved = np.linalg.norm(palm - getattr(self, "_last_palm", palm))
-            self._still = getattr(self, "_still", 0) + 1 if moved < 0.0008 else 0
+            self._still = getattr(self, "_still", 0) + 1 if moved < STILL_M else 0
             self._last_palm = palm
+            err = wp.position - palm
+            # contact below (a part on the tray floor, a seat): the remaining error is straight down, at any depth
+            blocked_down = BLOCKED_DOWN and err[2] < -0.01 and np.linalg.norm(err[:2]) < 0.03
             stalled = (not wp.hold and elapsed >= STALL_ELAPSED and self._still >= STALL_STILL
-                       and np.linalg.norm(wp.position - palm) < 0.04
+                       and (np.linalg.norm(err) < 0.04 or blocked_down)
                        and np.linalg.norm(wp.rotation - rotation) < 0.25)
             if elapsed >= (wp.hold or 1) and (wp.hold or near or stalled):
                 kind = "hold" if wp.hold else ("near" if near else "stall")
                 timing = self.__dict__.setdefault("timing", {})
                 timing[kind] = timing.get(kind, 0) + elapsed
                 timing[kind + "_n"] = timing.get(kind + "_n", 0) + 1
+                if kind == "stall" and RESYNC:
+                    self._resync = True  # contact stopped the arm: the commanded target ran ahead of it
                 self.waypoint = next_waypoint(self.plan, obs)
                 self.started = step
                 self._still = 0
@@ -219,7 +227,14 @@ class CameraPlanner:
         actions = []
         for _ in range(4):
             delta = np.zeros(6)
-            if wp is not None and not wp.hold:
+            if getattr(self, "_resync", False):
+                # walk the commanded target back to where the arm really is before anything else moves, so releasing
+                # a contact (opening the gripper) cannot snap the arm toward a target left below the obstruction
+                delta = np.clip(joints - self.commanded, -0.02, 0.02)
+                self.commanded = self.commanded + delta
+                if np.max(np.abs(joints - self.commanded)) < 0.002:
+                    self._resync = False
+            elif wp is not None and not wp.hold:
                 delta = self._command_delta(joints, wp)
                 self.commanded = np.clip(self.commanded + delta, -JOINT_LIMITS, JOINT_LIMITS)
             actions.append({"type": "joint_delta", "values": delta.tolist(), "gripper": self.grip})

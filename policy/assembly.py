@@ -31,13 +31,21 @@ SURVEY_VIEWS = (np.array([0.70, -0.33]), np.array([0.70, -0.45]))  # two views: 
 SURVEY = __import__("os").environ.get("ZS_SURVEY", "1") != "0"  # A/B switch for evaluation; on by default
 TOPDOWN = __import__("os").environ.get("ZS_TOPDOWN", "1") != "0"  # classical wrist inventory (policy/topdown.py)
 PERC = __import__("os").environ.get("ZS_PERC", "1") == "1"  # learned wrist inventory (policy/perc_net.py) instead
+PERC_HELD = PERC and __import__("os").environ.get("ZS_PERC_HELD", "1") == "1"  # in-hand bolt pose from the wrist camera
+HELD_PAUSE = float(__import__("os").environ.get("ZS_PERC_HELD_PAUSE", "0.03"))  # stop this far above the insert pose
+HELD_TILT = __import__("os").environ.get("ZS_PERC_HELD_TILT", "1") != "0"  # also straighten the held bolt
+HELD_SETTLE = int(__import__("os").environ.get("ZS_PERC_HELD_SETTLE", "6"))
+HELD_MIN_SCORE = float(__import__("os").environ.get("ZS_PERC_HELD_MIN", "0.3"))
 PERC_LAY_TRAY = PERC and __import__("os").environ.get("ZS_PERC_LAY_TRAY", "1") != "0"  # lay leaning bolts down for the tray too
 DIAG = __import__("os").environ.get("ZS_DIAG", "0") == "1"  # evaluation-only logging
 CARRIED_REFINE = __import__("os").environ.get("ZS_CARRIED_REFINE", "1") != "0"
 TIP_OVER = __import__("os").environ.get("ZS_TIP", "1") != "0"  # push nuts standing on a flat over before picking
-SEARCH = __import__("os").environ.get("ZS_SEARCH", "1") != "0"  # no plan: survey the whole bench, relaxed bounds
+SEARCH = __import__("os").environ.get("ZS_SEARCH", "1") != "0"
+MISSING_SEARCH = __import__("os").environ.get("ZS_MISSING_SEARCH", "1") != "0"  # same search when a planned part goes missing
+TEXT_ORDER = __import__("os").environ.get("ZS_TEXT_ORDER", "1") != "0"  # keep the instruction's step order  # no plan: survey the whole bench, relaxed bounds
 ONE_VIEW = __import__("os").environ.get("ZS_ONE_VIEW", "1") != "0"  # skip the 2nd survey view when the 1st sees the plan
 NO_RESURVEY = __import__("os").environ.get("ZS_NO_RESURVEY", "1") != "0"  # reuse the inventory between steps
+WRIST_FIX = __import__("os").environ.get("ZS_WRIST_FIX", "1") == "1"  # fixture from the wrist at the first survey view
 SEARCH_VIEWS = (np.array([0.58, -0.25]), np.array([0.82, -0.25]), np.array([0.62, -0.50]), np.array([0.80, -0.48]),
                 np.array([0.70, -0.12]))
 PHANTOMS = (np.array([0.404, -0.198]), np.array([0.458, -0.196]))  # bolt-like room features (two rooms)
@@ -396,6 +404,39 @@ class AssemblyPlanner(CameraPlanner):
         obs = yield _Move(down + 0.12 * UP, rotation, 1.0)
         return obs
 
+    def _held_offset(self, obs, step, part, offset, rotation=None):
+        """Learned in-hand pose: the wrist camera is rigid on the tool, so the held bolt's tip and head seen in this
+        frame give the palm-to-bolt offset directly (grasps slip 10-25 mm; the offset from the pre-grasp estimate
+        then misses the hole). Keep the planner's offset unless the measurement is confident and consistent."""
+        try:
+            from .perc_net import held_points
+            joints = obs["proprio"]["joint_pos"]
+            tip, head, scores = held_points(_wrist_rgb(obs), joints)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[assembly] held model unavailable: {type(exc).__name__}: {exc}", flush=True)
+            return offset if rotation is None else (offset, rotation)
+        palm = palm_kinematics(joints)[0]
+        _, length, head_h, _ = BOLT_DIMS.get(part.part.part_id, (0, 0, 0, 0))
+        span = float(np.linalg.norm(head - tip))
+        centre = 0.5 * (tip + head)
+        shift = float(np.linalg.norm(centre - (palm - offset)))
+        ok = (min(scores) >= HELD_MIN_SCORE and abs(span - (length + head_h) / 1000) <= 0.015 and shift <= 0.045)
+        if DIAG:
+            print(f"[diag] held part={step.part_id} ok={ok} scores={np.round(scores, 2).tolist()} span_mm={1000 * span:.1f} "
+                  f"shift_mm={1000 * shift:.1f} tip={np.round(tip, 4).tolist()}", flush=True)
+        if not ok:
+            return offset if rotation is None else (offset, rotation)
+        if rotation is not None:
+            # turn the tool about the palm so the measured bolt axis is vertical (tip under the head)
+            axis = (head - tip) / max(span, 1e-9)
+            turn = axis_turn(axis, UP, rotation @ CLOSING_LOCAL)
+            if DIAG:
+                print(f"[diag] held tilt_deg={np.degrees(np.arccos(np.clip(axis[2], -1, 1))):.1f}", flush=True)
+            return turn @ (palm - centre), turn @ rotation
+        new = palm - centre
+        new[:2] = palm[:2] - tip[:2]  # the tip is what has to enter the hole: align it, not the (tilted) centre
+        return new
+
     def _survey(self, obs, xy):
         """Palm-down survey pose (HOME orientation, gripper open) ~0.40 m above xy; returns the settled obs."""
         rotation = palm_kinematics(ROBOT_HOME_Q)[1]
@@ -448,6 +489,14 @@ class AssemblyPlanner(CameraPlanner):
                                 s.part_id in trial for s in plan) and all(not s.on_part_id or s.on_part_id in trial for s in plan):
                             break  # the first view already sees every part the plan needs
                     obs = yield from self._survey(obs, point)
+                    if WRIST_FIX and (n_view == 0 or self.perception.fixture is None):
+                        side_fixture = self.perception.fixture
+                        fitted = self.perception.wrist_fixture(self._frames(obs), obs["proprio"]["joint_pos"])
+                        if fitted is not None:
+                            self.perception.fixture = fitted
+                            seats = seat_observations(fitted)
+                        print(f"[zs] fixture side={None if side_fixture is None else np.round(side_fixture, 3).tolist()} "
+                              f"wrist={None if fitted is None else np.round(fitted, 3).tolist()}", flush=True)
                     learned = _merge_detections(learned, self.perception.coarse(self._frames(obs),
                                                                                 obs["proprio"]["joint_pos"]))
                     if TOPDOWN:
@@ -477,6 +526,12 @@ class AssemblyPlanner(CameraPlanner):
                 views = []
                 for point in SEARCH_VIEWS:
                     obs = yield from self._survey(obs, point)
+                    if WRIST_FIX and self.perception.fixture is None:
+                        fitted = self.perception.wrist_fixture(self._frames(obs), obs["proprio"]["joint_pos"])
+                        if fitted is not None:
+                            self.perception.fixture = fitted
+                            seats = seat_observations(fitted)
+                            print(f"[zs] fixture search wrist={np.round(fitted, 3).tolist()}", flush=True)
                     views.append(_search_detections(obs, self.perception.fixture))
                     self.view_cams.append((camera_rig(obs["proprio"]["joint_pos"])[1], views[-1]))
                 found = _topdown_poses(obs, None, detections=topdown_merge(*views))
@@ -494,7 +549,10 @@ class AssemblyPlanner(CameraPlanner):
         if not steps:
             self._stop("no_reliable_plan")
             return
-        unordered = obs.get("task_id") == "bolt_and_nut_to_fixture" or not ORDER_WORDS.search(obs["instruction"])
+        # Keep the instruction's order: an ordered task need not use an order word. Only the public task documented as
+        # unordered gets its bolt insertions moved last.
+        unordered = obs.get("task_id") == "bolt_and_nut_to_fixture" or (
+            not TEXT_ORDER and not ORDER_WORDS.search(obs["instruction"]))
         if unordered and len(steps) > 1:
             def insertion(s):
                 return s.part_id.startswith("bolt_") and s.target_seat_id.startswith("bore_") and not s.on_part_id
@@ -538,6 +596,20 @@ class AssemblyPlanner(CameraPlanner):
             if step.on_part_id and support is None and step.on_part_id in prior and step.on_part_id in placed:
                 placed_pose = placed[step.on_part_id]
                 support = replace(placed_pose, part=replace(placed_pose.part, position=tuple(prior[step.on_part_id])))
+            if (part is None or (step.on_part_id and support is None)) and MISSING_SEARCH and SURVEY and TOPDOWN:
+                try:  # a planned part (or its support) went missing: search the whole bench before giving up
+                    views = []
+                    for point in SEARCH_VIEWS:
+                        obs = yield from self._survey(obs, point)
+                        views.append(_search_detections(obs, self.perception.fixture))
+                    found = _topdown_poses(obs, None, detections=topdown_merge(*views))
+                    current = _usable(_combine(dict(current), found).values())
+                    part = part or current.get(step.part_id)
+                    if step.on_part_id and support is None:
+                        support = current.get(step.on_part_id)
+                    print(f"[zs] missing-part search: part={part is not None} support={support is not None}", flush=True)
+                except (OSError, KeyError, ValueError, WaypointTimeout):
+                    pass
             if part is None or (step.on_part_id and support is None):
                 self._note("missing_target_or_support")
                 continue
@@ -778,6 +850,8 @@ class AssemblyPlanner(CameraPlanner):
             if (observed.probability >= MIN_CONFIDENCE
                     and np.linalg.norm(np.asarray(observed.part.position) - carried_center) <= 0.020):
                 offset = palm - observed.part.position
+        if PERC_HELD and step.target_seat_id.startswith("bore") and part.part.kind == "bolt":
+            offset = self._held_offset(obs, step, part, offset)
         fixture = self.perception.refine_fixture(frames, joints)
         if step.target_seat_id:
             if fixture is None:
@@ -807,6 +881,17 @@ class AssemblyPlanner(CameraPlanner):
             lower[:2] += WASHER_BIAS  # measured: washers settle ~(-0.7, -2.5) mm off the commanded centre
         if part.part.kind == "nut" and step.target_seat_id.startswith("hex"):
             lower[:2] += NUT_BIAS  # measured on 59 releases: nuts arrive ~(-4.2, -1.2) mm off (perspective on their walls)
+        if PERC_HELD and part.part.kind == "bolt" and step.target_seat_id.startswith("bore"):
+            # stop just above the hole mouth, let the hanging bolt settle, re-measure it in the hand, then insert
+            obs = yield _Move(lower + HELD_PAUSE * UP, rotation, 0.0, tolerance=0.004)
+            obs = yield _Move(lower + HELD_PAUSE * UP, rotation, 0.0, hold=HELD_SETTLE)
+            if HELD_TILT:
+                offset, rotation = self._held_offset(obs, step, part, offset, rotation)
+                lower = center + offset + release_clearance * UP
+                obs = yield _Move(lower + HELD_PAUSE * UP, rotation, 0.0, tolerance=0.004)
+                obs = yield _Move(lower + HELD_PAUSE * UP, rotation, 0.0, hold=HELD_SETTLE)
+            offset = self._held_offset(obs, step, part, offset)
+            lower = center + offset + release_clearance * UP
         obs = yield _Move(lower, rotation, 0.0, tolerance=0.005)
         if DIAG:
             p_now = palm_kinematics(obs["proprio"]["joint_pos"])[0]
@@ -827,14 +912,21 @@ class Policy(BasePolicy):
 
         cv2.setNumThreads(1)
         torch.set_num_threads(2)
-        global PERC, PERC_LAY_TRAY
+        global PERC, PERC_LAY_TRAY, PERC_HELD
         if PERC:  # load and warm the learned inventory before the first /act (its first call compiles kernels)
             try:
                 from .perc_net import warm_up
                 warm_up()
             except Exception as exc:  # noqa: BLE001 -- no weights or no model: every PERC behaviour off, classical
                 print(f"[assembly] perc load failed: {type(exc).__name__}: {exc}; classical inventory", flush=True)
-                PERC = PERC_LAY_TRAY = False
+                PERC = PERC_LAY_TRAY = PERC_HELD = False
+        if PERC_HELD:  # the in-hand bolt model is optional: without its weights the insertions run as before
+            try:
+                from .perc_net import warm_up_held
+                warm_up_held()
+            except Exception as exc:  # noqa: BLE001
+                print(f"[assembly] held-bolt model unavailable: {type(exc).__name__}: {exc}", flush=True)
+                PERC_HELD = False
         self._initialize(ScenePerception(device="cpu"))
 
     def _initialize(self, perception):

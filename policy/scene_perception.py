@@ -240,11 +240,22 @@ class ScenePerception:
                              coarse.probability, standard_frames(frames), cameras, (1,))
         return replace(refined, yaw_rad=coarse.yaw_rad) if refined.yaw_rad is None else refined
 
+    def wrist_fixture(self, frames, joints):
+        """Fixture from the wrist camera alone (its extrinsics are exact; the tripod cameras' may be off by more than
+        the calibration accepts): the better of a free fit and one seeded by the current estimate; None if neither."""
+        images, rig = standard_frames(frames), self.rig(joints)
+        fits = [estimate_fixture(images, rig, views=(1,), with_cost=True)]
+        if self.fixture is not None:
+            fits.append(estimate_fixture(images, rig, prior=self.fixture, views=(1,), with_cost=True))
+        fits = [f for f in fits if f is not None]
+        return min(fits, key=lambda f: f[1])[0] if fits else None
+
     def refine_fixture(self, frames, joints):
         """Add a wrist silhouette to the fixed bench cameras while approaching a seat."""
         if self.fixture is None:
             return None
-        fitted = estimate_fixture(standard_frames(frames), self.rig(joints), prior=self.fixture, views=(0, 1, 2))
+        views = (1,) if os.environ.get("ZS_REFINE_WRIST", "1") == "1" else (0, 1, 2)
+        fitted = estimate_fixture(standard_frames(frames), self.rig(joints), prior=self.fixture, views=views)
         if fitted is None or np.linalg.norm(fitted[:2] - self.fixture[:2]) > 0.03:
             return self.fixture
         return fitted

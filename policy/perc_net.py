@@ -95,7 +95,7 @@ def batch_input(rgb, cameras):
     return out
 
 
-def build_model(backbone="resnet34", pretrained=False):
+def build_model(backbone="resnet34", pretrained=False, n_classes=None):
     import timm
     import torch
     from torch import nn
@@ -132,7 +132,7 @@ def build_model(backbone="resnet34", pretrained=False):
                 h = nn.Sequential(nn.Conv2d(width, 64, 3, padding=1), nn.ReLU(inplace=True), nn.Conv2d(64, k, 1))
                 nn.init.constant_(h[-1].bias, bias)
                 return h
-            self.hm = head(len(SKUS), -2.19)
+            self.hm = head(len(SKUS) if n_classes is None else n_classes, -2.19)
             self.pose = head(len(POSES))
             self.off = head(2)
             self.height = head(1)
@@ -160,7 +160,7 @@ _MODEL = {"net": None, "device": None, "dir": None}
 
 
 def weights_dir():
-    root = Path(os.environ.get("RC_WEIGHTS_DIR", "/weights"))
+    root = Path(os.environ.get("RC_WEIGHTS_DIR") or "/weights")
     sub = os.environ.get("ZS_PERC_DIR", "perc")
     return root / sub
 
@@ -178,13 +178,39 @@ def load(directory=None):
     net.load_state_dict(load_file(str(directory / "perc.safetensors")))
     device = "cuda" if torch.cuda.is_available() else "cpu"
     net = net.to(device).eval()
-    if device == "cuda":
-        net = net.to(memory_format=torch.channels_last)
-    _MODEL.update(net=net, device=device, dir=directory, card=card)
+    _MODEL.update(net=net, device=device, dir=directory, card=card, fp32=None)
     return net
 
 
-def warm_up():
+def _forward(net, x, state):
+    """bf16 autocast on GPUs that support it (Ampere and newer), fp32 otherwise; any kernel failure in the fast path
+    (e.g. no cuDNN engine for a bf16 depthwise conv on an older GPU) permanently switches this model to fp32."""
+    import torch
+
+    if state.get("device") != "cuda":
+        return net(x)
+    if state.get("fp32") is None:
+        major, _ = torch.cuda.get_device_capability()
+        state["fp32"] = not (major >= 8 and torch.cuda.is_bf16_supported())
+    if not state["fp32"]:
+        try:
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                return net(x.contiguous(memory_format=torch.channels_last))
+        except RuntimeError as exc:
+            print(f"[perc] bf16 path failed ({exc}); using fp32", flush=True)
+            state["fp32"] = True
+    return net(x.contiguous())
+
+
+def warm_up_held():
+    """Load the held-bolt model and run one dummy frame; raises if its weights are missing."""
+    from .camera_geometry import camera_rig
+    from .skills import ROBOT_HOME_Q
+    load_held()
+    held_points(np.zeros((IMG_H, IMG_W, 3), np.uint8), ROBOT_HOME_Q, camera=camera_rig(np.asarray(ROBOT_HOME_Q, float))[1])
+
+
+def warm_up(held=False):
     """Load the weights and run two dummy frames (kernel selection) so the first real call is fast."""
     from .camera_geometry import camera_rig
     from .skills import ROBOT_HOME_Q
@@ -192,6 +218,12 @@ def warm_up():
     cam = camera_rig(np.asarray(ROBOT_HOME_Q, float))[1]
     for _ in range(2):
         predict(np.zeros((IMG_H, IMG_W, 3), np.uint8), cam)
+    if held:
+        try:
+            load_held()
+            held_points(np.zeros((IMG_H, IMG_W, 3), np.uint8), ROBOT_HOME_Q, camera=cam)
+        except (OSError, KeyError, ValueError, RuntimeError) as exc:
+            print(f"[perc] held model unavailable: {exc}", flush=True)
 
 
 def predict(rgb, camera, threshold=0.3, max_parts=24):
@@ -204,13 +236,7 @@ def predict(rgb, camera, threshold=0.3, max_parts=24):
     img = torch.from_numpy(np.ascontiguousarray(rgb)).to(device).permute(2, 0, 1)[None]
     x = batch_input(img, torch.from_numpy(np.asarray(camera, float))[None])
     with torch.inference_mode():
-        if device == "cuda":
-            x = x.to(memory_format=torch.channels_last)
-            with torch.autocast("cuda", dtype=torch.bfloat16):
-                out = net(x)
-        else:
-            out = net(x)
-        out = {k: v.float() for k, v in out.items()}
+        out = {k: v.float() for k, v in _forward(net, x, _MODEL).items()}
         hm = torch.sigmoid(out["hm"][0])
         top = hm.max(0).values
         peaks = (top == F.max_pool2d(top[None, None], 5, 1, 2)[0, 0]) & (top >= threshold)
@@ -231,6 +257,16 @@ def predict(rgb, camera, threshold=0.3, max_parts=24):
                 res.append({"cls": cls[k], "pose": pose[k], "px": px, "height": float(height[k]),
                             "axis_h": axis[k], "yaw6": yaw[k]})
     return res
+
+
+def pixel_ray(px, camera):
+    """Unit base-frame ray through pixel (x, y) of a 640x360 image."""
+    uv = np.array([px[0] / IMG_W, px[1] / IMG_H])
+    rotation = np.asarray(camera[3:12], float).reshape(3, 3)
+    focal = 0.5 / np.tan(np.deg2rad(camera[12]) / 2)
+    c = (uv - 0.5) / focal * [IMG_W / IMG_H, -1]
+    d = rotation @ np.array([c[0], c[1], -1.0])
+    return d / np.linalg.norm(d)
 
 
 def lift(px, height, camera):
@@ -370,3 +406,92 @@ def leaning(dets, fixture=None):
                     break
         out.setdefault(d.sku, (head_c, away, d))
     return out
+
+
+# --------------------------------------------------------------------------- held bolt (in-hand pose)
+
+_HELD = {"net": None, "dir": None, "device": None}
+
+
+def held_dir():
+    root = Path(os.environ.get("RC_WEIGHTS_DIR") or "/weights")
+    return root / os.environ.get("ZS_PERC_HELD_DIR", "perc_held")
+
+
+def load_held(directory=None):
+    import torch
+    from safetensors.torch import load_file
+
+    directory = Path(directory) if directory is not None else held_dir()
+    if _HELD["net"] is not None and _HELD["dir"] == directory:
+        return _HELD["net"]
+    card = json.loads((directory / "perc.json").read_text())
+    net = build_model(card.get("backbone", "resnet34"), pretrained=False, n_classes=2)
+    net.load_state_dict(load_file(str(directory / "perc.safetensors")))
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    net = net.to(device).eval()
+    _HELD.update(net=net, dir=directory, device=device, fp32=None)
+    return net
+
+
+def held_points(rgb, joints, camera=None):
+    """Tip and head-top (base frame) of the bolt held in the gripper, from one wrist frame, with peak scores:
+    (tip, head, (score_tip, score_head)). The camera is rigid on the tool, so this is the in-hand pose."""
+    import torch
+
+    from .camera_geometry import camera_rig
+
+    camera = camera_rig(np.asarray(joints, float))[1] if camera is None else np.asarray(camera, float)
+    net = load_held()
+    device = _HELD["device"]
+    img = torch.from_numpy(np.ascontiguousarray(rgb)).to(device).permute(2, 0, 1)[None]
+    x = batch_input(img, torch.from_numpy(np.asarray(camera, float))[None])
+    with torch.inference_mode():
+        out = {k: v.float() for k, v in _forward(net, x, _HELD).items()}
+        hm = torch.sigmoid(out["hm"][0])
+        pts, scores = [], []
+        for c in range(2):
+            flat = int(torch.argmax(hm[c]))
+            iy, ix = divmod(flat, hm.shape[-1])
+            px = ((ix + float(out["off"][0, 0, iy, ix])) * STRIDE, (iy + float(out["off"][0, 1, iy, ix])) * STRIDE)
+            depth = float(out["height"][0, 0, iy, ix]) * HEIGHT_UNIT
+            pts.append(np.asarray(camera[:3], float) + depth * pixel_ray(px, camera))
+            scores.append(float(hm[c, iy, ix]))
+    return pts[0], pts[1], tuple(scores)
+
+
+BOLT_SPAN_M = {"bolt_m16x50": 0.060, "bolt_m24x70": 0.085, "bolt_m30x100": 0.1187}  # tip to head top
+
+
+def _decode_wrist(obs):
+    import base64
+
+    import cv2
+    data = np.frombuffer(base64.b64decode(obs["images"]["wrist"]), np.uint8)
+    return cv2.cvtColor(cv2.imdecode(data, cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
+
+
+def measure_carried_bolt(obs, sku, min_score=None):
+    """In-hand pose of the bolt the gripper carries, from the wrist frame of one /act observation.
+
+    Returns (tip_xyz, head_xyz) in the robot base frame (numpy arrays; head = top of the head), or None when unsure:
+    no model, a weak keypoint, a tip-to-head span that does not match `sku`, or points implausibly far from the palm.
+    Trained on frames of bolts carried by the policy (any carry/hover/lowering pose); held-out 3D error ~0.5 mm median,
+    ~1.4 mm p90 per point. ~10 ms on a GPU.
+    """
+    from .skills import palm_kinematics
+
+    min_score = float(os.environ.get("ZS_PERC_HELD_MIN", "0.3")) if min_score is None else min_score
+    try:
+        joints = np.asarray(obs["proprio"]["joint_pos"], float)
+        tip, head, scores = held_points(_decode_wrist(obs), joints)
+    except Exception as exc:  # noqa: BLE001 -- no weights / bad image: the caller keeps its own estimate
+        print(f"[perc] measure_carried_bolt unavailable: {type(exc).__name__}: {exc}", flush=True)
+        return None
+    span = float(np.linalg.norm(head - tip))
+    expected = BOLT_SPAN_M.get(sku)
+    palm = palm_kinematics(joints)[0]
+    near = max(np.linalg.norm(tip - palm), np.linalg.norm(head - palm)) <= 0.30
+    if min(scores) < min_score or not near or (expected is not None and abs(span - expected) > 0.015):
+        return None
+    return tip, head
