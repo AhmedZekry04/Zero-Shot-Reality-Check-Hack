@@ -10,7 +10,8 @@ from .suite import GATE, CONTROLS, CONFIRM
 
 
 def report(rows, start, seeds, split="gate"):
-    tasks, arms = ([*GATE, *CONTROLS] if split == "gate" else list(CONFIRM)), ("pure", "rule", "learned")
+    tasks = {"gate": [*GATE, *CONTROLS], "confirm": list(CONFIRM), "transfer": [*GATE, *CONTROLS, *CONFIRM]}[split]
+    arms = ("pure", "rule", "learned")
     seed_ids = range(start, start+seeds)
     expected = set(product(tasks, seed_ids, arms))
     lookup = {(r["task"], r["seed"], r["arm"]): r for r in rows}
@@ -60,7 +61,7 @@ if __name__ == "__main__":
     p.add_argument("files", nargs="+")
     p.add_argument("--start", required=True, type=int)
     p.add_argument("--seeds", required=True, type=int)
-    p.add_argument("--split", choices=["gate","confirm"], default="gate")
+    p.add_argument("--split", choices=["gate","confirm","transfer"], default="gate")
     a = p.parse_args()
     rows = []
     for f in a.files:
