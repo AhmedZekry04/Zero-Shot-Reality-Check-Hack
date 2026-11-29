@@ -32,12 +32,14 @@ class PairedReportTest(unittest.TestCase):
 
     def test_multi_setting_matrix(self):
         rows = self.rows + [{**r, "env": "ZS_EXPERIMENT=1"} for r in self.rows]
-        args = (["bolt"], [9000, 9001], "pure", "trained")
+        args = (["bolt"], [9000, 9001], "pure", "trained", ["", "ZS_EXPERIMENT=1"])
         results = compare_environments(rows, *args)["environments"]
         self.assertEqual(set(results), {"", "ZS_EXPERIMENT=1"})
         self.assertEqual(results[""], results["ZS_EXPERIMENT=1"])
         with self.assertRaises(ValueError):
             compare_environments(rows[1:], *args)
+        with self.assertRaises(ValueError):
+            compare_environments(self.rows, *args)
 
 
 if __name__ == "__main__":

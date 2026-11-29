@@ -33,7 +33,8 @@ then receive equal expected sample weight; offsets, height, axis and yaw heads s
 The six `h_*` tasks are team-created scenarios, **not** organizer hidden tasks.
 Points include failures; steps and quality are averaged over completions only.
 The report rejects missing, duplicate or error rows and mixed devices or step
-budgets within a comparison. Multi-setting sweeps are reported separately by setting.
+budgets within a comparison. For multi-setting sweeps, pass the same `--env`
+list to both commands; all requested settings must be present and are reported separately.
 Its percentile interval resamples whole seeds, retaining all tasks and both arms.
 To test direct-bore release independently, use a disposable checkout of this
 experiment based on v17.1, `git apply infra/v171-direct-bore.patch`, and pass

@@ -56,9 +56,10 @@ def compare(rows, tasks, seeds, pure, candidate):
                 rescues=rescue, regressions=loss)
 
 
-def compare_environments(rows, tasks, seeds, pure, candidate):
-    envs = sorted({r["env"] for r in rows})
-    if len(envs) <= 1:
+def compare_environments(rows, tasks, seeds, pure, candidate, envs=("",)):
+    if not envs or len(set(envs)) != len(envs) or {r["env"] for r in rows} != set(envs):
+        raise ValueError("result settings do not match the expected settings")
+    if len(envs) == 1:
         return compare(rows, tasks, seeds, pure, candidate)
     return {"environments": {e: compare([r for r in rows if r["env"] == e], tasks, seeds, pure, candidate)
                              for e in envs}}
@@ -71,6 +72,7 @@ if __name__ == "__main__":
     parser.add_argument("--seeds", nargs=2, type=int, required=True, metavar=("FIRST", "LAST"))
     parser.add_argument("--pure", default="v171/pure/weights")
     parser.add_argument("--candidate", default="v171/dataset-a/weights")
+    parser.add_argument("--env", default="", help="same semicolon-separated settings as the sweep")
     parser.add_argument("--csv", help="optional per-task seed results")
     args = parser.parse_args()
     rows = []
@@ -78,7 +80,7 @@ if __name__ == "__main__":
         with open(path) as f:
             rows.extend(json.load(f))
     report = compare_environments(rows, args.tasks.split(","), range(args.seeds[0], args.seeds[1] + 1),
-                                  args.pure, args.candidate)
+                                  args.pure, args.candidate, args.env.split(";"))
     if args.csv:
         with open(args.csv, "w", newline="") as f:
             writer = csv.DictWriter(f, ["task", "seed", "env", "weights", "gpu", "max_steps", "success", "score", "quality", "steps",
