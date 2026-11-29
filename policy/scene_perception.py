@@ -245,10 +245,14 @@ class ScenePerception:
     def wrist_fixture(self, frames, joints):
         """Fixture from the wrist camera alone (its extrinsics are exact; the tripod cameras' may be off by more than
         the calibration accepts): the better of a free fit and one seeded by the current estimate; None if neither."""
-        images, rig = standard_frames(frames), self.rig(joints)
-        fits = [estimate_fixture(images, rig, views=(1,), with_cost=True)]
-        if self.fixture is not None:
-            fits.append(estimate_fixture(images, rig, prior=self.fixture, views=(1,), with_cost=True))
+        try:
+            images, rig = standard_frames(frames), self.rig(joints)
+            fits = [estimate_fixture(images, rig, views=(1,), with_cost=True)]
+            if self.fixture is not None:
+                fits.append(estimate_fixture(images, rig, prior=self.fixture, views=(1,), with_cost=True))
+        except Exception as exc:  # noqa: BLE001 -- never lose the episode to a fit; keep the side-camera estimate
+            print(f"[zs] wrist fixture fit failed: {type(exc).__name__}: {exc}", flush=True)
+            return None
         fits = [f for f in fits if f is not None]
         return min(fits, key=lambda f: f[1])[0] if fits else None
 

@@ -39,6 +39,7 @@ HELD_MIN_SCORE = float(__import__("os").environ.get("ZS_PERC_HELD_MIN", "0.3"))
 PERC_LAY_TRAY = PERC and __import__("os").environ.get("ZS_PERC_LAY_TRAY", "1") != "0"  # lay leaning bolts down for the tray too
 DIAG = __import__("os").environ.get("ZS_DIAG", "0") == "1"  # evaluation-only logging
 CARRIED_REFINE = __import__("os").environ.get("ZS_CARRIED_REFINE", "1") != "0"
+CARRIED_KINDS = tuple(__import__("re").split(r"[,+]", __import__("os").environ.get("ZS_CARRIED_KINDS", "bolt+washer")))  # re-measure these in hand above the seat
 CARRIED_RADIUS = float(__import__("os").environ.get("ZS_CARRIED_RADIUS", "0.012"))  # held-part re-measure: search radius
 CARRIED_GATE = float(__import__("os").environ.get("ZS_CARRIED_GATE", "0.020"))  # held-part re-measure: max accepted shift
 TIP_OVER = __import__("os").environ.get("ZS_TIP", "1") != "0"  # push nuts standing on a flat over before picking
@@ -49,6 +50,11 @@ ONE_VIEW = __import__("os").environ.get("ZS_ONE_VIEW", "1") != "0"  # skip the 2
 NO_RESURVEY = __import__("os").environ.get("ZS_NO_RESURVEY", "1") != "0"  # reuse the inventory between steps
 WRIST_FIX = __import__("os").environ.get("ZS_WRIST_FIX", "1") == "1"  # fixture from the wrist at the first survey view
 LAY_TIP = __import__("os").environ.get("ZS_LAY_TIP", "1") == "1"  # a bolt the lay-down left standing is pushed over
+TIP_RECENTER = __import__("os").environ.get("ZS_TIP_RECENTER", "1") == "1"  # re-look at a tipped nut seen only coarsely
+TIP_H_RETRY = float(__import__("os").environ.get("ZS_TIP_H_RETRY", "0.92"))  # >0: second push at this fraction of the nut height (slid, not tipped)
+TIP_RESIZE = __import__("os").environ.get("ZS_TIP_RESIZE", "1") == "1"  # a tipped nut's flat reading picks its pocket
+EXPLICIT_SIZE = re.compile(r"\bm\s?\d{2}\b|\d+\s?mm\b", re.I)
+STAND_CLEAR = __import__("os").environ.get("ZS_STAND_CLEAR", "1") == "1"  # keep a low palm off the fixture block
 NEAR_BENCH = __import__("os").environ.get("ZS_NEAR_BENCH", "1") == "1"  # survey keeps parts at x 0.36-0.48 (WORKSPACE drops them)
 SEARCH_VIEWS = (np.array([0.58, -0.25]), np.array([0.82, -0.25]), np.array([0.62, -0.50]), np.array([0.80, -0.48]),
                 np.array([0.70, -0.12]))
@@ -72,9 +78,12 @@ ACT_BUDGET = 90.0
 STOP_PLANNING = 85.0
 FLANGE_SPEED_CAP = 0.40  # actual flange speed overshoots the commanded cap on abrupt changes; stop is 0.6
 _FAST = __import__("os").environ.get("ZS_FAST", "1") != "0"
-LINEAR_STEP, ANGULAR_STEP, JOINT_STEP = (float(__import__("os").environ.get("ZS_LIN", "0.015")), 0.045, 0.025) if _FAST else (0.006, 0.04, 0.02)  # per 50 ms step; big joint steps peak the flange over 0.6 m/s between 5 ms checks
+LINEAR_STEP, ANGULAR_STEP, JOINT_STEP = (float(__import__("os").environ.get("ZS_LIN", "0.015")), float(__import__("os").environ.get("ZS_ANG", "0.045")), 0.025) if _FAST else (0.006, 0.04, 0.02)  # per 50 ms step; big joint steps peak the flange over 0.6 m/s between 5 ms checks
 # Carry yaw: among the free-yaw variants keep the one needing the least wrist turn (as the expert does) once its
 # safety margin clears CARRY_MARGIN, instead of the largest margin (a 180 deg turn at 0.045 rad/step costs ~70 steps).
+# wrist joints (J4-J6) move the flange little: their own step limit lets big wrist turns (bolt reorientation) finish
+# sooner without raising the shoulder/elbow limit that guards the 0.6 m/s flange stop; default = JOINT_STEP (off)
+WRIST_STEP = float(__import__("os").environ.get("ZS_WRIST_STEP", "0") or 0)
 CARRY_MINROT = __import__("os").environ.get("ZS_CARRY_MINROT", "tray")  # "tray": lying tray placements; "all"; "0": off
 CARRY_MARGIN = float(__import__("os").environ.get("ZS_CARRY_MARGIN", "0.06"))
 # Bore bolts, after the expert's insertion: measure/straighten the held bolt with its tip still above the bore
@@ -82,6 +91,26 @@ CARRY_MARGIN = float(__import__("os").environ.get("ZS_CARRY_MARGIN", "0.06"))
 # straightened there and a 4-5 deg tilt wedges it ~1 cm short of seated), and release it with its tip ~22 mm in
 # the bore so it drops the rest of the way (the expert's 'insert' depth) instead of pushing it home while gripped.
 HELD_ABOVE_MOUTH = __import__("os").environ.get("ZS_HELD_ABOVE_MOUTH", "1") == "1"
+# Precision servo (fixture seats): pause above the seat mouth, converge the palm tightly, measure the carried part with
+# the wrist camera and re-aim until it is inside the engine's ideal band (QUALITY_IDEAL_FRACTION 0.25 of the pass
+# tolerance), then descend vertically and only then release.
+SERVO = __import__("os").environ.get("ZS_SERVO", "1") == "1"
+SERVO_ITERS = int(__import__("os").environ.get("ZS_SERVO_ITERS", "3"))
+SERVO_TOL = float(__import__("os").environ.get("ZS_SERVO_TOL", "0.0006"))  # palm convergence before measuring (m)
+SERVO_SETTLE = int(__import__("os").environ.get("ZS_SERVO_SETTLE", "4"))
+SERVO_SPEED = float(__import__("os").environ.get("ZS_SERVO_SPEED", "0.004"))  # final vertical descent (m per step)
+SERVO_NUT_SHIFT = np.array([float(v) for v in __import__("os").environ.get("ZS_SERVO_NUT_SHIFT", "0:0").replace(",", ":").split(":")]) / 1000
+SERVO_NUT_LIFT = float(__import__("os").environ.get("ZS_SERVO_NUT_LIFT", "0.016"))  # release ~1 mm above seated
+SERVO_YAW = __import__("os").environ.get("ZS_SERVO_YAW", "1") == "1"  # nuts: align the flats with the pocket in the hand
+SERVO_YAW_BAND = np.radians(float(__import__("os").environ.get("ZS_SERVO_YAW_BAND", "0.7")))
+SERVO_ZHINT = __import__("os").environ.get("ZS_SERVO_ZHINT", "1") == "1"
+# Residual placement offset per seat, fixture frame (metres), measured from ground truth with the servo on
+# ("hex_m24:0:0.0008" = nuts end 0.8 mm +y of the M24 pocket); entries separated by "/". Empty: off.
+SEAT_BIAS = {e.split(":")[0]: (float(e.split(":")[1]), float(e.split(":")[2]))
+             for e in __import__("os").environ.get("ZS_SEAT_BIAS", "hex_m24:0:0.0008").split("/") if e.count(":") == 2}
+SERVO_KINDS = tuple(__import__("re").split(r"[,+]", __import__("os").environ.get("ZS_SERVO_KINDS", "nut")))  # washers: release bias holds
+SERVO_SEAT = __import__("os").environ.get("ZS_SERVO_SEAT", "planner")  # seat reference: planner's fixture estimate or the image
+SERVO_BAND_FRACTION = float(__import__("os").environ.get("ZS_SERVO_BAND", "0.6"))  # re-aim above this x ideal band
 HELD_MOUTH_CLEAR = float(__import__("os").environ.get("ZS_HELD_MOUTH_CLEAR", "0.010"))  # tip above the top face (m)
 DROP_DEPTH = float(__import__("os").environ.get("ZS_DROP_DEPTH", "0.022"))  # release with the tip this deep (m); 0: off
 # A bolt leaning on the fixture that goes to the tray: grip its head as the lay-down does, but carry it straight to
@@ -89,6 +118,10 @@ DROP_DEPTH = float(__import__("os").environ.get("ZS_DROP_DEPTH", "0.022"))  # re
 # laying it on the bench, re-surveying and re-grasping (~250 steps on these seeds). The tray takes any pose inside.
 LEAN_TRAY = __import__("os").environ.get("ZS_LEAN_TRAY", "1") == "1"
 LEAN_TRAY_MAX_MM = int(__import__("os").environ.get("ZS_LEAN_TRAY_MAX_MM", "70"))  # M30x100 (119 mm) fell out 2/4
+# Nuts into hex pockets: ease the fingers open a little before the full release, as the expert does ("ease open the
+# gripper before releasing a large nut"). Opening fully at once kicked the M24 nut onto the pocket rim (tilted
+# 10-12 deg, 3 mm high) in ~1 of 3 ordered two-nut episodes.
+HEX_EASE = __import__("os").environ.get("ZS_HEX_EASE", "1") == "1"
 ORDER_WORDS = re.compile(r"\b(then|before|after|afterwards|first(?:ly)?|secondly|followed|once|next(?!\s+to\b)|when|whenever|lastly|finally)\b|(?:^|\s)[12][.)]\s", re.I)
 FLAT_HEIGHT = {"nut_m24": 0.01075, "nut_m30": 0.0128, "nut_m36": 0.0155, "washer_m33": 0.003}
 
@@ -202,6 +235,17 @@ def _survey_xy(poses):
     return np.clip(xy, [0.45, -0.50], [0.85, 0.10])
 
 
+def _over_block(palm, fixture, wrist=0.05):
+    """A palm below the fixture's block top (+ wrist clearance) whose xy lies over the block (fixture-local x -0.026 to
+    0.125, |y| <= 0.115; fixture_pose._BOXES) grown by the wrist's radius."""
+    if palm[2] > TABLE_Z + 0.115 + wrist:
+        return False
+    c, s = np.cos(fixture[2]), np.sin(fixture[2])
+    dx, dy = palm[0] - fixture[0], palm[1] - fixture[1]
+    lx, ly = c * dx + s * dy, -s * dx + c * dy
+    return -0.026 - wrist < lx < 0.125 + wrist and abs(ly) < 0.115 + wrist
+
+
 def _ik(q0, position, rotation, iterations=150):
     """Damped least squares on the analytic palm kinematics; returns (joints, residual)."""
     q = np.array(q0, float)
@@ -240,6 +284,25 @@ def _flats_reference(reference, part):
     best = min((part.yaw_rad + k * np.pi / 3 for k in range(6)),
                key=lambda a: abs((a - current + np.pi) % (2 * np.pi) - np.pi))
     return yaw((best - current + np.pi) % (2 * np.pi) - np.pi) @ reference
+
+
+SERVO_RISE = {"nut": 0.035, "washer": 0.03}  # pause height above the release pose (nut released inside its pocket)
+SERVO_MAX_CORRECTION = 0.012  # larger measured errors are distrusted (wrong peak): keep the planner's aim
+
+
+def _ideal_band(step, part):
+    """The engine's ideal band (QUALITY_IDEAL_FRACTION 0.25 x pass tolerance) for this placement's position (m)."""
+    sizes = re.fullmatch(r"(?:bolt|nut|washer)_m(\d+)(?:x\d+)?", part.part.part_id)
+    size = int(sizes[1]) if sizes else 0
+    seat = step.target_seat_id
+    if part.part.kind == "washer":
+        return 0.25 * 0.005
+    if part.part.kind == "nut":  # pocket clearance (across flats 41/51/60 vs nut 36/46/55) + 1 mm
+        clearance = 0.5 * ({"hex_m24": 41.0, "hex_m30": 51.0, "hex_m36": 60.0}.get(seat, size * 1.5 + 5) -
+                           NUT_DIMS.get(part.part.part_id, (size * 1.5, 0))[0]) / 1000
+        return 0.25 * (clearance + 0.001)
+    hole = {"bore_m16": 20.0, "bore_m24": 28.0, "bore_m30": 35.0}.get(seat, size + 4.0)
+    return 0.25 * (0.5 * (hole - size) / 1000 + 0.0005)
 
 
 def _tray_lay(step, part, fixture):
@@ -323,7 +386,8 @@ class AssemblyPlanner(CameraPlanner):
         angular *= min(0.5, ANGULAR_STEP / max(np.linalg.norm(angular), 1e-9))
         delta = jacobian.T @ np.linalg.solve(jacobian @ jacobian.T + 1e-4 * np.eye(6),
                                             np.r_[linear, angular])
-        return limit_joint_step(delta, JOINT_STEP)
+        limit = JOINT_STEP if WRIST_STEP <= JOINT_STEP else np.array([JOINT_STEP] * 3 + [WRIST_STEP] * 3)
+        return limit_joint_step(delta, limit)
 
     def _stop(self, reason):
         if self.stop_reason is None:
@@ -351,7 +415,7 @@ class AssemblyPlanner(CameraPlanner):
         obs = yield _Move(lift, rotation, 1.0, hold=8)
         return obs
 
-    def _tip_over(self, obs, part, flip=False):
+    def _tip_over(self, obs, part, flip=False, flip_height=False):
         """Push a nut standing on one of its flats over onto a face: closed fingertips at 72% of its height move
         slowly along its axis (PLA friction 1.2, so it tips long before it slides), away from the fixture."""
         af, th = (v / 1000 for v in NUT_DIMS[part.part.part_id])
@@ -382,7 +446,7 @@ class AssemblyPlanner(CameraPlanner):
             d = -d
         _, reference, _ = palm_kinematics(obs["proprio"]["joint_pos"])
         rotation = palm_down_rotation(np.cross(UP, d), reference, CLOSING_LOCAL)
-        palm_z = TABLE_Z + 0.72 * af + CLOSED_PAD_TIP
+        palm_z = TABLE_Z + (TIP_H_RETRY if flip_height else 0.72) * af + CLOSED_PAD_TIP
         start = c - d * (th / 2 + 0.030)
         end = c + d * (th / 2 + 0.012)
         start[2] = end[2] = palm_z
@@ -521,6 +585,88 @@ class AssemblyPlanner(CameraPlanner):
         obs = yield _Move(lay, carry, 1.0, hold=GRIP_HOLD)
         obs = yield _Move(lay + 0.10 * UP, carry, 1.0)
         return obs, True
+
+    _last_measure = None
+    _last_yaw = None
+    _servo_measured = False
+
+    def _seat_error(self, obs, step, part, center, offset=None):
+        """Measured xy error of the carried part against its seat (m, 2-vector), or None when unsure. Bolts: the held
+        bolt's tip vs the hole axis; nuts/washers: the in-hand v2 model (relative to the seat it sees when it sees it)."""
+        try:
+            from .perc_net import held_points, measure_carried_part
+            joints = obs["proprio"]["joint_pos"]
+            if part.part.kind == "bolt":
+                tip, head, scores = held_points(_wrist_rgb(obs), joints)
+                span = float(np.linalg.norm(head - tip))
+                _, length, head_h, _ = BOLT_DIMS.get(part.part.part_id, (0, 0, 0, 0))
+                if min(scores) < HELD_MIN_SCORE or abs(span - (length + head_h) / 1000) > 0.015:
+                    return None
+                return np.asarray(tip[:2] - np.asarray(center)[:2])
+            z_hint = None
+            if SERVO_ZHINT and offset is not None:  # the clamped part's height is known from the palm: lift the keypoint pixel there
+                palm = palm_kinematics(obs["proprio"]["joint_pos"])[0]
+                z_hint = float((palm - offset)[2])
+            m = measure_carried_part(obs, part.part.part_id, expected_seat=np.asarray(center)[:2], z_hint=z_hint)
+            self._last_measure = None if m is None else np.asarray(m["centre"], float)
+            self._last_yaw = None if m is None else m.get("yaw")
+            if m is None:
+                return None
+            target = np.asarray(center, float)[:2].copy()
+            if part.part.kind == "washer" and step.target_seat_id.startswith("bore"):
+                target += WASHER_BIAS  # release dynamics: washers settle off the commanded centre
+            if part.part.kind == "nut":
+                target += SERVO_NUT_SHIFT  # measured: servoed nuts still arrive ~(+2.4, +0.4) mm off; aim against it
+            if SERVO_SEAT == "image" and "seat_offset_xy" in m:
+                return np.asarray(m["seat_offset_xy"])
+            return np.asarray(m["centre"][:2] - target)
+        except Exception as exc:  # noqa: BLE001 -- no in-hand model: palm convergence only
+            if DIAG:
+                print(f"[diag] servo measure unavailable: {type(exc).__name__}: {exc}", flush=True)
+            return None
+
+    def _servo(self, obs, step, part, center, offset, rotation, lower, rise, seat_yaw=None):
+        """Pause `rise` above the release pose, converge the palm, measure the part against the seat, re-aim (xy, and a
+        nut's yaw about the vertical against the pocket flats) until inside SERVO_BAND_FRACTION x the seat's ideal band
+        (max SERVO_ITERS); returns (obs, offset, lower, rotation)."""
+        band = SERVO_BAND_FRACTION * _ideal_band(step, part)
+        err = None
+        lift = lower - (np.asarray(center, float) + offset)
+        self._servo_measured = False
+        for it in range(SERVO_ITERS):
+            pause = lower + rise * UP
+            obs = yield _Move(pause, rotation, 0.0, tolerance=SERVO_TOL)
+            obs = yield _Move(pause, rotation, 0.0, hold=SERVO_SETTLE)
+            palm = palm_kinematics(obs["proprio"]["joint_pos"])[0]
+            err = self._seat_error(obs, step, part, center, offset)
+            if DIAG and self._last_measure is not None:
+                print(f"[diag] probe servo part={step.part_id} it={it} meas={np.round(self._last_measure, 4).tolist()} "
+                      f"center={np.round(center, 4).tolist()}", flush=True)
+            if DIAG:
+                print(f"[diag] servo it={it} part={step.part_id} track_mm={1000 * np.linalg.norm((palm - pause)[:2]):.2f} "
+                      f"err_mm={None if err is None else np.round(1000 * err, 2).tolist()} band_mm={1000 * band:.2f}",
+                      flush=True)
+            yaw_err = None
+            if (SERVO_YAW and part.part.kind == "nut" and seat_yaw is not None and self._last_yaw is not None):
+                yaw_err = (self._last_yaw - seat_yaw + np.pi / 6) % (np.pi / 3) - np.pi / 6
+                if DIAG:
+                    print(f"[diag] servo it={it} nut yaw_err_deg={np.degrees(yaw_err):.2f}", flush=True)
+                if abs(yaw_err) <= SERVO_YAW_BAND:
+                    yaw_err = None
+            if err is not None and np.linalg.norm(err) <= SERVO_MAX_CORRECTION:
+                self._servo_measured = True
+            xy_ok = err is None or np.linalg.norm(err) <= band or np.linalg.norm(err) > SERVO_MAX_CORRECTION
+            if xy_ok and yaw_err is None:
+                break
+            offset = np.asarray(offset, float).copy()
+            if yaw_err is not None:  # turn the tool about the vertical through the part: the part stays, the palm swings
+                turn = yaw(-yaw_err)
+                offset = turn @ offset
+                rotation = turn @ rotation
+            if not xy_ok:  # the part sits at err from the seat: move the palm (and the release pose) by -err
+                offset[:2] -= err
+            lower = np.asarray(center, float) + offset + lift
+        return obs, offset, lower, rotation
 
     def _held_offset(self, obs, step, part, offset, rotation=None):
         """Learned in-hand pose: the wrist camera is rigid on the tool, so the held bolt's tip and head seen in this
@@ -802,7 +948,7 @@ class AssemblyPlanner(CameraPlanner):
                 for push in range(2 if PERC else TIP_TRIES):
                     expected = np.asarray(part.part.position, float)[:2]
                     try:
-                        obs = yield from self._tip_over(obs, part)
+                        obs = yield from self._tip_over(obs, part, flip_height=bool(push and TIP_H_RETRY))
                         if SURVEY:
                             point = (np.clip(expected + [0.086, 0.0], [0.62, -0.55], [0.80, -0.15]) if PERC
                                      else self._survey_point)
@@ -825,6 +971,23 @@ class AssemblyPlanner(CameraPlanner):
                         if near:
                             p = min(near, key=lambda n: n[0])[1]
                             found = replace(p, part=replace(p.part, part_id=step.part_id, size_mm=part.part.size_mm))
+                    if TIP_RECENTER and SURVEY and PERC and found is not None and found.axis is None:
+                        # only a coarse tripod detection (no pose): the pushed nut sits at the edge of the view; look
+                        # again from a survey centred on it and take the nearest posed nut
+                        try:
+                            spot = np.asarray(found.part.position, float)[:2]
+                            obs = yield from self._survey(obs, np.clip(spot + [0.086, 0.0], [0.62, -0.55], [0.86, -0.15]))
+                            learned = self.perception.coarse(self._frames(obs), obs["proprio"]["joint_pos"])
+                            current = _usable(_combine(learned, _topdown_poses(obs, None)).values())
+                            near = [(np.linalg.norm(np.asarray(p.part.position, float)[:2] - spot), p)
+                                    for k, p in current.items() if k.startswith("nut_") and k not in placed
+                                    and p.axis is not None]
+                            near = [n for n in near if n[0] < 0.06]
+                            if near:
+                                p = min(near, key=lambda n: n[0])[1]
+                                found = replace(p, part=replace(p.part, part_id=step.part_id, size_mm=part.part.size_mm))
+                        except WaypointTimeout:
+                            self._note("tip_over_timeout")
                     part = found
                     if DIAG:
                         print(f"[diag] probe after_tip_over push={push} found={part is not None} "
@@ -836,6 +999,23 @@ class AssemblyPlanner(CameraPlanner):
                 if DIAG and part is not None:
                     print(f"[diag] after tip_over axis={None if part.axis is None else np.round(part.axis, 2).tolist()} "
                           f"yaw={part.yaw_rad}", flush=True)
+                if (TIP_RESIZE and part is not None and step.target_seat_id.startswith("hex_")
+                        and not EXPLICIT_SIZE.search(obs.get("instruction", ""))):
+                    # a nut on its edge far out can read one size off; lying flat in a centred view it reads true:
+                    # follow that reading to its own pocket ("the pocket that matches its size")
+                    here = np.asarray(part.part.position, float)[:2]
+                    flat = [(np.linalg.norm(np.asarray(p.part.position, float)[:2] - here), k, p) for k, p in current.items()
+                            if k in NUT_DIMS and k not in placed and p.axis is not None and abs(float(p.axis[2])) > 0.5]
+                    flat = [f for f in flat if f[0] < 0.03]
+                    if flat:
+                        _, sku, p = min(flat, key=lambda f: f[0])
+                        seat_new = "hex_" + sku.split("_")[1]
+                        others = {s.part_id for s in steps if s is not step}
+                        if sku != step.part_id and seat_new in {s.seat_id for s in seats} and sku not in others:
+                            print(f"[zs] tip-over re-read {step.part_id} -> {sku}: seat {step.target_seat_id} -> {seat_new}",
+                                  flush=True)
+                            step = replace(step, part_id=sku, target_seat_id=seat_new)
+                            part = p
                 if part is None and TIP_SEARCH and SURVEY and TOPDOWN:
                     try:  # the pushed nut moved further than expected: search the bench for the nearest nut
                         views = []
@@ -1008,6 +1188,9 @@ class AssemblyPlanner(CameraPlanner):
             hov = center + off + clearance * UP
             hov[2] = max(hov[2], TABLE_Z + 0.32)
             margin = _pose_margin(self.commanded, [(hov, rot), (center + off + 0.01 * UP, rot)])
+            if (STAND_CLEAR and fixture is not None and step.target_seat_id == "tray" and step.pose == "standing"
+                    and _over_block(center + off, fixture)):
+                margin -= 1.0  # the lowered palm would sit over the 115 mm block: the descent hits it (stop / timeout)
             options.append((margin, off, rot, hov))
             if best is None or margin > best[0] + 1e-3:
                 best = (margin, off, rot, hov)
@@ -1032,7 +1215,7 @@ class AssemblyPlanner(CameraPlanner):
                   f"offset={np.round(offset, 4).tolist()}", flush=True)
         frames = self._frames(obs)
         joints = obs["proprio"]["joint_pos"]
-        if CARRIED_REFINE and step.target_seat_id and part.part.kind in ("bolt", "washer"):
+        if CARRIED_REFINE and step.target_seat_id and part.part.kind in CARRIED_KINDS:
             palm, _, _ = palm_kinematics(joints)
             carried_center = palm - offset
             carried = replace(part, part=replace(part.part, position=tuple(carried_center)))
@@ -1048,6 +1231,9 @@ class AssemblyPlanner(CameraPlanner):
         if PERC_HELD and step.target_seat_id.startswith("bore") and part.part.kind == "bolt":
             offset = self._held_offset(obs, step, part, offset)
         fixture = self.perception.refine_fixture(frames, joints)
+        if DIAG:
+            print(f"[diag] probe fixture part={step.part_id} seat={step.target_seat_id} "
+                  f"est={None if fixture is None else np.round(np.asarray(fixture, float), 4).tolist()}", flush=True)
         if step.target_seat_id:
             if fixture is None:
                 self._note("missing_fixture")
@@ -1058,6 +1244,10 @@ class AssemblyPlanner(CameraPlanner):
                 self._note("unresolved_destination")
                 return obs, None, None, None
             center, _, seat_yaw = updated
+            bias = SEAT_BIAS.get(step.target_seat_id) if part.part.kind == "nut" else None
+            if bias is not None:  # measured residual of the seat model (fixture frame, m): aim the other way
+                center = np.array(center, float)
+                center[:2] -= yaw(fixture[2])[:2, :2] @ np.asarray(bias, float)
             if seat_yaw is not None:
                 correction = yaw(seat_yaw - desired_yaw)
                 offset, rotation = correction @ offset, correction @ rotation
@@ -1092,7 +1282,28 @@ class AssemblyPlanner(CameraPlanner):
         if (DROP_DEPTH and part.part.kind == "bolt" and step.target_seat_id.startswith("bore") and not step.on_part_id
                 and shank > DROP_DEPTH):  # not through a washer: dropping onto it lost 2/16 bolt_on_washer
             lower = lower + (shank - DROP_DEPTH) * UP  # let go with the tip DROP_DEPTH into the bore
+        hex_nut = part.part.kind == "nut" and step.target_seat_id.startswith("hex")
+        if SERVO and step.target_seat_id.startswith(("bore", "hex")) and part.part.kind in SERVO_KINDS:
+            if part.part.kind == "bolt" and PERC_HELD:
+                rise = max(HELD_PAUSE, shank + HELD_MOUTH_CLEAR) if HELD_ABOVE_MOUTH else HELD_PAUSE
+                if DROP_DEPTH and not step.on_part_id and shank > DROP_DEPTH:
+                    rise -= shank - DROP_DEPTH
+            else:
+                rise = SERVO_RISE.get(part.part.kind, 0.03)
+            if part.part.kind == "nut":
+                # the default release aims 17 mm below the seated height and presses until the descent stalls; pressing
+                # drags the nut ~2-5 mm sideways into a pocket wall. Aligned by the servo, it is released just above.
+                lower = lower + SERVO_NUT_LIFT * UP
+            obs, offset, lower, rotation = yield from self._servo(
+                obs, step, part, center, offset, rotation, lower, rise,
+                seat_yaw=seat_yaw if step.target_seat_id.startswith("hex") else None)
+            if part.part.kind == "nut" and not self._servo_measured:
+                lower = lower - SERVO_NUT_LIFT * UP  # not aligned by a measurement: keep the default pressed release
+            obs = yield _Move(lower, rotation, 0.0, tolerance=SERVO_TOL, speed=SERVO_SPEED)
+            obs = yield _Move(lower, rotation, 0.0, hold=SERVO_SETTLE)
         obs = yield _Move(lower, rotation, 0.0, tolerance=0.005)
+        if HEX_EASE and hex_nut:
+            obs = yield _Move(lower, rotation, min(1.0, float(obs["proprio"]["gripper"]) + 0.04), hold=4)
         if DIAG:
             p_now = palm_kinematics(obs["proprio"]["joint_pos"])[0]
             print(f"[diag] probe release part={step.part_id} seat={np.round(center, 4).tolist()} "
@@ -1127,6 +1338,13 @@ class Policy(BasePolicy):
             except Exception as exc:  # noqa: BLE001
                 print(f"[assembly] held-bolt model unavailable: {type(exc).__name__}: {exc}", flush=True)
                 PERC_HELD = False
+        if SERVO and "nut" in SERVO_KINDS:  # preload the in-hand v2 model (nut servo) so no /act pays for it
+            try:
+                from .perc_net import held2_dir, load_held2
+                if (held2_dir() / "perc.safetensors").exists():
+                    load_held2()
+            except Exception as exc:  # noqa: BLE001 -- optional: without it the nut release stays the pressed one
+                print(f"[assembly] in-hand v2 model unavailable: {type(exc).__name__}: {exc}", flush=True)
         self._initialize(ScenePerception(device="cpu"))
 
     def _initialize(self, perception):

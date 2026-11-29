@@ -288,6 +288,7 @@ def _rotz(a):
 
 
 BOLT_SKUS = SKUS[:3]
+SMALL_RINGS = ("nut_m12", "nut_m16", "nut_m20", "washer_m12", "washer_m16", "washer_m20")
 
 
 def _unique_bolts(raw):
@@ -342,9 +343,9 @@ def inventory(rgb, joints, *, fixture=None, camera=None, threshold=None, workspa
     found = []
     bottom = float(os.environ.get("ZS_PERC_BOTTOM_PX", "325"))
     for r in raw:
-        if r["px"][1] > bottom:  # the gripper's finger bases: real-cell screws there read as small washers/nuts
-            continue
         sku = r["sku"]
+        if r["px"][1] > bottom and not 280 <= r["px"][0] <= 420 and sku in SMALL_RINGS:
+            continue  # a finger-base screw (real cell) reads as a small washer/nut; task parts (M24+) are never dropped
         kind = sku.split("_")[0]
         allowed = KIND_POSES[kind]
         pose_i = max(allowed, key=lambda i: r["pose"][i])
@@ -540,26 +541,36 @@ def held2_points(rgb, joints, camera=None):
     with torch.inference_mode():
         out = {k: v.float() for k, v in _forward(net, x, _HELD2).items()}
     hm = torch.sigmoid(out["hm"][0])
-    res = {}
+    res = {"seats": []}
+    k_seat = HELD2_POINTS.index("seat")
+    peaks = (hm[k_seat] == torch.nn.functional.max_pool2d(hm[k_seat][None, None], 3, 1, 1)[0, 0]) & (hm[k_seat] >= 0.3)
+    for iy, ix in torch.nonzero(peaks).tolist()[:12]:
+        px = ((ix + float(out["off"][0, 2 * k_seat, iy, ix])) * STRIDE,
+              (iy + float(out["off"][0, 2 * k_seat + 1, iy, ix])) * STRIDE)
+        depth = float(out["height"][0, k_seat, iy, ix]) * HEIGHT_UNIT
+        res["seats"].append((np.asarray(camera[:3], float) + depth * pixel_ray(px, camera), float(hm[k_seat, iy, ix])))
     for k, name in enumerate(HELD2_POINTS):
+        if name == "seat":
+            continue
         flat = int(torch.argmax(hm[k]))
         iy, ix = divmod(flat, hm.shape[-1])
         px = ((ix + float(out["off"][0, 2 * k, iy, ix])) * STRIDE, (iy + float(out["off"][0, 2 * k + 1, iy, ix])) * STRIDE)
         depth = float(out["height"][0, k, iy, ix]) * HEIGHT_UNIT
         res[name] = (np.asarray(camera[:3], float) + depth * pixel_ray(px, camera), float(hm[k, iy, ix]))
+        res["px_" + name] = px
         if name == "ring":
             th = math.atan2(float(out["yaw"][0, 1, iy, ix]), float(out["yaw"][0, 0, iy, ix])) / 6.0 + heading(camera)
             res["nut_yaw"] = th % (math.pi / 3)
     return res
 
 
-def measure_carried_part(obs, sku, min_score=None):
+def measure_carried_part(obs, sku, min_score=None, expected_seat=None, z_hint=None):
     """In-hand pose of the part the gripper carries (bolt, nut or washer) and, when visible, its target seat.
 
     `obs` is the /act envelope (wrist JPEG + joints), `sku` the carried part. Returns None when unsure, else a dict:
       centre (base frame), tip/head/axis (bolts), yaw (nuts: flat-normal yaw mod 60 deg, base frame),
-      seat (base-frame point of the hole/pocket top centre, or the standing bolt's top, when seen) and
-      seat_offset_xy (tip for bolts / centre otherwise, minus the seat, in metres),
+      seat (base-frame top centre of the hole/pocket mouth nearest `expected_seat` (xy), or nearest the part when not
+      given) and seat_offset_xy (tip for bolts / centre otherwise, minus that seat, in metres),
       palm_frame: the same points expressed in the palm frame (policy.skills.palm_kinematics), confidence (min score).
     Uses perc_held2 weights; for bolts falls back to the v1 bolt model (perc_held) if v2 is absent.
     """
@@ -594,16 +605,26 @@ def measure_carried_part(obs, sku, min_score=None):
         centre, conf = pts["ring"]
         if conf < min_score:
             return None
+        if z_hint is not None and "px_ring" in pts:
+            # the keypoint's pixel is precise, its ray depth less so: cut the ray at the known height instead
+            from .camera_geometry import camera_rig
+            cam = camera_rig(joints)[1]
+            d = pixel_ray(pts["px_ring"], cam)
+            if abs(d[2]) > 1e-3:
+                centre = np.asarray(cam[:3], float) + (float(z_hint) - cam[2]) / d[2] * d
         out["centre"] = centre
         if kind == "nut" and "nut_yaw" in pts:
             out["yaw"] = pts["nut_yaw"]
         ref = centre
     if max(np.linalg.norm(out["centre"] - palm), np.linalg.norm(ref - palm)) > 0.30:
         return None
-    seat = pts.get("seat")
-    if seat is not None and seat[1] >= min_score:
-        out["seat"] = seat[0]
-        out["seat_offset_xy"] = (ref - seat[0])[:2]
+    seats = pts.get("seats") or []
+    if seats:
+        anchor = np.asarray(expected_seat if expected_seat is not None else ref, float)[:2]
+        seat = min(seats, key=lambda c: np.linalg.norm(c[0][:2] - anchor))
+        if np.linalg.norm(seat[0][:2] - anchor) <= 0.04:
+            out["seat"] = seat[0]
+            out["seat_offset_xy"] = (ref - seat[0])[:2]
     out["palm_frame"] = {k: rot.T @ (out[k] - palm) for k in ("centre", "tip", "head") if k in out}
     out["confidence"] = conf
     return out
