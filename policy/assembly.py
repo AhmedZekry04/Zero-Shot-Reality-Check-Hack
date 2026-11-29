@@ -175,12 +175,14 @@ DROP_DEPTH = float(__import__("os").environ.get("ZS_DROP_DEPTH", "0.022"))  # re
 # DROP_DEPTH's release actually has the tip ~35 mm above the mouth (GT: M24 tip at +35..37 mm, then a 108 mm fall that
 # sometimes bounces off the chamfer and topples the bolt off the block). ZS_DROP_TIP=<m>: release with the bolt tip
 # this far above the top face instead (negative = inside the bore; the mouth chamfer is 8 mm). Empty: off (DROP_DEPTH).
-DROP_TIP = __import__("os").environ.get("ZS_DROP_TIP", "0.0")
-DROP_TIP = float(DROP_TIP) if DROP_TIP.strip() else None
+# With no override, a bolt carried by its head uses a release near the bore mouth.
+DROP_TIP_SETTING = __import__("os").environ.get("ZS_DROP_TIP")
+DROP_TIP = float(DROP_TIP_SETTING) if DROP_TIP_SETTING and DROP_TIP_SETTING.strip() else None
 # ... and when that deeper descent ends with the fingers jammed on the top face, they cannot open (c_hole_m24 9408:
 # gripper 0.29 after the 18-step open) and the rise pulls the bolt out. ZS_OPEN_CHECK=1: if a bore bolt's gripper
 # reads < 0.6 after the open, lift 6 mm (still opening) and hold again. Only that jam changes the path.
-OPEN_CHECK = __import__("os").environ.get("ZS_OPEN_CHECK", "1") == "1"
+OPEN_CHECK_SETTING = __import__("os").environ.get("ZS_OPEN_CHECK")
+OPEN_CHECK = OPEN_CHECK_SETTING == "1"
 # Through a washer (on_part_id) DROP_TIP does not apply: the tip is only ~4-7 mm below the top face at release, and an
 # M16/M24 gripped under its head is dragged off by the opening fingers (c_bolt24_on_washer 9701 eval: released on the
 # axis, ended 123 mm away). ZS_DROP_TIP_WASHER=<m>: release those (not head-gripped) with the tip at this height
@@ -525,8 +527,8 @@ def _destination(step, item, seats, support, fixture, grasp_axis):
 PUBLIC_V12 = __import__("os").environ.get("ZS_PUBLIC_V12", "1") == "1"
 _PUBLIC_V12_SWITCHES = {"SERVO": False, "HEX_EASE": False, "TIP_H_RETRY": 0.0, "TIP_RESIZE": False, "TIP_RECENTER": False,
                         "STEP_RESET": False, "CARRY_SIM": "", "J6_STEP": 0.0, "HELD_TILT_MAX": 0.0,
-                        "DROP_TIP": DROP_TIP, "CARRY_RETRY": False, "STAND_TIP": False, "RECOVER": False, "LAY_FIND": False,
-                        "OPEN_CHECK": OPEN_CHECK, "DROP_TIP_WASHER": None}
+                        "DROP_TIP": None, "CARRY_RETRY": False, "STAND_TIP": False, "RECOVER": False, "LAY_FIND": False,
+                        "OPEN_CHECK": False, "DROP_TIP_WASHER": None}
 _DEFAULT_SWITCHES = {}
 
 
@@ -1729,14 +1731,16 @@ class AssemblyPlanner(CameraPlanner):
                 self._probe(obs, "straight")
             offset = self._held_offset(obs, step, part, offset)
             lower = center + offset + release_clearance * UP
+        head_release = head_grip and not step.on_part_id and DROP_TIP_SETTING is None
+        drop_tip = 0.0 if head_release else DROP_TIP
         if (DROP_TIP_WASHER is not None and part.part.kind == "bolt" and step.target_seat_id.startswith("bore")
                 and step.on_part_id and not head_grip):
             # at `lower` the tip is at top face - head height + the 6 mm washer allowance (+ 2 mm clearance)
             lower = lower + (DROP_TIP_WASHER + 0.00064 * part.part.size_mm - 0.006) * UP
-        elif (DROP_TIP is not None and part.part.kind == "bolt" and step.target_seat_id.startswith("bore")
+        elif (drop_tip is not None and part.part.kind == "bolt" and step.target_seat_id.startswith("bore")
                 and not step.on_part_id):
-            # at `lower` the tip is at top face - head height (+ the 2 mm release clearance): raise it to DROP_TIP
-            lower = lower + (DROP_TIP + 0.00064 * part.part.size_mm) * UP
+            # at `lower` the tip is at top face - head height (+ the 2 mm release clearance): adjust it to the selected depth
+            lower = lower + (drop_tip + 0.00064 * part.part.size_mm) * UP
         elif (DROP_DEPTH and part.part.kind == "bolt" and step.target_seat_id.startswith("bore") and not step.on_part_id
                 and shank > DROP_DEPTH):  # not through a washer: dropping onto it lost 2/16 bolt_on_washer
             lower = lower + (shank - DROP_DEPTH) * UP  # let go with the tip DROP_DEPTH into the bore
@@ -1744,8 +1748,8 @@ class AssemblyPlanner(CameraPlanner):
         if SERVO and step.target_seat_id.startswith(("bore", "hex")) and part.part.kind in SERVO_KINDS:
             if part.part.kind == "bolt" and PERC_HELD:
                 rise = max(HELD_PAUSE, shank + HELD_MOUTH_CLEAR) if HELD_ABOVE_MOUTH else HELD_PAUSE
-                if DROP_TIP is not None and not step.on_part_id:
-                    rise -= DROP_TIP + 0.00064 * part.part.size_mm
+                if drop_tip is not None and not step.on_part_id:
+                    rise -= drop_tip + 0.00064 * part.part.size_mm
                 elif DROP_DEPTH and not step.on_part_id and shank > DROP_DEPTH:
                     rise -= shank - DROP_DEPTH
             else:
@@ -1777,8 +1781,9 @@ class AssemblyPlanner(CameraPlanner):
             print(f"[diag] probe release part={step.part_id} seat={np.round(center, 4).tolist()} "
                   f"center_est={np.round(p_now - offset, 4).tolist()} palm_dz_mm={1000 * (p_now[2] - lower[2]):.1f}", flush=True)
         obs = yield _Move(lower, rotation, 1.0, hold=GRIP_HOLD)
-        if (OPEN_CHECK and part.part.kind == "bolt" and step.target_seat_id.startswith("bore")
-                and not step.on_part_id and float(obs["proprio"]["gripper"]) < 0.6):
+        check_open = OPEN_CHECK or (head_release and OPEN_CHECK_SETTING is None)
+        if (check_open and part.part.kind == "bolt" and step.target_seat_id.startswith("bore")
+                and float(obs["proprio"]["gripper"]) < 0.6):
             if DIAG:
                 print(f"[diag] open check: gripper {float(obs['proprio']['gripper']):.2f} after the open; lifting 6 mm",
                       flush=True)
